@@ -10,21 +10,6 @@ import type { IMoveDefinition, ProjectileKind } from "@/types/combat";
 
 const WRAITH_LAUNCH_AT = 0.3;
 
-interface IWraithHurlSpec {
-    id: string;
-    kind: ProjectileKind;
-    playbackRate: number;
-    chainAt?: number;
-}
-
-function wraithHurl({ kind, ...spec }: IWraithHurlSpec): IMoveDefinition {
-    return projectileMove({
-        ...spec,
-        clip: CLIP.enemyHurl,
-        projectile: { at: WRAITH_LAUNCH_AT, kind, socket: SKELETON_BONES.hands.right },
-    });
-}
-
 export const GOLEM_MOVE_IDS = {
     greatCleave: "golem_great_cleave",
     backhand: "golem_backhand",
@@ -282,3 +267,18 @@ export const WRAITH_MOVES = enemyMoveSet([
         swing: "side",
     }),
 ]);
+
+interface IWraithHurlSpec {
+    id: string;
+    kind: ProjectileKind;
+    playbackRate: number;
+    chainAt?: number;
+}
+
+function wraithHurl({ kind, ...spec }: IWraithHurlSpec): IMoveDefinition {
+    return projectileMove({
+        ...spec,
+        clip: CLIP.enemyHurl,
+        projectile: { at: WRAITH_LAUNCH_AT, kind, socket: SKELETON_BONES.hands.right },
+    });
+}
