@@ -11,6 +11,12 @@ const RANDOM_TABLE_SIZE = 256;
 
 const RANDOM_TABLE_MASK = RANDOM_TABLE_SIZE - 1;
 
+export const EDGE_NOISE_SPREAD = 0.55;
+
+const EDGE_OCTAVES = 2;
+
+const EDGE_GAIN = 0.5;
+
 interface ITileableNoise {
     size: number;
     tileCounts: readonly number[];
@@ -40,6 +46,10 @@ export class FractalNoise {
 
     sampleSigned(x: number, z: number, octaves: number, gain: number): number {
         return (this.sample(x, z, octaves, gain) - 0.5) * 2;
+    }
+
+    sampleEdge(x: number, z: number, scale: number): number {
+        return this.sampleSigned(x * scale, z * scale, EDGE_OCTAVES, EDGE_GAIN);
     }
 
     sampleTileable(
