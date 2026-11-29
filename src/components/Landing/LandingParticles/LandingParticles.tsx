@@ -75,6 +75,39 @@ interface IStar {
     speed: number;
 }
 
+export const LandingEmbers = () => (
+    <ParticleField
+        particles={EMBERS}
+        updateFrame={updateEmbers}
+        color={LANDING_EMBERS.color}
+        size={LANDING_EMBERS.size}
+        blending={AdditiveBlending}
+        opacity={0.85}
+    />
+);
+
+export const LandingFireflies = () => (
+    <ParticleField
+        particles={FIREFLIES}
+        updateFrame={updateFireflies}
+        color={LANDING_FIREFLIES.color}
+        size={LANDING_FIREFLIES.size}
+        blending={AdditiveBlending}
+        opacity={0.9}
+    />
+);
+
+export const LandingStars = () => (
+    <ParticleField
+        particles={STARS}
+        getPosition={getStarPosition}
+        updateFrame={updateStars}
+        color={LANDING_STARS.color}
+        size={LANDING_STARS.size}
+        vertexColors
+    />
+);
+
 function ParticleField<T>({
     particles,
     getPosition,
@@ -122,39 +155,6 @@ function ParticleField<T>({
 
     return <points geometry={geometry} material={material} frustumCulled={false} />;
 }
-
-export const LandingEmbers = () => (
-    <ParticleField
-        particles={EMBERS}
-        updateFrame={updateEmbers}
-        color={LANDING_EMBERS.color}
-        size={LANDING_EMBERS.size}
-        blending={AdditiveBlending}
-        opacity={0.85}
-    />
-);
-
-export const LandingFireflies = () => (
-    <ParticleField
-        particles={FIREFLIES}
-        updateFrame={updateFireflies}
-        color={LANDING_FIREFLIES.color}
-        size={LANDING_FIREFLIES.size}
-        blending={AdditiveBlending}
-        opacity={0.9}
-    />
-);
-
-export const LandingStars = () => (
-    <ParticleField
-        particles={STARS}
-        getPosition={getStarPosition}
-        updateFrame={updateStars}
-        color={LANDING_STARS.color}
-        size={LANDING_STARS.size}
-        vertexColors
-    />
-);
 
 function advanceParticles<T>(
     updateFrame: UpdateParticles<T>,

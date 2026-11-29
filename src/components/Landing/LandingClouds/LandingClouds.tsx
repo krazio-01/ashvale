@@ -32,6 +32,33 @@ interface ICloudField {
     forward: Vector3;
 }
 
+const LandingClouds = () => {
+    const groupRef = useRef<Group>(null);
+    const field = useMemo(() => buildCloudField(PUFFS), []);
+
+    useEffect(
+        () => () => {
+            field.mesh.geometry.dispose();
+            field.mesh.material.dispose();
+            field.mesh.dispose();
+        },
+        [field]
+    );
+
+    useFrame(({ camera }, deltaSeconds) => {
+        const group = groupRef.current;
+        if (!group) return;
+        group.rotation.y += LANDING_CLOUDS.driftSpeed * deltaSeconds;
+        reorderPuffs(field, PUFFS, group.rotation.y, camera);
+    });
+
+    return (
+        <group ref={groupRef}>
+            <primitive object={field.mesh} />
+        </group>
+    );
+};
+
 function buildPuffs(): ICloudPuff[] {
     const nextRandom = createSeededRandom(LANDING_CLOUDS.seed);
     const puffs: ICloudPuff[] = [];
@@ -75,33 +102,6 @@ function buildPuffs(): ICloudPuff[] {
 
     return puffs;
 }
-
-const LandingClouds = () => {
-    const groupRef = useRef<Group>(null);
-    const field = useMemo(() => buildCloudField(PUFFS), []);
-
-    useEffect(
-        () => () => {
-            field.mesh.geometry.dispose();
-            field.mesh.material.dispose();
-            field.mesh.dispose();
-        },
-        [field]
-    );
-
-    useFrame(({ camera }, deltaSeconds) => {
-        const group = groupRef.current;
-        if (!group) return;
-        group.rotation.y += LANDING_CLOUDS.driftSpeed * deltaSeconds;
-        reorderPuffs(field, PUFFS, group.rotation.y, camera);
-    });
-
-    return (
-        <group ref={groupRef}>
-            <primitive object={field.mesh} />
-        </group>
-    );
-};
 
 function reorderPuffs(
     field: ICloudField,

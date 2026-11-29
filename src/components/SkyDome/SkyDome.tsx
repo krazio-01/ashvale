@@ -12,14 +12,6 @@ import { SKY_FRAGMENT_SHADER, SKY_VERTEX_SHADER } from "@/shaders/sky";
 
 let sharedCloudNoise: CanvasTexture | null = null;
 
-function cloudNoiseTexture(): CanvasTexture {
-    sharedCloudNoise ??= buildTileableNoiseTexture(
-        ATMOSPHERE.clouds.noise,
-        ATMOSPHERE.clouds.noiseSeed
-    );
-    return sharedCloudNoise;
-}
-
 class SkyMaterial extends ShaderMaterial {
     private readonly skyColors: SkyColors;
     private readonly cloudDrift = WorldEnvironment.WIND_DIRECTION.clone().multiplyScalar(
@@ -114,3 +106,11 @@ const SkyDome = ({ environment }: { environment: IThemeEnvironment }) => {
 };
 
 export default SkyDome;
+
+function cloudNoiseTexture(): CanvasTexture {
+    sharedCloudNoise ??= buildTileableNoiseTexture(
+        ATMOSPHERE.clouds.noise,
+        ATMOSPHERE.clouds.noiseSeed
+    );
+    return sharedCloudNoise;
+}
