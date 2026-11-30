@@ -6,7 +6,7 @@ import type {
     RigidBody,
     World as PhysicsWorld,
 } from "@dimforge/rapier3d-compat";
-import type { Vector3, Vector3Tuple } from "three";
+import type { Quaternion, Vector3, Vector3Tuple } from "three";
 import type { IModelTemplate, PropColliderShape } from "@/types/world";
 import type {
     IQuaternion,
@@ -29,6 +29,33 @@ const TRIANGLE_MESHES = new WeakMap<Pick<IModelTemplate, "parts">, ITriangleMesh
 const COLLISION_MESHES = new WeakMap<Pick<IModelTemplate, "parts">, ITriangleMesh>();
 
 const SOLIDITY = new WeakMap<Pick<IModelTemplate, "parts">, ISolidity>();
+
+const STAND_RAY_DOWN = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+const STAND_RAY_UP = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 });
+const STAND_HIT: ISurfaceHit = {
+    distance: 0,
+    point: { x: 0, y: 0, z: 0 },
+    normal: { x: 0, y: 0, z: 0 },
+    groups: 0,
+};
+const STAND_ROTATION = { x: 0, y: 0, z: 0, w: 1 };
+const STAND_ORIGIN: IVector3 = { x: 0, y: 0, z: 0 };
+const STAND_FEET: IVector3 = { x: 0, y: 0, z: 0 };
+const STAND_CAPSULE = new RAPIER.Capsule(0, 0);
+
+interface ISolidity {
+    boxFill: number;
+    voidShare: number;
+    voidMap: Float32Array;
+    columns: number;
+    cellX: number;
+    cellZ: number;
+}
+
+interface IBodySize {
+    radius: number;
+    height: number;
+}
 
 export function createStaticBody(physicsWorld: PhysicsWorld, center?: Vector3Tuple): RigidBody {
     const description = RAPIER.RigidBodyDesc.fixed();
@@ -109,11 +136,12 @@ function templateHullCollider(
     at: Vector3Tuple,
     yaw: number,
     scale: Vector3Tuple,
-    wallRunnable: boolean
+    wallRunnable: boolean,
+    tilt: Quaternion | null
 ): StaticCollider | null {
     const hull = templateHullPoints(template);
     if (hull.length === 0) return null;
-    return { kind: "hull", points: placedPoints(hull, at, yaw, scale), wallRunnable };
+    return { kind: "hull", points: placedPoints(hull, at, yaw, scale, tilt), wallRunnable };
 }
 
 function templateMeshCollider(
@@ -121,14 +149,15 @@ function templateMeshCollider(
     at: Vector3Tuple,
     yaw: number,
     scale: Vector3Tuple,
-    wallRunnable: boolean
+    wallRunnable: boolean,
+    tilt: Quaternion | null
 ): StaticCollider | null {
     const { positions, indices } = collisionTriangles(template);
     if (indices.length === 0) return null;
     return {
         kind: "trimesh",
         fixesInternalEdges: false,
-        positions: placedPoints(positions, at, yaw, scale),
+        positions: placedPoints(positions, at, yaw, scale, tilt),
         indices,
         wallRunnable,
     };
@@ -140,13 +169,14 @@ export function templateShapeCollider(
     at: Vector3Tuple,
     yaw: number,
     scale: Vector3Tuple,
-    wallRunnable: boolean
+    wallRunnable: boolean,
+    tilt: Quaternion | null = null
 ): StaticCollider | null {
     switch (shape) {
         case "hull":
-            return templateHullCollider(template, at, yaw, scale, wallRunnable);
+            return templateHullCollider(template, at, yaw, scale, wallRunnable, tilt);
         case "trimesh":
-            return templateMeshCollider(template, at, yaw, scale, wallRunnable);
+            return templateMeshCollider(template, at, yaw, scale, wallRunnable, tilt);
         case "cuboid":
         case "cylinder":
             return templateBoxCollider(template, at, yaw, scale, wallRunnable);
@@ -157,7 +187,8 @@ function placedPoints(
     local: Float32Array,
     at: Vector3Tuple,
     yaw: number,
-    [scaleX, scaleY, scaleZ]: Vector3Tuple
+    [scaleX, scaleY, scaleZ]: Vector3Tuple,
+    tilt: Quaternion | null
 ): Float32Array {
     const cosYaw = Math.cos(yaw);
     const sinYaw = Math.sin(yaw);
@@ -165,9 +196,20 @@ function placedPoints(
     for (let index = 0; index < local.length; index += 3) {
         const x = local[index] * scaleX;
         const z = local[index + 2] * scaleZ;
-        points[index] = at[0] + x * cosYaw + z * sinYaw;
-        points[index + 1] = at[1] + local[index + 1] * scaleY;
-        points[index + 2] = at[2] - x * sinYaw + z * cosYaw;
+        let turnedX = x * cosYaw + z * sinYaw;
+        let height = local[index + 1] * scaleY;
+        let turnedZ = -x * sinYaw + z * cosYaw;
+        if (tilt) {
+            const crossX = 2 * (tilt.y * turnedZ - tilt.z * height);
+            const crossY = 2 * (tilt.z * turnedX - tilt.x * turnedZ);
+            const crossZ = 2 * (tilt.x * height - tilt.y * turnedX);
+            turnedX += tilt.w * crossX + tilt.y * crossZ - tilt.z * crossY;
+            height += tilt.w * crossY + tilt.z * crossX - tilt.x * crossZ;
+            turnedZ += tilt.w * crossZ + tilt.x * crossY - tilt.y * crossX;
+        }
+        points[index] = at[0] + turnedX;
+        points[index + 1] = at[1] + height;
+        points[index + 2] = at[2] + turnedZ;
     }
     return points;
 }
@@ -344,15 +386,6 @@ function clusterTriangles(
     return { positions, indices: indices.slice(0, written) };
 }
 
-interface ISolidity {
-    boxFill: number;
-    voidShare: number;
-    voidMap: Float32Array;
-    columns: number;
-    cellX: number;
-    cellZ: number;
-}
-
 function templateSolidity(
     template: Pick<IModelTemplate, "parts" | "halfExtents" | "centerOffset">
 ): ISolidity {
@@ -511,24 +544,6 @@ export function deriveColliderShape(
         return "trimesh";
     return solidity.boxFill >= COLLIDER_SHAPE.boxFillMin ? "cuboid" : "hull";
 }
-
-export interface IBodySize {
-    radius: number;
-    height: number;
-}
-
-const STAND_RAY_DOWN = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
-const STAND_RAY_UP = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 });
-const STAND_HIT: ISurfaceHit = {
-    distance: 0,
-    point: { x: 0, y: 0, z: 0 },
-    normal: { x: 0, y: 0, z: 0 },
-    groups: 0,
-};
-const STAND_ROTATION = { x: 0, y: 0, z: 0, w: 1 };
-const STAND_ORIGIN: IVector3 = { x: 0, y: 0, z: 0 };
-const STAND_FEET: IVector3 = { x: 0, y: 0, z: 0 };
-const STAND_CAPSULE = new RAPIER.Capsule(0, 0);
 
 export function isStandable(
     physicsWorld: PhysicsWorld,
