@@ -2,16 +2,9 @@ import "server-only";
 import { Model, Schema, model, models } from "mongoose";
 import type { IFeaturedRealm, IResolvedRealm } from "@/types/realm";
 
-export const CACHE_BUST_COUNTER = 10;
+export const CACHE_BUST_COUNTER = 13;
 
 export const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
-
-interface IRealm extends IResolvedRealm, IFeaturedRealm {
-    cacheBustCounter: number;
-    isFeatured: boolean;
-    createdAt: Date;
-    updatedAt: Date;
-}
 
 const realmSchema = new Schema<IRealm>(
     {
@@ -36,3 +29,10 @@ realmSchema.index({ isFeatured: 1 }, { partialFilterExpression: { isFeatured: tr
 const Realm: Model<IRealm> = models.Realm || model<IRealm>("Realm", realmSchema);
 
 export default Realm;
+
+interface IRealm extends IResolvedRealm, IFeaturedRealm {
+    cacheBustCounter: number;
+    isFeatured: boolean;
+    createdAt: Date;
+    updatedAt: Date;
+}
