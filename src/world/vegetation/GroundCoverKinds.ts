@@ -11,7 +11,8 @@ import type { IGroundSurface, IShaderPatch, IWorldContext } from "@/types/world"
 import type { CoverAffinity, IThemeGroundCover } from "@/types/themes";
 import { FLOWER_PATCHES, GRASS, GROUND_COVER } from "@/constants/placement";
 import { MAX_SMALL_INDEX_VERTEX_COUNT, SCALE, STYLE } from "@/constants/world";
-import { FULL_TURN, createSeededRandom, shiftedColor } from "@/lib/helpers";
+import { shiftedColor } from "@/lib/color";
+import { FULL_TURN, createSeededRandom } from "@/lib/helpers";
 import { MaterialLibrary } from "@/world/assets/MaterialLibrary";
 import {
     COVER_BAKE_GLSL,

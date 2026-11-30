@@ -531,17 +531,6 @@ export const FLOWER_SHADERS: ICoverShaderSet = {
     },
 };
 
-interface ICoverShader {
-    declarations: string;
-    body: string;
-}
-
-export interface ICoverShaderSet {
-    bake: string;
-    vertex: ICoverShader;
-    fragment: ICoverShader;
-}
-
 export const GRASS_TRAIL_UPDATE_FRAGMENT = `
     uniform sampler2D previousTrail;
     uniform vec2 shiftTexels;
@@ -579,3 +568,14 @@ export const GRASS_TRAIL_UPDATE_FRAGMENT = `
         gl_FragColor = trail;
     }
 `;
+
+interface ICoverShader {
+    declarations: string;
+    body: string;
+}
+
+export interface ICoverShaderSet {
+    bake: string;
+    vertex: ICoverShader;
+    fragment: ICoverShader;
+}
