@@ -149,15 +149,6 @@ export interface IThemeLandform {
     openGroundReliefScale: number;
     openGroundRampRatio: number;
     minimumOpennessRatio: number;
-    wallRunGap: IWallRunGapShape | null;
-}
-
-interface IWallRunGapShape {
-    depthLevels: number;
-    jumpReachRatio: number;
-    laneOfCorridorWidth: number;
-    approachOfGapLength: number;
-    flankOfCorridorWidth: number;
 }
 
 export type WaterCourseName = "routeRiver" | "borderRiver" | "spring";

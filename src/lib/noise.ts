@@ -11,7 +11,7 @@ const RANDOM_TABLE_SIZE = 256;
 
 const RANDOM_TABLE_MASK = RANDOM_TABLE_SIZE - 1;
 
-export const EDGE_NOISE_SPREAD = 0.55;
+const EDGE_NOISE_SPREAD = 0.55;
 
 const EDGE_OCTAVES = 2;
 
@@ -121,6 +121,10 @@ export class FractalNoise {
             smoothZ
         );
     }
+}
+
+export function edgeNoiseShare(noise: number): number {
+    return 0.5 + 0.5 * clamp(noise / EDGE_NOISE_SPREAD, -1, 1);
 }
 
 export function buildTileableNoiseTexture(
