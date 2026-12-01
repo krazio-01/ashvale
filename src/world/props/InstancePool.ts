@@ -11,7 +11,7 @@ import {
     Sphere,
 } from "three";
 import type { IModelPart, IModelTemplate, IWorldEntity } from "@/types/world";
-import { freezeTransform } from "@/lib/helpers";
+import { freezeTransform } from "@/lib/meshes";
 
 const MATRIX_SIZE = 16;
 const BOUNDS_STRIDE = 4;

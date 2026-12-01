@@ -8,7 +8,8 @@ import { AssetLibrary } from "@/world/assets/AssetLibrary";
 import { store } from "@/store/store";
 import { worldTierOf } from "@/store/settingsSlice";
 import { PROP_SCATTER, PROP_LAYER_RULES, PROP_TRANSFORM_STRIDE } from "@/constants/placement";
-import { createSeededRandom, hashString, lerp, freezeTransform } from "@/lib/helpers";
+import { createSeededRandom, hashString, lerp } from "@/lib/helpers";
+import { freezeTransform } from "@/lib/meshes";
 import { IPoolRange, InstancePool } from "@/world/props/InstancePool";
 
 type ChunkDetail = "near" | "far" | "hidden";
