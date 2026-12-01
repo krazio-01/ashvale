@@ -21,17 +21,9 @@ import {
     WATER_SURFACE,
     WADING_RIPPLES,
 } from "@/constants/world";
-import {
-    lerp,
-    smoothstep,
-    resampleSmoothPath,
-    pathDirectionAt,
-    freezeTransform,
-    gridQuadIndices,
-    horizontalDistance,
-    accumulatePathLengths,
-} from "@/lib/helpers";
-import type { IPlanarPoint } from "@/lib/helpers";
+import { lerp, smoothstep, horizontalDistance, type IPlanarPoint } from "@/lib/helpers";
+import { freezeTransform, gridQuadIndices } from "@/lib/meshes";
+import { resampleSmoothPath, pathDirectionAt, accumulatePathLengths } from "@/lib/lineGeometry";
 
 const RIBBON_ATTRIBUTES = [
     ["position", 3],
