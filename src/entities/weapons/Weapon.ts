@@ -1,7 +1,8 @@
 import { Box3, Euler, Group, Mesh, Object3D, Quaternion, Vector3 } from "three";
 import { BLADE_THICKNESS_SLICES, HAND_GRIP } from "@/constants/combat";
-import { axisVector, degreesToRadians, lerp, measureBladeAxes } from "@/lib/helpers";
-import type { Axis, IBladeAxes } from "@/lib/helpers";
+import { degreesToRadians, lerp } from "@/lib/helpers";
+import { axisVector, measureBladeAxes } from "@/lib/meshes";
+import type { Axis, IBladeAxes } from "@/lib/meshes";
 import { EffectSet } from "@/systems/effects/Effects";
 import type {
     ICapsule,

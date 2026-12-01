@@ -30,13 +30,8 @@ import {
 } from "@gltf-transform/functions";
 import { CLIP, SKELETON_BONES } from "@/constants/characters";
 import { PLAYER, PLAYER_STARTING_WEAPON } from "@/constants/player";
-import {
-    axisVector,
-    degreesToRadians,
-    measureBladeAxes,
-    radiansToDegrees,
-    roundTo,
-} from "@/lib/helpers";
+import { degreesToRadians, radiansToDegrees, roundTo } from "@/lib/helpers";
+import { axisVector, measureBladeAxes } from "@/lib/meshes";
 import { CLIP_MARKS } from "@/constants/combat";
 import type { IClipMarks } from "@/types/combat";
 import { assetCategory } from "../assets/AssetCategories";
