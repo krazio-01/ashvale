@@ -1,0 +1,358 @@
+import type { IVector3 } from "@/types/physics";
+import { Color, Vector3, type Vector3Tuple, type Matrix4, type Object3D, type Box3 } from "three";
+import type { IModelPart, ILocalPoint } from "@/types/world";
+import { triangleArea } from "@/lib/lineGeometry";
+import { QUARTER_TURN } from "@/lib/helpers";
+
+const BLADE_AXES: readonly Axis[] = ["x", "y", "z"];
+
+const UNDERSIDE_VERTICES = { values: new Float64Array(0) };
+
+const UNDERSIDE: IUnderside = {
+    heights: new Float64Array(0),
+    firstColumn: 0,
+    firstRow: 0,
+    columns: 0,
+    rows: 0,
+    lowest: Infinity,
+    highest: -Infinity,
+    isBlocked: false,
+};
+
+interface IUnderside {
+    heights: Float64Array;
+    firstColumn: number;
+    firstRow: number;
+    columns: number;
+    rows: number;
+    lowest: number;
+    highest: number;
+    isBlocked: boolean;
+}
+
+interface IVertexRing {
+    points: readonly IVector3[];
+    color?: Color;
+}
+
+export type Axis = "x" | "y" | "z";
+
+export interface IBladeAxes {
+    size: Vector3;
+    lengthAxis: Axis;
+    widthAxis: Axis;
+    thicknessAxis: Axis;
+    tipDirectionSign: 1 | -1;
+}
+
+export class LeanAccumulator {
+    private weightedX = 0;
+    private weightedZ = 0;
+    private area = 0;
+    private minX = Infinity;
+    private maxX = -Infinity;
+    private minZ = Infinity;
+    private maxZ = -Infinity;
+
+    addTriangles(
+        positions: ArrayLike<number>,
+        indices: ArrayLike<number> | null,
+        vertexCount: number
+    ): void {
+        for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+            const x = positions[vertex * 3];
+            const z = positions[vertex * 3 + 2];
+            if (x < this.minX) this.minX = x;
+            if (x > this.maxX) this.maxX = x;
+            if (z < this.minZ) this.minZ = z;
+            if (z > this.maxZ) this.maxZ = z;
+        }
+        const cornerCount = indices ? indices.length : vertexCount;
+        for (let corner = 0; corner + 2 < cornerCount; corner += 3) {
+            const first = (indices ? indices[corner] : corner) * 3;
+            const second = (indices ? indices[corner + 1] : corner + 1) * 3;
+            const third = (indices ? indices[corner + 2] : corner + 2) * 3;
+            const weight = triangleArea(positions, first, second, third);
+            this.area += weight;
+            this.weightedX +=
+                (weight * (positions[first] + positions[second] + positions[third])) / 3;
+            this.weightedZ +=
+                (weight * (positions[first + 2] + positions[second + 2] + positions[third + 2])) /
+                3;
+        }
+    }
+
+    angle(minShare: number): number {
+        if (!(this.area > 0)) return 0;
+        const halfX = (this.maxX - this.minX) / 2;
+        const halfZ = (this.maxZ - this.minZ) / 2;
+        const shareX =
+            halfX > 0 ? (this.weightedX / this.area - (this.minX + this.maxX) / 2) / halfX : 0;
+        const shareZ =
+            halfZ > 0 ? (this.weightedZ / this.area - (this.minZ + this.maxZ) / 2) / halfZ : 0;
+        if (Math.max(Math.abs(shareX), Math.abs(shareZ)) < minShare) return 0;
+        if (Math.abs(shareX) > Math.abs(shareZ)) return Math.sign(shareX) * QUARTER_TURN;
+        return shareZ < 0 ? Math.PI : 0;
+    }
+}
+
+export function vec3(x: number, y: number, z: number): Vector3Tuple {
+    return [x, y, z];
+}
+
+function emptyUnderside(isBlocked: boolean): Readonly<IUnderside> {
+    UNDERSIDE.columns = 0;
+    UNDERSIDE.rows = 0;
+    UNDERSIDE.lowest = Infinity;
+    UNDERSIDE.highest = -Infinity;
+    UNDERSIDE.isBlocked = isBlocked;
+    return UNDERSIDE;
+}
+
+export function measureUnderside(
+    parts: readonly IModelPart[],
+    transform: Matrix4,
+    cellSize: number,
+    isBlockedCell?: (centreX: number, centreZ: number) => boolean
+): Readonly<IUnderside> {
+    const matrix = transform.elements;
+
+    let vertexTotal = 0;
+    for (const { geometry } of parts) vertexTotal += geometry.getAttribute("position").count;
+    if (UNDERSIDE_VERTICES.values.length < vertexTotal * 3)
+        UNDERSIDE_VERTICES.values = new Float64Array(vertexTotal * 3);
+    const vertices = UNDERSIDE_VERTICES.values;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let write = 0;
+    let previousColumn = NaN;
+    let previousRow = NaN;
+    for (const { geometry } of parts) {
+        const positions = geometry.getAttribute("position");
+        for (let vertex = 0; vertex < positions.count; vertex += 1) {
+            const x = positions.getX(vertex);
+            const y = positions.getY(vertex);
+            const z = positions.getZ(vertex);
+            const perspectiveScale =
+                1 / (matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15]);
+            const worldX =
+                (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) * perspectiveScale;
+            const worldZ =
+                (matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14]) * perspectiveScale;
+            vertices[write] = worldX;
+            vertices[write + 1] =
+                (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) * perspectiveScale;
+            vertices[write + 2] = worldZ;
+            write += 3;
+            if (worldX < minX) minX = worldX;
+            if (worldX > maxX) maxX = worldX;
+            if (worldZ < minZ) minZ = worldZ;
+            if (worldZ > maxZ) maxZ = worldZ;
+            if (isBlockedCell) {
+                const column = Math.floor(worldX / cellSize);
+                const row = Math.floor(worldZ / cellSize);
+                if (column === previousColumn && row === previousRow) continue;
+                previousColumn = column;
+                previousRow = row;
+                if (isBlockedCell((column + 0.5) * cellSize, (row + 0.5) * cellSize))
+                    return emptyUnderside(true);
+            }
+        }
+    }
+    if (minX > maxX) return emptyUnderside(false);
+
+    const firstColumn = Math.floor(minX / cellSize);
+    const firstRow = Math.floor(minZ / cellSize);
+    const columns = Math.floor(maxX / cellSize) - firstColumn + 1;
+    const rows = Math.floor(maxZ / cellSize) - firstRow + 1;
+    if (UNDERSIDE.heights.length < columns * rows)
+        UNDERSIDE.heights = new Float64Array(columns * rows);
+    const heights = UNDERSIDE.heights;
+    heights.fill(Infinity, 0, columns * rows);
+
+    let lowest = Infinity;
+    let highest = -Infinity;
+    let base = 0;
+    for (const { geometry } of parts) {
+        const positionCount = geometry.getAttribute("position").count;
+        const indices = geometry.getIndex()?.array ?? null;
+        const triangleCount = (indices ? indices.length : positionCount) / 3;
+        for (let triangle = 0; triangle < triangleCount; triangle += 1) {
+            const corner = triangle * 3;
+            const first = (base + (indices ? indices[corner] : corner)) * 3;
+            const second = (base + (indices ? indices[corner + 1] : corner + 1)) * 3;
+            const third = (base + (indices ? indices[corner + 2] : corner + 2)) * 3;
+            const firstX = vertices[first];
+            const firstY = vertices[first + 1];
+            const firstZ = vertices[first + 2];
+            const secondX = vertices[second];
+            const secondY = vertices[second + 1];
+            const secondZ = vertices[second + 2];
+            const thirdX = vertices[third];
+            const thirdY = vertices[third + 1];
+            const thirdZ = vertices[third + 2];
+
+            lowest = Math.min(lowest, firstY, secondY, thirdY);
+            highest = Math.max(highest, firstY, secondY, thirdY);
+            const firstCell = cellOf(firstX, firstZ, cellSize, firstColumn, firstRow, columns);
+            heights[firstCell] = Math.min(heights[firstCell], firstY);
+            const secondCell = cellOf(secondX, secondZ, cellSize, firstColumn, firstRow, columns);
+            heights[secondCell] = Math.min(heights[secondCell], secondY);
+            const thirdCell = cellOf(thirdX, thirdZ, cellSize, firstColumn, firstRow, columns);
+            heights[thirdCell] = Math.min(heights[thirdCell], thirdY);
+
+            const secondEdgeX = secondX - firstX;
+            const secondEdgeZ = secondZ - firstZ;
+            const thirdEdgeX = thirdX - firstX;
+            const thirdEdgeZ = thirdZ - firstZ;
+            const area = secondEdgeX * thirdEdgeZ - thirdEdgeX * secondEdgeZ;
+            if (Math.abs(area) < Number.EPSILON) continue;
+            const startColumn = Math.floor(Math.min(firstX, secondX, thirdX) / cellSize);
+            const lastColumn = Math.floor(Math.max(firstX, secondX, thirdX) / cellSize);
+            const lastRow = Math.floor(Math.max(firstZ, secondZ, thirdZ) / cellSize);
+            for (
+                let row = Math.floor(Math.min(firstZ, secondZ, thirdZ) / cellSize);
+                row <= lastRow;
+                row += 1
+            ) {
+                const offsetZ = (row + 0.5) * cellSize - firstZ;
+                const rowStart = (row - firstRow) * columns - firstColumn;
+                for (let column = startColumn; column <= lastColumn; column += 1) {
+                    const offsetX = (column + 0.5) * cellSize - firstX;
+                    const secondWeight = (offsetX * thirdEdgeZ - thirdEdgeX * offsetZ) / area;
+                    const thirdWeight = (secondEdgeX * offsetZ - offsetX * secondEdgeZ) / area;
+                    const firstWeight = 1 - secondWeight - thirdWeight;
+                    if (firstWeight < 0 || secondWeight < 0 || thirdWeight < 0) continue;
+                    const cell = rowStart + column;
+                    heights[cell] = Math.min(
+                        heights[cell],
+                        firstY * firstWeight + secondY * secondWeight + thirdY * thirdWeight
+                    );
+                }
+            }
+        }
+        base += positionCount;
+    }
+
+    UNDERSIDE.firstColumn = firstColumn;
+    UNDERSIDE.firstRow = firstRow;
+    UNDERSIDE.columns = columns;
+    UNDERSIDE.rows = rows;
+    UNDERSIDE.lowest = lowest;
+    UNDERSIDE.highest = highest;
+    UNDERSIDE.isBlocked = false;
+    return UNDERSIDE;
+}
+
+export function gridQuadIndices(
+    rows: number,
+    columns: number,
+    vertexAt: (row: number, column: number) => number,
+    keepQuad: (nearLeft: number, nearRight: number, farLeft: number, farRight: number) => boolean,
+    isFlipped?: (row: number, column: number) => boolean
+): Uint32Array {
+    const indices = new Uint32Array(rows * columns * 6);
+    let cursor = 0;
+
+    for (let row = 0; row < rows; row += 1) {
+        let nearLeft = vertexAt(row, 0);
+        let farLeft = vertexAt(row + 1, 0);
+        for (let column = 0; column < columns; column += 1) {
+            const nearRight = vertexAt(row, column + 1);
+            const farRight = vertexAt(row + 1, column + 1);
+            if (keepQuad(nearLeft, nearRight, farLeft, farRight)) {
+                indices[cursor] = nearLeft;
+                indices[cursor + 1] = farLeft;
+                indices[cursor + 5] = farRight;
+                if (isFlipped?.(row, column)) {
+                    indices[cursor + 2] = farRight;
+                    indices[cursor + 3] = nearRight;
+                    indices[cursor + 4] = nearLeft;
+                } else {
+                    indices[cursor + 2] = nearRight;
+                    indices[cursor + 3] = nearRight;
+                    indices[cursor + 4] = farLeft;
+                }
+                cursor += 6;
+            }
+            nearLeft = nearRight;
+            farLeft = farRight;
+        }
+    }
+
+    return cursor === indices.length ? indices : indices.slice(0, cursor);
+}
+
+export function stitchRings(
+    rings: readonly IVertexRing[],
+    positions: number[],
+    colors: number[]
+): void {
+    const pushCorner = (ring: IVertexRing, segment: number): void => {
+        const point = ring.points[segment % ring.points.length];
+        positions.push(point.x, point.y, point.z);
+        if (ring.color) colors.push(ring.color.r, ring.color.g, ring.color.b);
+    };
+
+    for (let ringIndex = 0; ringIndex < rings.length - 1; ringIndex += 1) {
+        const upper = rings[ringIndex];
+        const lower = rings[ringIndex + 1];
+        for (let segment = 0; segment < upper.points.length; segment += 1) {
+            pushCorner(upper, segment);
+            pushCorner(lower, segment + 1);
+            pushCorner(lower, segment);
+            pushCorner(upper, segment);
+            pushCorner(upper, segment + 1);
+            pushCorner(lower, segment + 1);
+        }
+    }
+}
+
+export function freezeTransform(object: Object3D): void {
+    object.matrixAutoUpdate = false;
+    object.updateMatrix();
+    object.updateMatrixWorld(true);
+    object.matrixWorldAutoUpdate = false;
+}
+
+export function worldPointOf(
+    { localX, elevation, localZ }: ILocalPoint,
+    center: Vector3Tuple
+): Vector3Tuple {
+    return [center[0] + localX, elevation, center[2] + localZ];
+}
+
+export function axisVector(axis: Axis, sign: number, out: Vector3): Vector3 {
+    out.set(0, 0, 0);
+    out[axis] = sign;
+    return out;
+}
+
+export function measureBladeAxes(bounds: Box3): IBladeAxes {
+    const size = bounds.getSize(new Vector3());
+    const [lengthAxis, widthAxis, thicknessAxis] = [...BLADE_AXES].sort(
+        (first, second) => size[second] - size[first]
+    );
+    const tipAtMaximum = Math.abs(bounds.max[lengthAxis]) >= Math.abs(bounds.min[lengthAxis]);
+    return {
+        size,
+        lengthAxis,
+        widthAxis,
+        thicknessAxis,
+        tipDirectionSign: tipAtMaximum ? 1 : -1,
+    };
+}
+
+function cellOf(
+    x: number,
+    z: number,
+    cellSize: number,
+    firstColumn: number,
+    firstRow: number,
+    columns: number
+): number {
+    return (Math.floor(z / cellSize) - firstRow) * columns + Math.floor(x / cellSize) - firstColumn;
+}
