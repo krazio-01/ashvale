@@ -25,15 +25,15 @@ import { MaterialLibrary } from "@/world/assets/MaterialLibrary";
 import { store } from "@/store/store";
 import { worldTierOf } from "@/store/settingsSlice";
 import { FractalNoise } from "@/lib/noise";
+import { blendColors } from "@/lib/color";
 import {
-    blendColors,
     createSeededRandom,
     FULL_TURN,
     pickRandom,
     randomPointInDisc,
-    stitchRings,
     valueInRange,
 } from "@/lib/helpers";
+import { stitchRings } from "@/lib/meshes";
 import { LANDING_ISLAND, LANDING_CHARACTER, LANDING_PROPS } from "@/constants/ui";
 import { PLAYER_ASSETS, CLIP } from "@/constants/characters";
 import { PLAYER } from "@/constants/player";

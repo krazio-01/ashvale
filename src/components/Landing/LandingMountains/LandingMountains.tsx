@@ -3,7 +3,8 @@
 import { useEffect, useMemo } from "react";
 import { BufferGeometry, DoubleSide, Float32BufferAttribute } from "three";
 import { FractalNoise } from "@/lib/noise";
-import { FULL_TURN, lerp, stitchRings } from "@/lib/helpers";
+import { FULL_TURN, lerp } from "@/lib/helpers";
+import { stitchRings } from "@/lib/meshes";
 import { LANDING_MOUNTAINS } from "@/constants/ui";
 import type { IVector3 } from "@/types/physics";
 
