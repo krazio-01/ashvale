@@ -25,7 +25,7 @@ export function allowsCancel(
     opensEarly: boolean
 ): boolean {
     for (const cancel of move.cancels)
-        if (cancel.into.includes(tag) && (opensEarly ? time <= cancel.to : isWithin(cancel, time)))
+        if ((opensEarly ? time <= cancel.to : isWithin(cancel, time)) && cancel.into.includes(tag))
             return true;
     return false;
 }
@@ -45,10 +45,9 @@ export function firstStrikeAt(move: IMoveDefinition): number | null {
 }
 
 export function attackWarningTime(
-    move: IMoveDefinition,
+    strikeAt: number | null,
     moveSecondsDuringWindup: number
 ): number | null {
-    const strikeAt = firstStrikeAt(move);
     if (strikeAt === null) return null;
     return Math.max(
         0,
