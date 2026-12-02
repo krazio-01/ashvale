@@ -74,7 +74,7 @@
         "EXT_meshopt_compression": {
           "buffer": 0,
           "byteOffset": 2624,
-          "byteLength": 3952,
+          "byteLength": 3944,
           "mode": "ATTRIBUTES",
           "filter": "OCTAHEDRAL",
           "byteStride": 4,
@@ -91,7 +91,7 @@
       "extensions": {
         "EXT_meshopt_compression": {
           "buffer": 0,
-          "byteOffset": 6576,
+          "byteOffset": 6568,
           "byteLength": 9766,
           "mode": "ATTRIBUTES",
           "byteStride": 8,
@@ -108,7 +108,7 @@
       "extensions": {
         "EXT_meshopt_compression": {
           "buffer": 0,
-          "byteOffset": 16344,
+          "byteOffset": 16336,
           "byteLength": 6461,
           "mode": "ATTRIBUTES",
           "byteStride": 4,
@@ -144,7 +144,7 @@
   "buffers": [
     {
       "uri": "BandWallLong.bin",
-      "byteLength": 22808
+      "byteLength": 22800
     },
     {
       "byteLength": 44676,
