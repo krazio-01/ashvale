@@ -1,4 +1,8 @@
-import { createStaticColliders, templateShapeCollider } from "@/systems/physics/RapierWorld";
+import {
+    addStaticColliderSteps,
+    createStaticBody,
+    templateShapeCollider,
+} from "@/systems/physics/RapierWorld";
 import type { RigidBody, World as PhysicsWorld } from "@dimforge/rapier3d-compat";
 import { Camera, Group } from "three";
 import type { IModelTemplate, IPropGroup, IWorldContext, IWorldEntity } from "@/types/world";
@@ -102,6 +106,7 @@ export class PropChunk implements IWorldEntity {
     private readonly physicsWorld: PhysicsWorld;
     private readonly camera: Camera;
     private readonly rigidBody: RigidBody | null;
+    private pendingColliders: readonly StaticCollider[];
     private readonly nearRanges: IPoolRange[] = [];
     private readonly farRanges: IPoolRange[] = [];
     private readonly smallRanges: IPoolRange[] = [];
@@ -162,9 +167,8 @@ export class PropChunk implements IWorldEntity {
             }
         }
 
-        this.rigidBody = colliders.length
-            ? createStaticColliders(this.physicsWorld, colliders)
-            : null;
+        this.pendingColliders = colliders;
+        this.rigidBody = colliders.length ? createStaticBody(this.physicsWorld) : null;
         freezeTransform(this.sceneObject);
 
         this.settleFootprint(footprint);
@@ -177,6 +181,14 @@ export class PropChunk implements IWorldEntity {
         this.smallEnterSquared = smallEnter * smallEnter;
         this.smallKeepSquared = smallKeep * smallKeep;
         this.update();
+    }
+
+    *attachColliders(): Generator<void> {
+        const colliders = this.pendingColliders;
+        this.pendingColliders = [];
+        if (!this.rigidBody) return;
+        yield* addStaticColliderSteps(this.physicsWorld, this.rigidBody, colliders);
+        this.physicsWorld.step();
     }
 
     update(): void {
