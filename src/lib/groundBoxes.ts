@@ -351,6 +351,19 @@ function cutOuterReach(growth: number, cornerRadius: number): number {
     return Math.max(growth, 0) + roundedBoxBulge(cornerRadius);
 }
 
+export function isInsideOrientedBox(x: number, z: number, box: IRegionBox, yaw: number): boolean {
+    return (
+        distanceOutsideOrientedBox(
+            x - box.centerX,
+            z - box.centerZ,
+            Math.cos(yaw),
+            Math.sin(yaw),
+            box.halfWidth,
+            box.halfDepth
+        ) <= 0
+    );
+}
+
 export function cutShapeOf(
     role: StampRole,
     halfWidth: number,

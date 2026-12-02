@@ -205,6 +205,41 @@ export function segmentFrame(
     return { alongX, alongZ, acrossX: -alongZ, acrossZ: alongX, length };
 }
 
+export function nearestPointIndexOf(points: readonly IPlanarPoint[], x: number, z: number): number {
+    let nearest = -1;
+    let nearestDistance = Infinity;
+    for (let index = 0; index < points.length; index += 1) {
+        const distance = (points[index].x - x) ** 2 + (points[index].z - z) ** 2;
+        if (distance >= nearestDistance) continue;
+        nearest = index;
+        nearestDistance = distance;
+    }
+    return nearest;
+}
+
+export function segmentCrossingShare(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    otherFromX: number,
+    otherFromZ: number,
+    otherToX: number,
+    otherToZ: number
+): number | null {
+    const spanX = toX - fromX;
+    const spanZ = toZ - fromZ;
+    const otherX = otherToX - otherFromX;
+    const otherZ = otherToZ - otherFromZ;
+    const denominator = spanX * otherZ - spanZ * otherX;
+    if (denominator === 0) return null;
+    const gapX = otherFromX - fromX;
+    const gapZ = otherFromZ - fromZ;
+    const share = (gapX * otherZ - gapZ * otherX) / denominator;
+    const otherShare = (gapX * spanZ - gapZ * spanX) / denominator;
+    return share >= 0 && share <= 1 && otherShare >= 0 && otherShare <= 1 ? share : null;
+}
+
 export function yawFrame(yaw: number): ISegmentFrame {
     return segmentFrame(0, 0, Math.sin(yaw), Math.cos(yaw));
 }
