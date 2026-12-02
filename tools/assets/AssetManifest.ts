@@ -13,6 +13,7 @@ import {
 } from "three";
 import { PLAYER_ASSETS, SKELETONS, type SkeletonName } from "@/constants/characters";
 import { BELL_FRAME, PROP_SCALE, SCALE, STYLE } from "@/constants/world";
+import { SPAN_CLEARANCE } from "@/constants/player";
 import { PERCH_STAND, SCENE_LAYOUT } from "@/constants/placement";
 import { BIOME_THEMES, type ThemeId } from "@/themes/Biomes";
 import type { SharedMaterial } from "@/types/world";
@@ -114,6 +115,36 @@ const PAPER_LANTERN_PROFILE: Vector2Tuple[] = [
     [0.04, 0.38],
     [0, 0.38],
 ];
+
+const SPAN_CLEARANCE_MODEL_METRES = SPAN_CLEARANCE / SCALE.unitsPerMetre / PROP_SCALE;
+
+const PRAYER_FLAGS_SPAN = clearingSpan({
+    halfLengthMetres: 2.4,
+    sagMetres: 0.35,
+    count: 9,
+    dropMetres: 0.36,
+    reachBelowMetres: 0,
+});
+
+const SACRED_ROPE_SPAN = clearingSpan({
+    halfLengthMetres: 1.8,
+    sagMetres: 0.3,
+    count: 4,
+    dropMetres: 0.09,
+    reachBelowMetres: profileReachBelow(PAPER_CHARM_PROFILE),
+});
+
+const LANTERN_STRING_SPAN = clearingSpan({
+    halfLengthMetres: 3,
+    sagMetres: 0.4,
+    count: 5,
+    dropMetres: 0.42,
+    reachBelowMetres: profileReachBelow(PAPER_LANTERN_PROFILE),
+});
+
+const GATE_LINTEL_METRES = 2.85;
+
+const GATE_RISE_METRES = Math.max(0, SPAN_CLEARANCE_MODEL_METRES - GATE_LINTEL_METRES);
 
 const ROOF_DESIGN = {
     flareLiftMetres: 0.45,
@@ -2691,20 +2722,14 @@ const KIT_RECIPES: readonly IKitRecipe[] = [
                 name: "prayerFlags",
                 parts: [
                     ...hungSpan({
-                        halfLengthMetres: 2.4,
-                        heightMetres: 2.6,
-                        sagMetres: 0.35,
+                        ...PRAYER_FLAGS_SPAN,
                         postRadiusMetres: 0.06,
                         ropeRadiusMetres: 0.012,
                         postMaterial: "wood",
                         ropeMaterial: "rope",
                     }),
                     ...hangingAlongSpan({
-                        halfLengthMetres: 2.4,
-                        heightMetres: 2.6,
-                        sagMetres: 0.35,
-                        count: 9,
-                        dropMetres: 0.36,
+                        ...PRAYER_FLAGS_SPAN,
                         piece: (index) => ({
                             shape: "box",
                             size: [0.24, 0.34, 0.012],
@@ -2719,20 +2744,14 @@ const KIT_RECIPES: readonly IKitRecipe[] = [
                 name: "sacredRope",
                 parts: [
                     ...hungSpan({
-                        halfLengthMetres: 1.8,
-                        heightMetres: 2.2,
-                        sagMetres: 0.3,
+                        ...SACRED_ROPE_SPAN,
                         postRadiusMetres: 0.14,
                         ropeRadiusMetres: 0.09,
                         postMaterial: "wood",
                         ropeMaterial: "rope",
                     }),
                     ...hangingAlongSpan({
-                        halfLengthMetres: 1.8,
-                        heightMetres: 2.2,
-                        sagMetres: 0.3,
-                        count: 4,
-                        dropMetres: 0.09,
+                        ...SACRED_ROPE_SPAN,
                         piece: () => ({
                             shape: "extrude",
                             profile: PAPER_CHARM_PROFILE,
@@ -3601,7 +3620,7 @@ const KIT_RECIPES: readonly IKitRecipe[] = [
                     {
                         shape: "cylinder",
                         radius: 0.2,
-                        height: 3.4,
+                        height: 3.4 + GATE_RISE_METRES,
                         sides: 12,
                         material: "lacquer",
                         at: [-1.8, 0.55, 0],
@@ -3612,24 +3631,31 @@ const KIT_RECIPES: readonly IKitRecipe[] = [
                         shape: "box",
                         size: [4.3, 0.3, 0.34],
                         material: "lacquer",
-                        at: [0, 2.85, 0],
+                        at: [0, GATE_LINTEL_METRES + GATE_RISE_METRES, 0],
                         bevelMetres: 0.02,
+                        overhead: true,
                     },
                     {
                         shape: "box",
                         size: [1.3, 0.6, 0.2],
                         material: "stone",
-                        at: [0, 3.15, 0],
+                        at: [0, 3.15 + GATE_RISE_METRES, 0],
                         bevelMetres: 0.02,
+                        overhead: true,
                     },
                     {
                         shape: "box",
                         size: [4.8, 0.34, 0.4],
                         material: "lacquer",
-                        at: [0, 3.75, 0],
+                        at: [0, 3.75 + GATE_RISE_METRES, 0],
                         bevelMetres: 0.02,
+                        overhead: true,
                     },
-                    ...gateRoof({ at: [0, 4.09, 0], halfLengthMetres: 3, material: "tiles" }),
+                    ...gateRoof({
+                        at: [0, 4.09 + GATE_RISE_METRES, 0],
+                        halfLengthMetres: 3,
+                        material: "tiles",
+                    }).map((part) => ({ ...part, overhead: true })),
                 ],
                 extras: { role: "prop", wallRunnable: false, sockets: [] },
             },
@@ -4560,20 +4586,14 @@ const KIT_RECIPES: readonly IKitRecipe[] = [
                 name: "lanternString",
                 parts: [
                     ...hungSpan({
-                        halfLengthMetres: 3,
-                        heightMetres: 3.2,
-                        sagMetres: 0.4,
+                        ...LANTERN_STRING_SPAN,
                         postRadiusMetres: 0.08,
                         ropeRadiusMetres: 0.012,
                         postMaterial: "lacquer",
                         ropeMaterial: "rope",
                     }),
                     ...hangingAlongSpan({
-                        halfLengthMetres: 3,
-                        heightMetres: 3.2,
-                        sagMetres: 0.4,
-                        count: 5,
-                        dropMetres: 0.42,
+                        ...LANTERN_STRING_SPAN,
                         piece: () => ({
                             shape: "lathe",
                             profile: PAPER_LANTERN_PROFILE,
@@ -4922,6 +4942,7 @@ type KitPart = KitShape & {
     bevelMetres: number;
     noise?: IKitNoise;
     repeat?: KitRepeat;
+    overhead?: boolean;
 };
 
 type ResolvedKitPart = KitSweep & {
@@ -5746,7 +5767,7 @@ class KitKind extends AssetKindDefinition<IResolvedKitRecipe> {
                 const box = new Box3();
                 for (const point of points)
                     box.expandByPoint(corner.copy(point).applyMatrix4(transform));
-                return { material: part.material, box };
+                return { material: part.material, overhead: part.overhead === true, box };
             });
         });
         const bounds = new Box3();
@@ -5755,6 +5776,9 @@ class KitKind extends AssetKindDefinition<IResolvedKitRecipe> {
             (bounds.min.x + bounds.max.x) / 2,
             bounds.min.y,
             (bounds.min.z + bounds.max.z) / 2
+        );
+        const overheadFloors = partBounds.flatMap(({ overhead, box }) =>
+            overhead ? [box.min.y - bounds.min.y] : []
         );
         const toOrigin = new Matrix4().makeTranslation(origin.clone().negate());
         const placed = new Matrix4();
@@ -5772,6 +5796,12 @@ class KitKind extends AssetKindDefinition<IResolvedKitRecipe> {
             })),
             extras: {
                 ...kitModule.extras,
+                ...(overheadFloors.length > 0
+                    ? {
+                          spanLowestShare:
+                              Math.min(...overheadFloors) / (bounds.max.y - bounds.min.y),
+                      }
+                    : {}),
                 sockets: kitModule.extras.sockets.map((socket) => ({
                     name: socket.name,
                     at: new Vector3(...socket.at).sub(origin).toArray(),
@@ -6390,6 +6420,7 @@ function hungSpan({
             material: ropeMaterial,
             at: [0, heightMetres, 0],
             bevelMetres: 0,
+            overhead: true,
         },
     ];
 }
@@ -6411,12 +6442,50 @@ function hangingAlongSpan({
 }): KitPart[] {
     const height = sagAt(sagMetres);
     return Array.from({ length: count }, (_, index): KitPart => {
-        const along = (2 * (index + 1)) / (count + 1) - 1;
+        const along = spanAlong(index, count);
         return {
             ...piece(index),
+            overhead: true,
             at: [along * halfLengthMetres, heightMetres + height(along) - dropMetres, 0],
         };
     });
+}
+
+function spanAlong(index: number, count: number): number {
+    return (2 * (index + 1)) / (count + 1) - 1;
+}
+
+function clearingSpan({
+    halfLengthMetres,
+    sagMetres,
+    count,
+    dropMetres,
+    reachBelowMetres,
+}: {
+    halfLengthMetres: number;
+    sagMetres: number;
+    count: number;
+    dropMetres: number;
+    reachBelowMetres: number;
+}) {
+    const sag = sagAt(sagMetres);
+    const lowestOffset = Math.min(
+        ...Array.from(
+            { length: count },
+            (_, index) => sag(spanAlong(index, count)) - dropMetres - reachBelowMetres
+        )
+    );
+    return {
+        halfLengthMetres,
+        sagMetres,
+        count,
+        dropMetres,
+        heightMetres: SPAN_CLEARANCE_MODEL_METRES - lowestOffset,
+    };
+}
+
+function profileReachBelow(profile: readonly Vector2Tuple[]): number {
+    return Math.max(0, -Math.min(...profile.map(([, up]) => up)));
 }
 
 function goodsSocket(at: Vector3Tuple): IKitSocket {

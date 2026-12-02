@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+    type Accessor,
     type Document,
     FileUtils,
     Format,
@@ -31,7 +32,21 @@ import {
     textureInfoFile,
     toMegabytes,
 } from "../pipeline";
-import { GROUND_SURFACE, GROUND_SURFACES, MODEL_MODULE_SEPARATOR } from "@/constants/world";
+import { MODEL_LEAN } from "@/constants/placement";
+import { SPAN_CLEARANCE } from "@/constants/player";
+import {
+    GROUND_SURFACE,
+    GROUND_SURFACES,
+    MODEL_MODULE_SEPARATOR,
+    SCALE,
+    groundSurfaceFile,
+} from "@/constants/world";
+import { mirroredYaw, radiansToDegrees, shortestAngleBetween } from "@/lib/helpers";
+import { LeanAccumulator } from "@/lib/meshes";
+import { triangleArea } from "@/lib/lineGeometry";
+import type { ISceneRecipe, ISinglePieceSpec, SceneModel } from "@/types/scenes";
+import type { IThemeConfig } from "@/types/themes";
+import type { IGroundSurfaceRow } from "@/types/world";
 import { ASSET_CATEGORIES, assetCategory, type AssetCategory } from "./AssetCategories";
 import { ASSET_KINDS, type AssetKind, type RecipeOf } from "./AssetManifest";
 import {
@@ -56,6 +71,8 @@ import {
 } from "./AssetFormats";
 
 const NO_IMAGE = new Uint8Array(0);
+
+let worldPositionBuffer = new Float64Array(0);
 
 const GEOMETRY_SOURCE_FILES = [
     "AssetCommands.ts",
@@ -392,7 +409,13 @@ export class ModelListWriter extends PipelineCommand {
 export class GroundSurfaceCooker extends PipelineCommand {
     private static readonly SIZE_TOLERANCE_METRES = 0.01;
 
-    private static packArguments(albedo: string, height: string, packed: string): string[] {
+    private static packArguments(
+        albedo: string,
+        height: string,
+        packed: string,
+        contrast = 1,
+        tone = 1
+    ): string[] {
         const { width, height: rows } = ImageFile.readDimensions(albedo);
         const size = `${width}x${rows}!`;
         return [
@@ -417,8 +440,11 @@ export class GroundSurfaceCooker extends PipelineCommand {
             "-delete",
             "0",
             "-compose",
-            "DivideDst",
+            "DivideSrc",
             "-composite",
+            ...(contrast === 1 && tone === 1
+                ? []
+                : ["-function", "Polynomial", `${contrast},${(tone - contrast) / 2}`]),
             "-set",
             "colorspace",
             "RGB",
@@ -449,7 +475,7 @@ export class GroundSurfaceCooker extends PipelineCommand {
         await runWithConcurrency(
             Object.entries(GROUND_SURFACES),
             PIPELINE_CONFIG.textures.concurrency,
-            async ([surfaceId, surface]) => {
+            async ([surfaceId, surface]: [string, IGroundSurfaceRow]) => {
                 await fetchTextureSource(surface.source, ["albedo", "height"]);
                 const albedo = textureFile(surface.source, "albedo");
                 const height = textureFile(surface.source, "height");
@@ -470,8 +496,13 @@ export class GroundSurfaceCooker extends PipelineCommand {
                     "ground",
                     `${surfaceId}.png`
                 );
-                const output = path.join("public", GROUND_SURFACE.folder, `${surfaceId}.ktx2`);
-                const packArguments = GroundSurfaceCooker.packArguments(albedo, height, packed);
+                const packArguments = GroundSurfaceCooker.packArguments(
+                    albedo,
+                    height,
+                    packed,
+                    surface.contrast,
+                    surface.tone
+                );
                 const packKey = createHash("sha256")
                     .update(fs.readFileSync(albedo))
                     .update(fs.readFileSync(height))
@@ -487,15 +518,17 @@ export class GroundSurfaceCooker extends PipelineCommand {
                     await execFileAsync("convert", packArguments);
                     fs.writeFileSync(keyFile, packKey);
                 }
-                await TextureEncoder.encode(
-                    packed,
-                    TEXTURE_ROLE.base,
-                    output,
-                    PIPELINE_CONFIG.maxTextureSize
-                );
-                console.log(
-                    `${surfaceId}: ${surface.source} -> ${output} (${formatMegabytes(fs.statSync(output).size)})`
-                );
+                for (const side of surface.sides) {
+                    const output = path.join(
+                        "public",
+                        GROUND_SURFACE.folder,
+                        groundSurfaceFile(surfaceId, side)
+                    );
+                    await TextureEncoder.encode(packed, TEXTURE_ROLE.base, output, side);
+                    console.log(
+                        `${surfaceId}: ${surface.source} -> ${output} (${formatMegabytes(fs.statSync(output).size)})`
+                    );
+                }
             }
         );
     }
@@ -504,8 +537,6 @@ export class GroundSurfaceCooker extends PipelineCommand {
 export class AssetVerifier extends PipelineCommand {
     readonly usage = "";
     readonly summary = "Check cooked output: bindings, budgets, normal encoding, geometry drift";
-
-    private static worldPositions = new Float64Array(0);
 
     private failures = new Findings();
 
@@ -530,6 +561,7 @@ export class AssetVerifier extends PipelineCommand {
         await this.checkTriangleBudgets(output, readCooked);
         await this.checkFarVersions(output, readCooked);
         await this.checkRecipeSizes(readCooked);
+        await this.checkSpanClearance(readCooked);
         this.checkTranscoderFiles();
 
         console.log("");
@@ -833,6 +865,69 @@ export class AssetVerifier extends PipelineCommand {
         console.log(`recipe sizes: checked ${checked} models`);
     }
 
+    private async checkSpanClearance(
+        readCooked: (file: string) => Promise<Document>
+    ): Promise<void> {
+        const category = assetCategory(ASSET_KINDS.kit.category.name);
+        const requiredMetres = SPAN_CLEARANCE / SCALE.unitsPerMetre;
+        const lowestAllowed = requiredMetres - VALIDATION_LIMITS.spanClearanceToleranceMetres;
+        let checked = 0;
+        for (const recipe of ASSET_KINDS.kit.recipes()) {
+            if (!recipe.modules.some(({ extras }) => extras.spanLowestShare !== undefined))
+                continue;
+            const cookedPath = path.join(
+                PIPELINE_CONFIG.outputRoot,
+                category.name,
+                `${recipe.name}.gltf`
+            );
+            const nodesByName = fs.existsSync(cookedPath)
+                ? new Map(
+                      (await readCooked(cookedPath))
+                          .getRoot()
+                          .listNodes()
+                          .map((node): [string, GltfNode] => [node.getName(), node])
+                  )
+                : null;
+            if (!nodesByName)
+                this.failures.push(
+                    `${category.name}/${recipe.name}: no cooked model ${cookedPath}`
+                );
+            for (const kitModule of recipe.modules) {
+                const share = kitModule.extras.spanLowestShare;
+                if (share === undefined) continue;
+                const label = `${category.name}/${recipe.name}/${kitModule.name}`;
+                const recipeMetres =
+                    share * extentsOf(kitModule.boundsMetres)[1] * recipe.propScale;
+                console.log(
+                    `  ${label}: lowest overhead point ${recipeMetres.toFixed(2)} m, needs ${requiredMetres.toFixed(2)} m`
+                );
+                this.failures.failIf(
+                    recipeMetres < lowestAllowed,
+                    `${label}: lowest overhead point is ${recipeMetres.toFixed(2)} m above the lane, a jump reaches ${requiredMetres.toFixed(2)} m`
+                );
+                checked += 1;
+                if (!nodesByName) continue;
+                const node = nodesByName.get(kitModule.name);
+                const cookedShare = node?.getExtras().spanLowestShare;
+                if (!node || typeof cookedShare !== "number") {
+                    this.failures.push(
+                        `${label}: cooked model has no spanLowestShare, run npm run cook`
+                    );
+                    continue;
+                }
+                const cookedMetres =
+                    cookedShare *
+                    extentsOf(scaleBounds(getBounds(node), category.metresPerUnit))[1];
+                this.failures.failIf(
+                    cookedMetres < lowestAllowed,
+                    `${label}: cooked lowest overhead point is ${cookedMetres.toFixed(2)} m, needs ${requiredMetres.toFixed(2)} m`
+                );
+            }
+        }
+        this.failures.failIf(checked === 0, "span clearance: no kit module declares a span");
+        console.log(`span clearance: checked ${checked} spans`);
+    }
+
     private static expectedSizes<TKind extends AssetKind>(
         kind: TKind,
         recipe: RecipeOf<TKind>
@@ -842,50 +937,25 @@ export class AssetVerifier extends PipelineCommand {
 
     private static materialAreas(document: Document): Map<string, number> {
         const areas = new Map<string, number>();
-        const element = [0, 0, 0];
         for (const node of document.getRoot().listNodes()) {
             const mesh = node.getMesh();
             if (!mesh) continue;
-            const [m0, m1, m2, , m4, m5, m6, , m8, m9, m10, , m12, m13, m14] =
-                node.getWorldMatrix();
+            const matrix = node.getWorldMatrix();
             for (const primitive of mesh.listPrimitives()) {
                 const positions = primitive.getAttribute("POSITION")!;
                 const vertexCount = positions.getCount();
-                if (AssetVerifier.worldPositions.length < vertexCount * 3)
-                    AssetVerifier.worldPositions = new Float64Array(vertexCount * 3);
-                const world = AssetVerifier.worldPositions;
-                for (let vertex = 0; vertex < vertexCount; vertex += 1) {
-                    positions.getElement(vertex, element);
-                    const x = element[0];
-                    const y = element[1];
-                    const z = element[2];
-                    const offset = vertex * 3;
-                    world[offset] = m0 * x + m4 * y + m8 * z + m12;
-                    world[offset + 1] = m1 * x + m5 * y + m9 * z + m13;
-                    world[offset + 2] = m2 * x + m6 * y + m10 * z + m14;
-                }
+                const world = worldPositionsOf(positions, matrix);
                 const indices = primitive.getIndices()?.getArray() ?? null;
                 const count = indices ? indices.length : vertexCount;
                 const material = primitive.getMaterial()?.getName() ?? "";
                 let area = areas.get(material) ?? 0;
-                for (let start = 0; start < count; start += 3) {
-                    const first = (indices ? indices[start] : start) * 3;
-                    const second = (indices ? indices[start + 1] : start + 1) * 3;
-                    const third = (indices ? indices[start + 2] : start + 2) * 3;
-                    const secondX = world[second];
-                    const secondY = world[second + 1];
-                    const secondZ = world[second + 2];
-                    const thirdX = world[third] - secondX;
-                    const thirdY = world[third + 1] - secondY;
-                    const thirdZ = world[third + 2] - secondZ;
-                    const firstX = world[first] - secondX;
-                    const firstY = world[first + 1] - secondY;
-                    const firstZ = world[first + 2] - secondZ;
-                    const crossX = thirdY * firstZ - thirdZ * firstY;
-                    const crossY = thirdZ * firstX - thirdX * firstZ;
-                    const crossZ = thirdX * firstY - thirdY * firstX;
-                    area += Math.sqrt(crossX * crossX + crossY * crossY + crossZ * crossZ) * 0.5;
-                }
+                for (let start = 0; start < count; start += 3)
+                    area += triangleArea(
+                        world,
+                        (indices ? indices[start] : start) * 3,
+                        (indices ? indices[start + 1] : start + 1) * 3,
+                        (indices ? indices[start + 2] : start + 2) * 3
+                    );
                 areas.set(material, area);
             }
         }
@@ -921,6 +991,125 @@ export class SourceImporter extends PipelineCommand {
     }
 }
 
+export class PairChecker extends PipelineCommand {
+    private static readonly YAW_TOLERANCE = 1e-6;
+
+    readonly usage = "";
+    readonly summary = "Check that every mirrored pair of scene props faces as a mirror image";
+
+    async run(): Promise<void> {
+        const { BIOME_THEMES } = await import("@/themes/Biomes");
+        const { pieceSingles, pieceYaw } = await import("@/world/composition/ScenePieces");
+        const io = await createGltfIo(COOKED_EXTENSIONS);
+        const leanAngles = new Map<SceneModel, number>();
+        const failures = new Findings();
+        let pairCount = 0;
+        let recipeCount = 0;
+        for (const [themeId, theme] of Object.entries(BIOME_THEMES)) {
+            for (const recipe of PairChecker.recipesOf(theme)) {
+                recipeCount += 1;
+                const singles = recipe.pieces.flatMap(pieceSingles);
+                for (const [left, right] of PairChecker.pairsOf(singles)) {
+                    pairCount += 1;
+                    let leanAngle = leanAngles.get(left.model);
+                    if (leanAngle === undefined) {
+                        leanAngle = await PairChecker.leanAngleOf(io, left.model);
+                        leanAngles.set(left.model, leanAngle);
+                        console.log(
+                            `lean ${left.model}: ${radiansToDegrees(leanAngle).toFixed(0)} deg`
+                        );
+                    }
+                    const expected = mirroredYaw(pieceYaw(left, leanAngle), leanAngle, 0);
+                    const actual = pieceYaw(right, leanAngle);
+                    if (
+                        Math.abs(shortestAngleBetween(expected, actual)) <=
+                        PairChecker.YAW_TOLERANCE
+                    )
+                        continue;
+                    const failure = `${themeId}/${recipe.id}: ${left.model} at x=${right.at[0].toFixed(2)} z=${right.at[1].toFixed(2)} faces ${radiansToDegrees(actual).toFixed(0)} deg, a mirror image needs ${radiansToDegrees(expected).toFixed(0)} deg`;
+                    if (!failures.includes(failure)) failures.push(failure);
+                }
+            }
+        }
+        failures.failIf(pairCount === 0, "pair check found no mirrored pair in any recipe");
+        console.log(`pairs: checked ${pairCount} pairs in ${recipeCount} recipes`);
+        if (failures.length > 0) {
+            console.error(`${failures.length} pair(s) not mirrored:`);
+            for (const failure of failures) console.error(`  - ${failure}`);
+            throw new Error("pair check failed");
+        }
+        console.log("all pairs mirrored");
+    }
+
+    private static recipesOf({ scenes, concepts }: IThemeConfig): ISceneRecipe[] {
+        return [scenes, ...concepts.map((concept) => concept.scenes)].flatMap((slots) =>
+            Object.values(slots).flatMap((recipes) =>
+                (recipes ?? []).flatMap((recipe) =>
+                    recipe.adaptive
+                        ? [
+                              recipe.adaptive.build(recipe.adaptive.smallest),
+                              recipe.adaptive.build(recipe.adaptive.largest),
+                          ]
+                        : [recipe]
+                )
+            )
+        );
+    }
+
+    private static pairsOf(
+        singles: readonly ISinglePieceSpec[]
+    ): [ISinglePieceSpec, ISinglePieceSpec][] {
+        const pairs: [ISinglePieceSpec, ISinglePieceSpec][] = [];
+        for (const left of singles) {
+            if (!(left.at[0] < 0)) continue;
+            const right = singles.find(
+                (candidate) =>
+                    candidate.model === left.model &&
+                    Math.abs(candidate.at[0] + left.at[0]) < PairChecker.YAW_TOLERANCE &&
+                    Math.abs(candidate.at[1] - left.at[1]) < PairChecker.YAW_TOLERANCE
+            );
+            if (right) pairs.push([left, right]);
+        }
+        return pairs;
+    }
+
+    private static async leanAngleOf(io: NodeIO, model: SceneModel): Promise<number> {
+        const [modelPath, moduleName] = model.split(MODEL_MODULE_SEPARATOR);
+        const root = (
+            await readGeometry(io, path.join(path.dirname(PIPELINE_CONFIG.outputRoot), modelPath))
+        ).getRoot();
+        const nodes =
+            moduleName === undefined
+                ? root.listNodes()
+                : PairChecker.subtreeOf(
+                      root.listNodes().find((node) => node.getName() === moduleName)
+                  );
+        if (nodes.length === 0) throw new Error(`${model}: cooked model has no such module`);
+        const lean = new LeanAccumulator();
+        for (const node of nodes) {
+            const mesh = node.getMesh();
+            if (!mesh) continue;
+            const matrix = node.getWorldMatrix();
+            for (const primitive of mesh.listPrimitives()) {
+                const positions = primitive.getAttribute("POSITION");
+                if (!positions) continue;
+                lean.addTriangles(
+                    worldPositionsOf(positions, matrix),
+                    primitive.getIndices()?.getArray() ?? null,
+                    positions.getCount()
+                );
+            }
+        }
+        return lean.angle(MODEL_LEAN.minShare);
+    }
+
+    private static subtreeOf(node: GltfNode | undefined): GltfNode[] {
+        return node
+            ? [node, ...node.listChildren().flatMap((child) => PairChecker.subtreeOf(child))]
+            : [];
+    }
+}
+
 const documentDrift = (first: Document, second: Document): number | null => {
     const firstScene = first.getRoot().listScenes()[0];
     const secondScene = second.getRoot().listScenes()[0];
@@ -937,6 +1126,23 @@ const readGeometry = async (io: NodeIO, file: string): Promise<Document> => {
     for (const { uri } of json.buffers ?? [])
         if (uri) resources[uri] = fs.readFileSync(path.join(directory, decodeURIComponent(uri)));
     return io.readJSON({ json, resources });
+};
+
+const worldPositionsOf = (positions: Accessor, matrix: readonly number[]): Float64Array => {
+    const vertexCount = positions.getCount();
+    if (worldPositionBuffer.length < vertexCount * 3)
+        worldPositionBuffer = new Float64Array(vertexCount * 3);
+    const [m0, m1, m2, , m4, m5, m6, , m8, m9, m10, , m12, m13, m14] = matrix;
+    const element = [0, 0, 0];
+    for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+        positions.getElement(vertex, element);
+        const [x, y, z] = element;
+        const offset = vertex * 3;
+        worldPositionBuffer[offset] = m0 * x + m4 * y + m8 * z + m12;
+        worldPositionBuffer[offset + 1] = m1 * x + m5 * y + m9 * z + m13;
+        worldPositionBuffer[offset + 2] = m2 * x + m6 * y + m10 * z + m14;
+    }
+    return worldPositionBuffer;
 };
 
 const writeGeometry = async (io: NodeIO, file: string, document: Document): Promise<string[]> => {
