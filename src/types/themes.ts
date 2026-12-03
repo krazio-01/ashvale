@@ -1,5 +1,5 @@
 import type { IEraSignals } from "@/types/realm";
-import type { LifeEffectId } from "@/constants/effects";
+import type { AnchoredEffectId, LifeEffectId } from "@/constants/effects";
 import type { GameEventMap } from "@/events/EventEmitter";
 import type { EffectScales } from "@/types/effects";
 import type { IConcept, IThemeScenes } from "@/types/scenes";
@@ -254,6 +254,7 @@ export interface IThemeConfig {
     scenes: IThemeScenes;
     concepts: readonly IConcept[];
     life: readonly LifeEffectId[];
+    beacon: AnchoredEffectId;
     sound: IThemeSound;
     extraPreloadModelPaths?: string[];
 }
