@@ -1,6 +1,14 @@
 import type { IVector3 } from "@/types/physics";
-import { Color, Vector3, type Vector3Tuple, type Matrix4, type Object3D, type Box3 } from "three";
-import type { IModelPart, ILocalPoint } from "@/types/world";
+import {
+    Color,
+    Vector3,
+    type Vector3Tuple,
+    type Matrix4,
+    type Object3D,
+    type Box3,
+    type BufferGeometry,
+} from "three";
+import type { IModelPart, IModelTemplate, ILocalPoint } from "@/types/world";
 import { triangleArea } from "@/lib/lineGeometry";
 import { QUARTER_TURN } from "@/lib/helpers";
 
@@ -18,6 +26,10 @@ const UNDERSIDE: IUnderside = {
     highest: -Infinity,
     isBlocked: false,
 };
+
+const UNDERSIDE_FLOAT_SLACK = 8 * Number.EPSILON;
+
+const TRIANGLE_ORDERS = new WeakMap<BufferGeometry, ITriangleOrder>();
 
 interface IUnderside {
     heights: Float64Array;
@@ -43,6 +55,11 @@ export interface IBladeAxes {
     widthAxis: Axis;
     thicknessAxis: Axis;
     tipDirectionSign: 1 | -1;
+}
+
+interface ITriangleOrder {
+    order: Uint32Array;
+    coversVertices: boolean;
 }
 
 export class LeanAccumulator {
@@ -96,8 +113,52 @@ export class LeanAccumulator {
     }
 }
 
+export function templateTriangleCount({ parts }: IModelTemplate): number {
+    let triangles = 0;
+    for (const { geometry } of parts)
+        triangles +=
+            (geometry.index ? geometry.index.count : geometry.getAttribute("position").count) / 3;
+    return triangles;
+}
+
 export function vec3(x: number, y: number, z: number): Vector3Tuple {
     return [x, y, z];
+}
+
+function triangleOrderOf(geometry: BufferGeometry): ITriangleOrder {
+    const cached = TRIANGLE_ORDERS.get(geometry);
+    if (cached) return cached;
+    const positions = geometry.getAttribute("position");
+    const indices = geometry.getIndex()?.array ?? null;
+    const triangleCount = (indices ? indices.length : positions.count) / 3;
+    const referenced = new Uint8Array(positions.count);
+    const lowest = new Float64Array(triangleCount);
+    for (let triangle = 0; triangle < triangleCount; triangle += 1) {
+        const corner = triangle * 3;
+        const first = indices ? indices[corner] : corner;
+        const second = indices ? indices[corner + 1] : corner + 1;
+        const third = indices ? indices[corner + 2] : corner + 2;
+        referenced[first] = 1;
+        referenced[second] = 1;
+        referenced[third] = 1;
+        lowest[triangle] = Math.min(
+            positions.getY(first),
+            positions.getY(second),
+            positions.getY(third)
+        );
+    }
+    const order = Uint32Array.from({ length: triangleCount }, (_, triangle) => triangle).sort(
+        (first, second) => lowest[first] - lowest[second]
+    );
+    const entry = { order, coversVertices: referenced.every(Boolean) };
+    TRIANGLE_ORDERS.set(geometry, entry);
+    return entry;
+}
+
+function ceilingOf(heights: Float64Array, count: number): number {
+    let ceiling = -Infinity;
+    for (let cell = 0; cell < count; cell += 1) ceiling = Math.max(ceiling, heights[cell]);
+    return ceiling;
 }
 
 function emptyUnderside(isBlocked: boolean): Readonly<IUnderside> {
@@ -116,9 +177,21 @@ export function measureUnderside(
     isBlockedCell?: (centreX: number, centreZ: number) => boolean
 ): Readonly<IUnderside> {
     const matrix = transform.elements;
+    const keepsHeightOrder =
+        matrix[1] === 0 &&
+        matrix[3] === 0 &&
+        matrix[7] === 0 &&
+        matrix[9] === 0 &&
+        matrix[11] === 0 &&
+        matrix[15] === 1 &&
+        matrix[5] > 0;
 
     let vertexTotal = 0;
-    for (const { geometry } of parts) vertexTotal += geometry.getAttribute("position").count;
+    let isOrdered = keepsHeightOrder;
+    for (const { geometry } of parts) {
+        vertexTotal += geometry.getAttribute("position").count;
+        if (isOrdered && !triangleOrderOf(geometry).coversVertices) isOrdered = false;
+    }
     if (UNDERSIDE_VERTICES.values.length < vertexTotal * 3)
         UNDERSIDE_VERTICES.values = new Float64Array(vertexTotal * 3);
     const vertices = UNDERSIDE_VERTICES.values;
@@ -127,6 +200,8 @@ export function measureUnderside(
     let maxX = -Infinity;
     let minZ = Infinity;
     let maxZ = -Infinity;
+    let vertexLowest = Infinity;
+    let vertexHighest = -Infinity;
     let write = 0;
     let previousColumn = NaN;
     let previousRow = NaN;
@@ -140,17 +215,20 @@ export function measureUnderside(
                 1 / (matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15]);
             const worldX =
                 (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) * perspectiveScale;
+            const worldY =
+                (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) * perspectiveScale;
             const worldZ =
                 (matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14]) * perspectiveScale;
             vertices[write] = worldX;
-            vertices[write + 1] =
-                (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) * perspectiveScale;
+            vertices[write + 1] = worldY;
             vertices[write + 2] = worldZ;
             write += 3;
             if (worldX < minX) minX = worldX;
             if (worldX > maxX) maxX = worldX;
             if (worldZ < minZ) minZ = worldZ;
             if (worldZ > maxZ) maxZ = worldZ;
+            if (worldY < vertexLowest) vertexLowest = worldY;
+            if (worldY > vertexHighest) vertexHighest = worldY;
             if (isBlockedCell) {
                 const column = Math.floor(worldX / cellSize);
                 const row = Math.floor(worldZ / cellSize);
@@ -168,20 +246,41 @@ export function measureUnderside(
     const firstRow = Math.floor(minZ / cellSize);
     const columns = Math.floor(maxX / cellSize) - firstColumn + 1;
     const rows = Math.floor(maxZ / cellSize) - firstRow + 1;
-    if (UNDERSIDE.heights.length < columns * rows)
-        UNDERSIDE.heights = new Float64Array(columns * rows);
+    const cellCount = columns * rows;
+    if (UNDERSIDE.heights.length < cellCount) UNDERSIDE.heights = new Float64Array(cellCount);
     const heights = UNDERSIDE.heights;
-    heights.fill(Infinity, 0, columns * rows);
+    heights.fill(Infinity, 0, cellCount);
 
+    const floorSlack =
+        UNDERSIDE_FLOAT_SLACK * Math.max(Math.abs(vertexLowest), Math.abs(vertexHighest));
     let lowest = Infinity;
     let highest = -Infinity;
+    let ceiling = Infinity;
+    let isCeilingStale = false;
+    if (isOrdered) {
+        for (let offset = 0; offset < write; offset += 3) {
+            const cell = cellOf(
+                vertices[offset],
+                vertices[offset + 2],
+                cellSize,
+                firstColumn,
+                firstRow,
+                columns
+            );
+            heights[cell] = Math.min(heights[cell], vertices[offset + 1]);
+        }
+        lowest = vertexLowest;
+        highest = vertexHighest;
+        ceiling = ceilingOf(heights, cellCount);
+    }
     let base = 0;
     for (const { geometry } of parts) {
         const positionCount = geometry.getAttribute("position").count;
         const indices = geometry.getIndex()?.array ?? null;
         const triangleCount = (indices ? indices.length : positionCount) / 3;
-        for (let triangle = 0; triangle < triangleCount; triangle += 1) {
-            const corner = triangle * 3;
+        const { order } = triangleOrderOf(geometry);
+        for (let rank = 0; rank < triangleCount; rank += 1) {
+            const corner = (isOrdered ? order[rank] : rank) * 3;
             const first = (base + (indices ? indices[corner] : corner)) * 3;
             const second = (base + (indices ? indices[corner + 1] : corner + 1)) * 3;
             const third = (base + (indices ? indices[corner + 2] : corner + 2)) * 3;
@@ -195,14 +294,32 @@ export function measureUnderside(
             const thirdY = vertices[third + 1];
             const thirdZ = vertices[third + 2];
 
-            lowest = Math.min(lowest, firstY, secondY, thirdY);
-            highest = Math.max(highest, firstY, secondY, thirdY);
-            const firstCell = cellOf(firstX, firstZ, cellSize, firstColumn, firstRow, columns);
-            heights[firstCell] = Math.min(heights[firstCell], firstY);
-            const secondCell = cellOf(secondX, secondZ, cellSize, firstColumn, firstRow, columns);
-            heights[secondCell] = Math.min(heights[secondCell], secondY);
-            const thirdCell = cellOf(thirdX, thirdZ, cellSize, firstColumn, firstRow, columns);
-            heights[thirdCell] = Math.min(heights[thirdCell], thirdY);
+            const triangleLowest = Math.min(firstY, secondY, thirdY);
+            const floorY = triangleLowest - floorSlack;
+            if (isOrdered) {
+                if (floorY > ceiling) {
+                    if (!isCeilingStale) break;
+                    ceiling = ceilingOf(heights, cellCount);
+                    isCeilingStale = false;
+                    if (floorY > ceiling) break;
+                }
+            } else {
+                lowest = Math.min(lowest, triangleLowest);
+                highest = Math.max(highest, firstY, secondY, thirdY);
+                const firstCell = cellOf(firstX, firstZ, cellSize, firstColumn, firstRow, columns);
+                heights[firstCell] = Math.min(heights[firstCell], firstY);
+                const secondCell = cellOf(
+                    secondX,
+                    secondZ,
+                    cellSize,
+                    firstColumn,
+                    firstRow,
+                    columns
+                );
+                heights[secondCell] = Math.min(heights[secondCell], secondY);
+                const thirdCell = cellOf(thirdX, thirdZ, cellSize, firstColumn, firstRow, columns);
+                heights[thirdCell] = Math.min(heights[thirdCell], thirdY);
+            }
 
             const secondEdgeX = secondX - firstX;
             const secondEdgeZ = secondZ - firstZ;
@@ -221,16 +338,19 @@ export function measureUnderside(
                 const offsetZ = (row + 0.5) * cellSize - firstZ;
                 const rowStart = (row - firstRow) * columns - firstColumn;
                 for (let column = startColumn; column <= lastColumn; column += 1) {
+                    if (heights[rowStart + column] < floorY) continue;
                     const offsetX = (column + 0.5) * cellSize - firstX;
                     const secondWeight = (offsetX * thirdEdgeZ - thirdEdgeX * offsetZ) / area;
                     const thirdWeight = (secondEdgeX * offsetZ - offsetX * secondEdgeZ) / area;
                     const firstWeight = 1 - secondWeight - thirdWeight;
                     if (firstWeight < 0 || secondWeight < 0 || thirdWeight < 0) continue;
                     const cell = rowStart + column;
-                    heights[cell] = Math.min(
-                        heights[cell],
-                        firstY * firstWeight + secondY * secondWeight + thirdY * thirdWeight
-                    );
+                    const height =
+                        firstY * firstWeight + secondY * secondWeight + thirdY * thirdWeight;
+                    if (height < heights[cell]) {
+                        heights[cell] = height;
+                        isCeilingStale = true;
+                    }
                 }
             }
         }
