@@ -95,21 +95,39 @@ export class CutOutline {
     }
 
     edgeAcrossAt(along: number, side: number, inset: number): number | null {
-        const gapAt = (across: number): number =>
-            this.distanceAt(
-                this.centerX + across * this.cosine + along * this.sine,
-                this.centerZ + along * this.cosine - across * this.sine
-            ) - inset;
-        let inside = 0;
-        let outside = this.halfWidth + this.outerReach + inset;
-        if (gapAt(inside) >= 0 || gapAt(outside * side) <= 0) return null;
+        const travel = this.edgeAlongRay(
+            this.centerX + along * this.sine,
+            this.centerZ + along * this.cosine,
+            side * this.cosine,
+            -side * this.sine,
+            0,
+            this.halfWidth + this.outerReach + inset,
+            inset
+        );
+        return travel === null ? null : travel * side;
+    }
+
+    edgeAlongRay(
+        fromX: number,
+        fromZ: number,
+        directionX: number,
+        directionZ: number,
+        insideTravel: number,
+        outsideTravel: number,
+        inset: number
+    ): number | null {
+        const gapAt = (travel: number): number =>
+            this.distanceAt(fromX + directionX * travel, fromZ + directionZ * travel) - inset;
+        let inside = insideTravel;
+        let outside = outsideTravel;
+        if (gapAt(inside) >= 0 || gapAt(outside) <= 0) return null;
 
         for (let step = 0; step < EDGE_SEARCH_STEPS; step += 1) {
             const middle = (inside + outside) / 2;
-            if (gapAt(middle * side) < 0) inside = middle;
+            if (gapAt(middle) < 0) inside = middle;
             else outside = middle;
         }
-        return ((inside + outside) / 2) * side;
+        return (inside + outside) / 2;
     }
 
     signedDistanceAt(offsetX: number, offsetZ: number, noise: number): number {
@@ -343,7 +361,7 @@ export function distanceOutsideOrientedBox(
     );
 }
 
-function roundedBoxBulge(radius: number): number {
+export function roundedBoxBulge(radius: number): number {
     return radius * (1 - Math.SQRT1_2);
 }
 
