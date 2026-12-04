@@ -1,7 +1,7 @@
-import { ATMOSPHERE, STYLE, WIND } from "@/constants/world";
-import { CAMERA } from "@/constants/player";
+import { ATMOSPHERE, STYLE, WIND, metresToUnits } from "@/constants/world";
+import { CAMERA, CLEAR_VIEW_DISTANCE } from "@/constants/player";
 import type { Matrix3 } from "three";
-import { OKLAB_MATRICES } from "@/lib/helpers";
+import { OKLAB_MATRICES } from "@/lib/color";
 
 const SKY_GLSL = `
 uniform vec3 skyZenithColor;
@@ -118,7 +118,8 @@ vec3 groundNormalAt(sampler2D field, vec4 fieldFrame, vec2 ground) {
     rockSurface: `
 uniform vec3 styleRockColor;
 uniform sampler2D styleRockDetail;
-uniform vec2 styleRockDetailScale;
+uniform sampler2D styleRockTone;
+uniform vec3 styleRockDetailScale;
 uniform vec4 styleRockMoss;
 uniform vec4 styleRockDust;
 uniform vec4 styleRockSnow;
@@ -126,14 +127,62 @@ uniform sampler2D styleGroundField;
 uniform vec4 styleGroundFieldFrame;
 uniform float styleRockFootFade;
 
-vec4 styleRockDetailAt(vec3 worldPosition, vec3 worldNormal) {
-    vec3 facing = worldNormal * worldNormal;
-    facing *= facing;
-    facing /= facing.x + facing.y + facing.z;
-    float scale = styleRockDetailScale.x;
-    vec4 sampled = texture2D(styleRockDetail, worldPosition.zy * scale) * facing.x
-        + texture2D(styleRockDetail, worldPosition.xz * scale) * facing.y
-        + texture2D(styleRockDetail, worldPosition.xy * scale) * facing.z;
+int styleRockAxisOf(vec3 weights) {
+    return weights.x >= weights.y && weights.x >= weights.z ? 0 : (weights.y >= weights.z ? 1 : 2);
+}
+
+vec2 styleRockPlaneOf(vec3 vector, int axis) {
+    return axis == 0 ? vector.zy : (axis == 1 ? vector.xz : vector.xy);
+}
+
+vec4 styleRockSampleAt(vec2 plane, vec2 planeDx, vec2 planeDy) {
+    vec2 tilePoint = plane * styleRockDetailScale.x;
+    vec2 skewed = mat2(1.0, 0.0, ${glslFloat(-1 / Math.sqrt(3))}, ${glslFloat(2 / Math.sqrt(3))}) * (tilePoint * ${glslFloat(STYLE.rock.hex.cellScale)});
+    vec2 baseCell = floor(skewed);
+    vec3 within = vec3(fract(skewed), 0.0);
+    within.z = 1.0 - within.x - within.y;
+    bool isLower = within.z > 0.0;
+    vec3 weights = isLower ? within.zyx : vec3(-within.z, 1.0 - within.y, 1.0 - within.x);
+    vec2 cellA = baseCell + (isLower ? vec2(0.0) : vec2(1.0));
+    vec2 cellB = baseCell + (isLower ? vec2(0.0, 1.0) : vec2(1.0, 0.0));
+    vec2 cellC = baseCell + (isLower ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+    weights = pow(weights, vec3(${glslFloat(STYLE.rock.hex.weightPower)}));
+    weights /= weights.x + weights.y + weights.z;
+    vec2 detailDx = planeDx * styleRockDetailScale.x;
+    vec2 detailDy = planeDy * styleRockDetailScale.x;
+    vec4 sampled = vec4(0.0);
+    if (weights.x > ${glslFloat(STYLE.rock.hex.minWeight)}) sampled += weights.x * textureGrad(styleRockDetail, tilePoint + hashPair(cellA), detailDx, detailDy);
+    if (weights.y > ${glslFloat(STYLE.rock.hex.minWeight)}) sampled += weights.y * textureGrad(styleRockDetail, tilePoint + hashPair(cellB), detailDx, detailDy);
+    if (weights.z > ${glslFloat(STYLE.rock.hex.minWeight)}) sampled += weights.z * textureGrad(styleRockDetail, tilePoint + hashPair(cellC), detailDx, detailDy);
+    sampled.rgb *= 1.0 + (textureLod(styleRockTone, plane * ${glslFloat(1 / metresToUnits(STYLE.rock.tone.spanMetres))}, 0.0).r - 0.5) * ${glslFloat(STYLE.rock.tone.strength)};
+    return sampled;
+}
+
+vec4 styleRockDetailAt(vec3 worldPosition, vec3 worldNormal, vec3 worldDx, vec3 worldDy) {
+    vec3 facing = abs(worldNormal);
+    int firstAxis = styleRockAxisOf(facing);
+    vec4 sampled = styleRockSampleAt(
+        styleRockPlaneOf(worldPosition, firstAxis),
+        styleRockPlaneOf(worldDx, firstAxis),
+        styleRockPlaneOf(worldDy, firstAxis)
+    );
+    if (styleRockDetailScale.z > 0.0) {
+        float firstFacing = facing[firstAxis];
+        facing[firstAxis] = -1.0;
+        int secondAxis = styleRockAxisOf(facing);
+        float secondShare = 0.5 * (1.0 - smoothstep(0.0, styleRockDetailScale.z, firstFacing - facing[secondAxis]));
+        if (secondShare > 0.0) {
+            sampled = mix(
+                sampled,
+                styleRockSampleAt(
+                    styleRockPlaneOf(worldPosition, secondAxis),
+                    styleRockPlaneOf(worldDx, secondAxis),
+                    styleRockPlaneOf(worldDy, secondAxis)
+                ),
+                secondShare
+            );
+        }
+    }
     return vec4(mix(vec3(1.0), sampled.rgb * 2.0, styleRockDetailScale.y), sampled.a);
 }
 
@@ -199,7 +248,7 @@ vec4 styleFogAt(vec3 worldPosition) {
     float travelled = max(rayLength - ${glslFloat(CAMERA.targetFollowDistance)}, 0.0);
     float amount = max(
         1.0 - exp(-styleFogDensity * travelled * heightTerm),
-        smoothstep(${glslFloat(CAMERA.far * STYLE.fogFarFadeShare)}, ${glslFloat(CAMERA.far)}, rayLength)
+        smoothstep(${glslFloat(CLEAR_VIEW_DISTANCE)}, ${glslFloat(CAMERA.far)}, rayLength)
     );
     float towardSun = pow(max(dot(direction, styleSunDirection), 0.0), ${glslFloat(STYLE.fogSunFocus)});
     return vec4(mix(skyGradientAt(direction), styleFogSunColor, towardSun * styleFogSunStrength), amount);

@@ -1,0 +1,318 @@
+import { ShaderChunk } from "three";
+import { LIGHT, STYLE } from "@/constants/world";
+import { ERRORS } from "@/constants/strings";
+import type { CanopyRole, IShaderPatch, SharedMaterial, MaterialRole } from "@/types/world";
+import { SHARED_GLSL, glslFloat } from "@/shaders/sharedGlsl";
+
+const DIRECT_LIGHT_LINE = "float dotNL = saturate( dot( geometryNormal, directLight.direction ) );";
+
+const DIRECT_SPECULAR_LINE =
+    "reflectedLight.directSpecular += irradiance * BRDF_GGX_Multiscatter( directLight.direction, geometryViewDir, geometryNormal, material );";
+
+const STYLED_LIGHTS = styleLightChunk();
+
+const NORMAL_WITHOUT_FLIP = patchedChunk("normal_fragment_begin", [
+    ["normal *= faceDirection;", ""],
+]);
+
+const FADED_SHADOW = fadedShadowChunk();
+
+const WORLD_POSITION_CONDITION = worldPositionCondition();
+
+export const TREE_ORIGIN_ATTRIBUTE = "treeOrigin";
+
+export const CANOPY_TINT_UNIFORMS: Record<CanopyRole, string> = {
+    foliage: "styleCanopyTint",
+    evergreen: "styleEvergreenTint",
+};
+
+export const SHARED_MATERIAL_PATCHES: Record<SharedMaterial, IShaderPatch> = {
+    rock: {
+        fragment: {
+            after: {
+                common: SHARED_GLSL.rockSurface,
+                normal_fragment_maps: `
+vec3 rockWorldNormal = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+diffuseColor.rgb = styleRockWeather(
+    styleRockColor * styleRockDetailAt(vStyleWorldPosition, rockWorldNormal, dFdx(vStyleWorldPosition), dFdy(vStyleWorldPosition)).rgb,
+    rockWorldNormal,
+    vStyleWorldPosition.xz,
+    1.0
+);
+float rockFoot = styleRockFootAt(vStyleWorldPosition);
+if (rockFoot > 0.0) normal = normalize(mix(normal, styleGroundViewNormalAt(vStyleWorldPosition.xz), rockFoot));
+`,
+            },
+        },
+    },
+};
+
+export const STYLED_FOG: IShaderPatch = {
+    vertex: {
+        replace: {
+            fog_pars_vertex: "varying vec3 vStyleWorldPosition;",
+            fog_vertex: `vec4 styleOriginPoint = vec4( 0.0, 0.0, 0.0, 1.0 );
+            #ifdef USE_INSTANCING
+            styleOriginPoint = instanceMatrix * styleOriginPoint;
+            #endif
+            ${WORLD_POSITION_CONDITION}
+            vStyleWorldPosition = worldPosition.xyz;
+            #else
+            vec4 styleWorldPoint = vec4( transformed, 1.0 );
+            #ifdef USE_INSTANCING
+            styleWorldPoint = instanceMatrix * styleWorldPoint;
+            #endif
+            vStyleWorldPosition = ( modelMatrix * styleWorldPoint ).xyz;
+            #endif`,
+        },
+    },
+    fragment: {
+        replace: {
+            fog_pars_fragment: `varying vec3 vStyleWorldPosition;\n${SHARED_GLSL.skyFog}`,
+            fog_fragment: `#ifdef STYLE_ADDITIVE
+            gl_FragColor.rgb *= 1.0 - styleFogAt( vStyleWorldPosition ).a;
+            #else
+            gl_FragColor.rgb = styleFog( gl_FragColor.rgb, vStyleWorldPosition );
+            #endif`,
+        },
+    },
+};
+
+export const STYLED_BASE: IShaderPatch = {
+    vertex: {
+        after: { common: `${SHARED_GLSL.maths}\n${SHARED_GLSL.worldVertexUniforms}` },
+    },
+    fragment: {
+        after: { common: SHARED_GLSL.maths },
+        replace: {
+            lights_physical_pars_fragment: STYLED_LIGHTS,
+            shadowmap_pars_fragment: FADED_SHADOW,
+        },
+    },
+};
+
+export const TREE_ORIGIN: IShaderPatch = {
+    vertex: {
+        after: {
+            common: `attribute vec3 ${TREE_ORIGIN_ATTRIBUTE};`,
+            fog_vertex: `styleOriginPoint = vec4( ${TREE_ORIGIN_ATTRIBUTE}, 1.0 );`,
+        },
+    },
+};
+
+export const MATERIAL_FEATURES = {
+    windSway: {
+        vertex: {
+            after: {
+                begin_vertex: `#ifdef USE_INSTANCING
+                vec2 styleSwayAnchor = ( modelMatrix * instanceMatrix[ 3 ] ).xz;
+                float styleSwayHeight = clamp( position.y / ${glslFloat(STYLE.canopy.sway.crownHeight)}, 0.0, ${glslFloat(STYLE.canopy.sway.heightCap)} );
+                float styleSwing = mix( ${glslFloat(STYLE.canopy.sway.swingRange[0])}, ${glslFloat(STYLE.canopy.sway.swingRange[1])}, windGustAt( styleSwayAnchor ) );
+                transformed.xz += windDirection * styleSwing * ${glslFloat(STYLE.canopy.sway.swing)} * styleSwayHeight * styleSwayHeight;
+                transformed += objectNormal * sin( windFlutterPhase + dot( position, vec3( 3.1, 2.3, 2.7 ) ) + styleSwayAnchor.x )
+                    * ${glslFloat(STYLE.canopy.sway.flutter)} * styleSwayHeight;
+                #endif`,
+            },
+        },
+    },
+    clothSway: {
+        vertex: {
+            after: {
+                common: `attribute float ${STYLE.cloth.swayAttribute};`,
+                begin_vertex: `vec2 styleClothAnchor = vec2( 0.0 );
+                vec4 styleClothWorld = modelMatrix * vec4( position, 1.0 );
+                #ifdef USE_INSTANCING
+                styleClothAnchor = vec2( instanceMatrix[ 3 ][ 0 ], instanceMatrix[ 3 ][ 2 ] );
+                styleClothWorld = modelMatrix * instanceMatrix * vec4( position, 1.0 );
+                #endif
+                float styleClothPhase = dot( position, vec3( ${STYLE.cloth.waveNumbers.map(glslFloat).join(", ")} ) ) + dot( styleClothAnchor, vec2( 0.21, 0.17 ) );
+                float styleClothHang = ${STYLE.cloth.swayAttribute};
+                transformed.y += sin( windFlutterPhase + styleClothPhase ) * ${glslFloat(STYLE.cloth.ripple)} * styleClothHang;
+                transformed.xz += windDirection * windGustAt( styleClothWorld.xz ) * ${glslFloat(STYLE.cloth.swing)} * styleClothHang;`,
+            },
+        },
+    },
+    leafGain: albedoGainPatch(STYLE.canopy.leafLuminanceTarget, STYLE.canopy.leafGainRange),
+    barkGain: albedoGainPatch(STYLE.bark.luminanceTarget, STYLE.bark.gainRange),
+    seasonShift: seasonShiftPatch(CANOPY_TINT_UNIFORMS.foliage),
+    evergreenShift: seasonShiftPatch(CANOPY_TINT_UNIFORMS.evergreen),
+    crownShade: {
+        vertex: {
+            after: {
+                common: "varying float vStyleCrownShade;",
+                beginnormal_vertex: "vStyleCrownShade = objectNormal.y;",
+            },
+        },
+        fragment: {
+            after: {
+                common: "varying float vStyleCrownShade;",
+                map_fragment: `diffuseColor.rgb *= mix(
+                    ${glslFloat(STYLE.canopy.crownShade[0])},
+                    ${glslFloat(STYLE.canopy.crownShade[1])},
+                    smoothstep( ${glslFloat(STYLE.canopy.crownShadeBand[0])}, ${glslFloat(STYLE.canopy.crownShadeBand[1])}, vStyleCrownShade )
+                );`,
+            },
+        },
+    },
+    twoSided: {
+        fragment: { replace: { normal_fragment_begin: NORMAL_WITHOUT_FLIP } },
+    },
+    canopyBackLight: backLightPatch(glslFloat(STYLE.canopy.translucency)),
+    characterLight: {
+        fragment: {
+            after: {
+                lights_fragment_end: `float styleFacing = clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 );
+                reflectedLight.indirectDiffuse += styleSkyFill * BRDF_Lambert( material.diffuseColor )
+                    * ( ${glslFloat(STYLE.character.fill)} + ${glslFloat(STYLE.character.rim)} * pow( 1.0 - styleFacing, ${glslFloat(STYLE.character.rimFocus)} ) );`,
+            },
+        },
+    },
+} satisfies Record<string, IShaderPatch>;
+
+export const MATERIAL_ROLE_FEATURES: Record<
+    MaterialRole,
+    readonly (keyof typeof MATERIAL_FEATURES)[]
+> = {
+    plain: [],
+    bark: ["barkGain"],
+    cloth: ["clothSway", "twoSided"],
+    foliage: ["windSway", "leafGain", "seasonShift", "crownShade", "twoSided", "canopyBackLight"],
+    evergreen: [
+        "windSway",
+        "leafGain",
+        "evergreenShift",
+        "crownShade",
+        "twoSided",
+        "canopyBackLight",
+    ],
+    fallingLeaf: ["seasonShift", "twoSided", "canopyBackLight"],
+    groundCover: ["twoSided"],
+    character: ["characterLight"],
+};
+
+export function isCanopy(role: MaterialRole): role is CanopyRole {
+    return role in CANOPY_TINT_UNIFORMS;
+}
+
+export function usesTreeOrigin(role: MaterialRole): boolean {
+    return MATERIAL_ROLE_FEATURES[role].some(
+        (feature) => feature === "seasonShift" || feature === "evergreenShift"
+    );
+}
+
+export function backLightPatch(amount: string): IShaderPatch {
+    return {
+        fragment: {
+            after: { common: `#define STYLE_BACK_LIGHT ${amount}` },
+        },
+    };
+}
+
+function seasonShiftPatch(tintUniform: string): IShaderPatch {
+    return {
+        vertex: {
+            after: {
+                common: `${SHARED_GLSL.seasonTint}\nuniform vec3 ${tintUniform};`,
+                fog_vertex: `vStyleTreeTint = styleTreeTintAt( floor( ( modelMatrix * styleOriginPoint ).xz ), ${tintUniform} );`,
+            },
+        },
+        fragment: {
+            after: {
+                common: SHARED_GLSL.seasonShift,
+                map_fragment: "diffuseColor.rgb = styleSeasonShift( diffuseColor.rgb );",
+            },
+        },
+    };
+}
+
+function albedoGainPatch(
+    luminanceTarget: number,
+    [minimumGain, maximumGain]: readonly [number, number]
+): IShaderPatch {
+    return {
+        vertex: {
+            after: {
+                common: `#ifdef USE_MAP
+                uniform sampler2D map;
+                flat varying float vStyleAlbedoGain;
+                #endif`,
+                begin_vertex: `#ifdef USE_MAP
+                vec4 styleAlbedoMean = textureLod( map, vec2( 0.5 ), 16.0 );
+                float styleAlbedoLuminance = dot( styleAlbedoMean.rgb / max( styleAlbedoMean.a, 0.05 ), vec3( 0.299, 0.587, 0.114 ) );
+                vStyleAlbedoGain = clamp(
+                    ${glslFloat(luminanceTarget)} / max( styleAlbedoLuminance, 0.001 ),
+                    ${glslFloat(minimumGain)},
+                    ${glslFloat(maximumGain)}
+                );
+                #endif`,
+            },
+        },
+        fragment: {
+            after: {
+                common: `#ifdef USE_MAP
+                flat varying float vStyleAlbedoGain;
+                #endif`,
+                map_fragment: `#ifdef USE_MAP
+                diffuseColor.rgb *= vStyleAlbedoGain;
+                #endif`,
+            },
+        },
+    };
+}
+
+function patchedChunk(
+    name: keyof typeof ShaderChunk,
+    replacements: readonly (readonly [string, string])[],
+    untilMarker?: string
+): string {
+    const chunk = ShaderChunk[name];
+    const patchedLength = untilMarker === undefined ? chunk.length : chunk.indexOf(untilMarker);
+    if (patchedLength < 0) throw new Error(ERRORS.shaderHookMissing(name));
+    let patched = chunk.slice(0, patchedLength);
+    for (const [line, replacement] of replacements) {
+        if (!patched.includes(line)) throw new Error(ERRORS.shaderHookMissing(name));
+        patched = patched.replaceAll(line, replacement);
+    }
+    return patched + chunk.slice(patchedLength);
+}
+
+function styleLightChunk(): string {
+    return `${SHARED_GLSL.light}\n${patchedChunk("lights_physical_pars_fragment", [
+        [
+            DIRECT_LIGHT_LINE,
+            `float rawNL = dot( geometryNormal, directLight.direction );
+            float dotNL = styleDiffuse( rawNL );
+            #ifdef STYLE_BACK_LIGHT
+            reflectedLight.directDiffuse += directLight.color * BRDF_Lambert( material.diffuseColor )
+                * pow( max( dot( - geometryViewDir, directLight.direction ), 0.0 ), ${glslFloat(STYLE.backLightFocus)} )
+                * styleTranslucency * STYLE_BACK_LIGHT;
+            #endif`,
+        ],
+        [
+            DIRECT_SPECULAR_LINE,
+            `#ifdef STYLE_SPECULAR
+            reflectedLight.directSpecular += styleSpecularWeight( rawNL ) * directLight.color * BRDF_GGX_Multiscatter( directLight.direction, geometryViewDir, geometryNormal, material );
+            #endif`,
+        ],
+    ])}`;
+}
+
+function worldPositionCondition(): string {
+    const condition = ShaderChunk.worldpos_vertex.trim().split("\n", 1)[0];
+    if (!condition.startsWith("#if")) throw new Error(ERRORS.shaderHookMissing("worldpos_vertex"));
+    return condition;
+}
+
+function fadedShadowChunk(): string {
+    const edge = "max( abs( shadowCoord.x * 2.0 - 1.0 ), abs( shadowCoord.y * 2.0 - 1.0 ) )";
+    return patchedChunk(
+        "shadowmap_pars_fragment",
+        [
+            [
+                "return mix( 1.0, shadow, shadowIntensity );",
+                `return mix( 1.0, shadow, shadowIntensity * ( 1.0 - smoothstep( ${glslFloat(LIGHT.shadowEdgeFadeShare)}, 1.0, ${edge} ) ) );`,
+            ],
+        ],
+        "float getPointShadow"
+    );
+}
