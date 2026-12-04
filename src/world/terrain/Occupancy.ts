@@ -1,0 +1,386 @@
+import { ERRORS } from "@/constants/strings";
+import { OCCUPANCY_BLOCKERS } from "@/constants/world";
+import { boxReach, distanceOutsideOrientedBox } from "@/lib/groundBoxes";
+import { clamp, grownArray } from "@/lib/helpers";
+import { UniformGrid } from "@/lib/spatialGrid";
+import type { ICellBox } from "@/lib/spatialGrid";
+import type { IRegionBox, OccupancyKind, OccupantKind } from "@/types/world";
+import type { Vector2Tuple } from "three";
+
+export class Occupancy {
+    private static readonly EMPTY_CELL = -1;
+    private static readonly INITIAL_CAPACITY = 512;
+
+    private static readonly KIND_BITS: Record<OccupancyKind, number> = {
+        solidFootprint: 1,
+        keepOut: 2,
+        enemyFree: 4,
+        solidFree: 8,
+        runLane: 16,
+        water: 32,
+    };
+
+    private static outwardOffset(index: number, step: number): number {
+        return ((index & 1) === 1 ? 1 : -1) * Math.ceil(index / 2) * step;
+    }
+
+    private static readonly BLOCKING_MASKS = new Map<OccupantKind, number>();
+
+    private static blockingMaskOf(occupant: OccupantKind): number {
+        let mask = Occupancy.BLOCKING_MASKS.get(occupant);
+        if (mask === undefined) {
+            mask = OCCUPANCY_BLOCKERS[occupant].reduce(
+                (combined, kind) => combined | Occupancy.KIND_BITS[kind],
+                0
+            );
+            Occupancy.BLOCKING_MASKS.set(occupant, mask);
+        }
+        return mask;
+    }
+
+    private readonly grid: UniformGrid;
+    private readonly cellHead: Int32Array;
+    private readonly queryBox: ICellBox = { minX: 0, minZ: 0, maxX: 0, maxZ: 0 };
+
+    private itemCenterX = new Float32Array(Occupancy.INITIAL_CAPACITY);
+    private itemCenterZ = new Float32Array(Occupancy.INITIAL_CAPACITY);
+    private itemHalfWidth = new Float32Array(Occupancy.INITIAL_CAPACITY);
+    private itemHalfDepth = new Float32Array(Occupancy.INITIAL_CAPACITY);
+    private itemYawCosine = new Float32Array(Occupancy.INITIAL_CAPACITY);
+    private itemYawSine = new Float32Array(Occupancy.INITIAL_CAPACITY);
+    private itemRadius = new Float32Array(Occupancy.INITIAL_CAPACITY);
+    private itemReach = new Float64Array(Occupancy.INITIAL_CAPACITY);
+    private itemKindBit = new Int32Array(Occupancy.INITIAL_CAPACITY);
+    private itemVisitedInQuery = new Int32Array(Occupancy.INITIAL_CAPACITY);
+    private itemCount = 0;
+
+    private linkItem = new Int32Array(Occupancy.INITIAL_CAPACITY);
+    private linkNextInCell = new Int32Array(Occupancy.INITIAL_CAPACITY);
+    private linkCount = 0;
+
+    private queryStamp = 0;
+    private pendingLinkItem = Occupancy.EMPTY_CELL;
+    private readonly query = { centerX: 0, centerZ: 0, radius: 0, blockingMask: 0 };
+
+    private readonly linkPendingItemToCell = (cell: number): void => {
+        this.linkIntoCell(this.pendingLinkItem, cell);
+    };
+
+    private readonly cellBlocksQuery = (cell: number): boolean => {
+        const query = this.query;
+        const centerX = query.centerX;
+        const centerZ = query.centerZ;
+        const radius = query.radius;
+        const blockingMask = query.blockingMask;
+        const itemCenterX = this.itemCenterX;
+        const itemCenterZ = this.itemCenterZ;
+        const itemReach = this.itemReach;
+        const itemRadius = this.itemRadius;
+        const itemKindBit = this.itemKindBit;
+        const visited = this.itemVisitedInQuery;
+        const stamp = this.queryStamp;
+
+        for (let link = this.cellHead[cell]; link !== Occupancy.EMPTY_CELL;) {
+            const item = this.linkItem[link];
+            link = this.linkNextInCell[link];
+
+            if (visited[item] === stamp) continue;
+            visited[item] = stamp;
+            if ((itemKindBit[item] & blockingMask) === 0) continue;
+
+            const dx = centerX - itemCenterX[item];
+            const dz = centerZ - itemCenterZ[item];
+            const combinedReach = radius + itemReach[item];
+
+            if (dx * dx + dz * dz >= combinedReach * combinedReach) continue;
+
+            if (this.distanceOutsideItem(item, centerX, centerZ) < radius + itemRadius[item])
+                return true;
+        }
+
+        return false;
+    };
+
+    constructor(halfSpan: number, cellSize: number) {
+        this.grid = new UniformGrid(
+            { minX: -halfSpan, minZ: -halfSpan, maxX: halfSpan, maxZ: halfSpan },
+            cellSize
+        );
+        this.cellHead = new Int32Array(this.grid.cellCount).fill(Occupancy.EMPTY_CELL);
+    }
+
+    reserve(kind: OccupancyKind, centerX: number, centerZ: number, radius: number): void {
+        this.reserveItem(kind, centerX, centerZ, 0, 0, 1, 0, radius);
+    }
+
+    reserveBox(kind: OccupancyKind, box: IRegionBox, yaw: number, radius = 0): void {
+        this.reserveItem(
+            kind,
+            box.centerX,
+            box.centerZ,
+            box.halfWidth,
+            box.halfDepth,
+            Math.cos(yaw),
+            Math.sin(yaw),
+            radius
+        );
+    }
+
+    reserveLane(
+        kind: OccupancyKind,
+        fromX: number,
+        fromZ: number,
+        toX: number,
+        toZ: number,
+        radius: number
+    ): void {
+        if (!(radius > 0)) throw new RangeError(ERRORS.reserveLaneRadius);
+
+        const spanX = toX - fromX;
+        const spanZ = toZ - fromZ;
+        const spanLength = Math.hypot(spanX, spanZ);
+        const discCount = Math.max(1, Math.ceil(spanLength / radius));
+        for (let step = 0; step <= discCount; step += 1) {
+            const alongRatio = step / discCount;
+            this.reserve(kind, fromX + spanX * alongRatio, fromZ + spanZ * alongRatio, radius);
+        }
+    }
+
+    findClearCircle(
+        { centerX, centerZ, halfWidth, halfDepth }: IRegionBox,
+        yaw: number,
+        radius: number,
+        step: number,
+        occupant: OccupantKind
+    ): Vector2Tuple | null {
+        const spanAcross = halfWidth - radius;
+        const spanAlong = halfDepth - radius;
+        if (spanAcross < 0 || spanAlong < 0) return null;
+        const cosine = Math.cos(yaw);
+        const sine = Math.sin(yaw);
+        const stepsAcross = Math.ceil(spanAcross / step);
+        const stepsAlong = Math.ceil(spanAlong / step);
+        const spacingAcross = stepsAcross > 0 ? spanAcross / stepsAcross : 0;
+        const spacingAlong = stepsAlong > 0 ? spanAlong / stepsAlong : 0;
+        for (let acrossIndex = 0; acrossIndex <= 2 * stepsAcross; acrossIndex += 1) {
+            const across = Occupancy.outwardOffset(acrossIndex, spacingAcross);
+            for (let alongIndex = 0; alongIndex <= 2 * stepsAlong; alongIndex += 1) {
+                const along = Occupancy.outwardOffset(alongIndex, spacingAlong);
+                const x = centerX + across * cosine + along * sine;
+                const z = centerZ - across * sine + along * cosine;
+                if (this.isClear(x, z, radius, occupant)) return [x, z];
+            }
+        }
+        return null;
+    }
+
+    isClear(centerX: number, centerZ: number, radius: number, occupant: OccupantKind): boolean {
+        const query = this.query;
+        query.centerX = centerX;
+        query.centerZ = centerZ;
+        query.radius = radius;
+        query.blockingMask = Occupancy.blockingMaskOf(occupant);
+
+        if (query.blockingMask === 0) return true;
+
+        if (this.queryStamp === 0x7fffffff) {
+            this.itemVisitedInQuery.fill(0, 0, this.itemCount);
+            this.queryStamp = 1;
+        } else {
+            this.queryStamp += 1;
+        }
+
+        return !this.grid.someCell(this.reachBox(centerX, centerZ, radius), this.cellBlocksQuery);
+    }
+
+    isBoxClear(box: IRegionBox, yaw: number, occupant: OccupantKind): boolean {
+        const crossHalf = Math.min(box.halfWidth, box.halfDepth);
+        const alongHalf = Math.max(box.halfWidth, box.halfDepth) - crossHalf;
+        const isAlongWidth = box.halfWidth >= box.halfDepth;
+        const cosine = Math.cos(yaw);
+        const sine = Math.sin(yaw);
+        const alongX = isAlongWidth ? cosine : sine;
+        const alongZ = isAlongWidth ? -sine : cosine;
+        const stepCount = Math.ceil((alongHalf * 2) / Math.max(crossHalf, 1));
+
+        for (let step = 0; step <= stepCount; step += 1) {
+            const offset = stepCount === 0 ? 0 : -alongHalf + (alongHalf * 2 * step) / stepCount;
+            if (
+                !this.isClear(
+                    box.centerX + alongX * offset,
+                    box.centerZ + alongZ * offset,
+                    crossHalf,
+                    occupant
+                )
+            )
+                return false;
+        }
+
+        return true;
+    }
+
+    rasterize(
+        occupant: OccupantKind,
+        originX: number,
+        originZ: number,
+        step: number,
+        pointsPerSide: number
+    ): Uint8Array {
+        const blockingMask = Occupancy.blockingMaskOf(occupant);
+        const coverage = new Uint8Array(pointsPerSide * pointsPerSide);
+        if (blockingMask === 0) return coverage;
+
+        const lastPoint = pointsPerSide - 1;
+        const itemCount = this.itemCount;
+        const itemKindBit = this.itemKindBit;
+        const itemCenterX = this.itemCenterX;
+        const itemCenterZ = this.itemCenterZ;
+        const itemYawCosine = this.itemYawCosine;
+        const itemYawSine = this.itemYawSine;
+        const itemHalfWidth = this.itemHalfWidth;
+        const itemHalfDepth = this.itemHalfDepth;
+        const itemRadius = this.itemRadius;
+
+        for (let item = 0; item < itemCount; item += 1) {
+            if ((itemKindBit[item] & blockingMask) === 0) continue;
+
+            const centerX = itemCenterX[item];
+            const centerZ = itemCenterZ[item];
+            const cosine = itemYawCosine[item];
+            const sine = itemYawSine[item];
+            const halfWidth = itemHalfWidth[item];
+            const halfDepth = itemHalfDepth[item];
+            const radius = itemRadius[item];
+            const reach = boxReach(halfWidth, halfDepth) + radius + step;
+
+            const rawFirstColumn = Math.floor((centerX - reach - originX) / step);
+            const rawLastColumn = Math.ceil((centerX + reach - originX) / step);
+            const rawFirstRow = Math.floor((centerZ - reach - originZ) / step);
+            const rawLastRow = Math.ceil((centerZ + reach - originZ) / step);
+
+            if (
+                rawLastColumn < 0 ||
+                rawFirstColumn > lastPoint ||
+                rawLastRow < 0 ||
+                rawFirstRow > lastPoint
+            )
+                continue;
+
+            const firstColumn = clamp(rawFirstColumn, 0, lastPoint);
+            const lastColumn = clamp(rawLastColumn, 0, lastPoint);
+            const firstRow = clamp(rawFirstRow, 0, lastPoint);
+            const lastRow = clamp(rawLastRow, 0, lastPoint);
+
+            for (let row = firstRow; row <= lastRow; row += 1) {
+                const gapZ = originZ + row * step - centerZ;
+                const rowStart = row * pointsPerSide;
+
+                for (let column = firstColumn; column <= lastColumn; column += 1) {
+                    const index = rowStart + column;
+                    if (coverage[index] === 255) continue;
+
+                    const outside = distanceOutsideOrientedBox(
+                        originX + column * step - centerX,
+                        gapZ,
+                        cosine,
+                        sine,
+                        halfWidth,
+                        halfDepth
+                    );
+                    const covered = clamp((radius - outside) / step + 0.5, 0, 1);
+                    const value = Math.round(covered * 255);
+                    if (value > coverage[index]) coverage[index] = value;
+                }
+            }
+        }
+
+        return coverage;
+    }
+
+    private reserveItem(
+        kind: OccupancyKind,
+        centerX: number,
+        centerZ: number,
+        halfWidth: number,
+        halfDepth: number,
+        cosine: number,
+        sine: number,
+        radius: number
+    ): void {
+        const item = this.itemCount;
+        this.growItemsIfFull();
+
+        this.itemCenterX[item] = centerX;
+        this.itemCenterZ[item] = centerZ;
+        this.itemHalfWidth[item] = halfWidth;
+        this.itemHalfDepth[item] = halfDepth;
+        this.itemYawCosine[item] = cosine;
+        this.itemYawSine[item] = sine;
+        this.itemRadius[item] = radius;
+
+        const inputReach = boxReach(halfWidth, halfDepth) + radius;
+        const storedReach =
+            boxReach(this.itemHalfWidth[item], this.itemHalfDepth[item]) + this.itemRadius[item];
+        const reach = Math.max(inputReach, storedReach);
+        this.itemReach[item] = reach;
+        this.itemKindBit[item] = Occupancy.KIND_BITS[kind];
+        this.itemCount = item + 1;
+
+        this.pendingLinkItem = item;
+        this.grid.someCell(this.reachBox(centerX, centerZ, reach), this.linkPendingItemToCell);
+    }
+
+    private distanceOutsideItem(item: number, x: number, z: number): number {
+        return distanceOutsideOrientedBox(
+            x - this.itemCenterX[item],
+            z - this.itemCenterZ[item],
+            this.itemYawCosine[item],
+            this.itemYawSine[item],
+            this.itemHalfWidth[item],
+            this.itemHalfDepth[item]
+        );
+    }
+
+    private reachBox(centerX: number, centerZ: number, reach: number): ICellBox {
+        const box = this.queryBox;
+        box.minX = centerX - reach;
+        box.minZ = centerZ - reach;
+        box.maxX = centerX + reach;
+        box.maxZ = centerZ + reach;
+        return box;
+    }
+
+    private linkIntoCell(item: number, cell: number): void {
+        const link = this.linkCount;
+        this.growLinksIfFull();
+
+        this.linkItem[link] = item;
+        this.linkNextInCell[link] = this.cellHead[cell];
+        this.cellHead[cell] = link;
+        this.linkCount = link + 1;
+    }
+
+    private growItemsIfFull(): void {
+        if (this.itemCount < this.itemCenterX.length) return;
+
+        const capacity = this.itemCenterX.length * 2;
+        this.itemCenterX = grownArray(Float32Array, this.itemCenterX, capacity);
+        this.itemCenterZ = grownArray(Float32Array, this.itemCenterZ, capacity);
+        this.itemHalfWidth = grownArray(Float32Array, this.itemHalfWidth, capacity);
+        this.itemHalfDepth = grownArray(Float32Array, this.itemHalfDepth, capacity);
+        this.itemYawCosine = grownArray(Float32Array, this.itemYawCosine, capacity);
+        this.itemYawSine = grownArray(Float32Array, this.itemYawSine, capacity);
+        this.itemRadius = grownArray(Float32Array, this.itemRadius, capacity);
+        this.itemReach = grownArray(Float64Array, this.itemReach, capacity);
+        this.itemKindBit = grownArray(Int32Array, this.itemKindBit, capacity);
+        this.itemVisitedInQuery = grownArray(Int32Array, this.itemVisitedInQuery, capacity);
+    }
+
+    private growLinksIfFull(): void {
+        if (this.linkCount < this.linkItem.length) return;
+
+        const capacity = this.linkItem.length * 2;
+        this.linkItem = grownArray(Int32Array, this.linkItem, capacity);
+        this.linkNextInCell = grownArray(Int32Array, this.linkNextInCell, capacity);
+    }
+}
