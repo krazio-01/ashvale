@@ -49,7 +49,7 @@ interface IBlenderStageInputs {
     align: IBuildRecipe;
     decimate: Pick<IResolvedImportedRecipe, "triangles" | "tuning">;
     generate: Pick<IResolvedKitRecipe, "tuning" | "materials" | "modules">;
-    modules: Pick<IResolvedKitRecipe, "bakes" | "materials" | "modules" | "tuning">;
+    modules: Pick<IResolvedKitRecipe, "bakes" | "materials" | "modules" | "tuning" | "vertexTint">;
     unwrap: IBakeInputs;
     bake: IBakeInputs;
     "shared-material": Pick<IResolvedScanRecipe, "sharedMaterial">;

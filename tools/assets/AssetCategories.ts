@@ -8,7 +8,7 @@ import { PIPELINE_CONFIG, formatMegabytes, isWithin } from "../pipeline";
 import { TEXTURE_SLOTS, createGltfIo } from "./AssetFormats";
 import { ASSET_KINDS, type AssetKind } from "./AssetManifest";
 
-interface IFarVersion {
+export interface IFarVersion {
     ratio: number;
     errorMetres: number;
     minimumHeightMetres: number;
@@ -82,6 +82,12 @@ export class AssetCategory {
         return this.importsStagingFolders
             ? `${recipeUsage} | <staging-directory with one <Name>.glb per creature>`
             : recipeUsage;
+    }
+
+    farVersionFor(relativePath: string): IFarVersion | null {
+        const stem = path.parse(path.parse(relativePath).name).name;
+        const owner = this.kind && ASSET_KINDS[this.kind].find(stem);
+        return owner?.farVersion ?? this.farVersion;
     }
 
     budgetForFile(relativePath: string): number | undefined {

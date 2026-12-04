@@ -24,6 +24,7 @@ from Geometry import (
 )
 from ModelConfig import ModelSettings, WorkFiles, read_json, tuning_section, write_json
 from Rig import import_model, reset_scene
+from RockCuts import LUMINANCE_ATTRIBUTE, cut_sweep, measure_cut, paint_colours, weld_module
 from ModelBuild import (
     ContactSheet,
     Studio,
@@ -59,6 +60,9 @@ SURFACE_SAMPLES = np.array(
 )
 FLAT_NORMAL = np.array([0.5, 0.5, 1.0])
 CARD_UVS = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+TILED_KINDS = ("tiled", "relief")
+NEUTRAL_LUMINANCE = 0.5
+AXIS_PROJECTIONS = ((1, 2), (0, 2), (0, 1))
 
 
 class BuildStage(ABC):
@@ -286,6 +290,37 @@ class GenerateStage(BuildStage):
         return result
 
     @staticmethod
+    def relief_normals(material):
+        height = read_image(material["height"], "Non-Color")[..., 0]
+        slope = material["reliefMetres"] * height.shape[1] / GenerateStage.tile_metres(material)
+        across = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) / 2 * slope
+        up = (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)) / 2 * slope
+        normals = np.stack([-across, -up, np.ones_like(across)], axis=-1)
+        normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
+        return np.concatenate([normals * 0.5 + 0.5, np.ones_like(height)[..., None]], axis=-1).astype(np.float32)
+
+    @staticmethod
+    def relief_material(name, material, detail):
+        result = bpy.data.materials.new(name)
+        result.use_nodes = True
+        nodes, links = result.node_tree.nodes, result.node_tree.links
+        principled = principled_node(result)
+        principled.inputs["Base Color"].default_value = (*srgb_to_linear(hex_colour(material["tint"])), 1.0)
+        normal = nodes.new("ShaderNodeTexImage")
+        normal_name = f"{material['normalStem']}_normal"
+        normal.image = bpy.data.images.get(normal_name) or GenerateStage.packed_image(
+            normal_name, GenerateStage.relief_normals(material), "Non-Color", material["resolution"]
+        )
+        normal_map = nodes.new("ShaderNodeNormalMap")
+        links.new(normal.outputs["Color"], normal_map.inputs["Color"])
+        links.new(normal_map.outputs["Normal"], principled.inputs["Normal"])
+        print(
+            f"CHECK material {name} {material['texture']} relief tiled every {GenerateStage.tile_metres(material):.3f} m "
+            f"at {material['resolution']}px"
+        )
+        return result
+
+    @staticmethod
     def tinted_pixels(material):
         pixels = read_image(material["albedo"])
         if material["tint"] is None:
@@ -332,6 +367,8 @@ class ModulesStage(BuildStage):
         low, modules = build_kit(config, "lo", None if config["bakes"] else own_materials(config))
         if not config["bakes"]:
             tile_uvs(low, config)
+        if config["vertexTint"] is not None:
+            paint_colours(low, modules, module_face_ranges(modules, len(low.data.polygons)), config)
         save_low(low, work, tuning_section(config["tuning"], "bake"))
         save_blend(work / WorkFiles.HI_BLEND)
         save_blend(work / WorkFiles.LO_BLEND)
@@ -409,6 +446,7 @@ class BakeStage(BuildStage):
             faces=faces.astype(np.int64),
             materials=source["materials"] if not config["bakes"] else np.zeros(len(faces), np.int32),
             sourceMaterials=source["materials"],
+            **({"colours": source["colours"][vertex_map]} if "colours" in source.files else {}),
         )
         save_blend(work / WorkFiles.LO_BLEND)
         print(f"STAGE bake {config['textureSize']}px vertices={len(positions)}")
@@ -477,6 +515,7 @@ class ExportStage(BuildStage):
             export_yup=True,
             export_extras=True,
             export_attributes=True,
+            export_vertex_color="ACTIVE",
         )
         print(f"STAGE export {output} nodes={len(exported)}")
 
@@ -514,6 +553,10 @@ class ModuleExportStage(ExportStage):
                 obj.data.attributes.new(sway["attribute"], "FLOAT", "POINT").data.foreach_set("value", weights)
             for material in materials:
                 obj.data.materials.append(material)
+            if "colours" in split.files:
+                attribute = obj.data.color_attributes.new("colour", "FLOAT_COLOR", "POINT")
+                attribute.data.foreach_set("color", split["colours"][used].ravel())
+                obj.data.color_attributes.active_color = attribute
             obj.data.polygons.foreach_set("material_index", split["materials"][faces])
             for key, value in module["extras"].items():
                 obj[key] = value
@@ -529,7 +572,7 @@ class CloseupsStage(BuildStage):
         bpy.ops.wm.open_mainfile(filepath=str(work / WorkFiles.LO_BLEND))
         high, low = bpy.data.objects["hi"], bpy.data.objects["lo"]
         shoot_sheet(Studio(), self.rows(config, work, high, low), work, "closeups")
-        measurements = self.measurements(work, low)
+        measurements = self.measurements(config, work, low)
         if measurements is not None:
             write_json(work / "validation" / WorkFiles.MEASUREMENTS, measurements, indent=2)
         print("STAGE closeups validation/closeups.png (original then low-poly rows)")
@@ -538,7 +581,7 @@ class CloseupsStage(BuildStage):
         shots = self.framed_shots(mesh_positions(low.data))
         return [(high, shots), (low, shots)]
 
-    def measurements(self, work, low):
+    def measurements(self, config, work, low):
         measured = self.measure(low)
         baked = bpy.data.materials.get(TextureBaker.MATERIAL_NAME)
         normal_map = work / WorkFiles.NORMAL
@@ -617,12 +660,12 @@ class ModuleCloseupsStage(CloseupsStage):
             rows += [(high, shots), (low, shots)]
         return rows
 
-    def measurements(self, work, low):
-        measured = super().measurements(work, low)
+    def measurements(self, config, work, low):
+        measured = super().measurements(config, work, low)
         positions, faces = to_gltf(mesh_positions(low.data)), mesh_corners(low.data)
         modules = read_json(work / WorkFiles.MODULES)
         measured["modules"] = {}
-        for module, module_faces in zip(modules, module_face_ranges(modules, len(faces))):
+        for module, recipe_module, module_faces in zip(modules, config["modules"], module_face_ranges(modules, len(faces))):
             local = positions - np.asarray(module["originMetres"])
             points = local[np.unique(faces[module_faces])]
             entry = {
@@ -633,6 +676,8 @@ class ModuleCloseupsStage(CloseupsStage):
                 },
                 "sockets": module["extras"]["sockets"],
             }
+            if any(part["sweep"] == "cut" for part in recipe_module["parts"]):
+                entry["cut"] = measure_cut(local, faces[module_faces], recipe_module["cutChecks"]["shellMetres"], module["partFaces"])
             if module["extras"]["wallRunnable"]:
                 crossed = triangle_crosses(local, faces[module_faces])
                 doubled = np.linalg.norm(crossed, axis=1)
@@ -676,6 +721,7 @@ def save_low(low, work, bake_tuning):
         faces=mesh_corners(low.data),
         materials=read_attribute(low.data.polygons, "material_index", 1, np.int32).ravel(),
         **({"uvs": vertex_uvs(low.data)} if low.data.uv_layers.active is not None else {}),
+        **({"colours": vertex_colours(low.data)} if low.data.color_attributes else {}),
     )
 
 
@@ -683,6 +729,10 @@ def vertex_uvs(mesh):
     uvs = np.zeros((len(mesh.vertices), 2))
     uvs[loop_vertex_indices(mesh)] = read_attribute(mesh.uv_layers.active.data, "uv", 2, np.float64)
     return uvs
+
+
+def vertex_colours(mesh):
+    return read_attribute(mesh.color_attributes.active_color.data, "color", 4, np.float32)
 
 
 def surface_texels(obj, pixels):
@@ -713,39 +763,59 @@ def build_kit(config, name, materials):
     slots = {slot: index for index, slot in enumerate(config["materials"])}
     extents = [np.subtract(module["boundsMetres"]["max"], module["boundsMetres"]["min"]) for module in config["modules"]]
     gap = float(max(extent.max() for extent in extents))
-    vertex_blocks, face_blocks, material_blocks, uv_blocks, modules = [], [], [], [], []
+    vertex_blocks, face_blocks, material_blocks, uv_blocks, luminance_blocks, modules = [], [], [], [], [], []
     has_cards = False
     vertex_count, face_count, start = 0, 0, 0.0
     for module, extent in zip(config["modules"], extents):
         origin = np.array([start - module["boundsMetres"]["min"][0], 0.0, start - module["boundsMetres"]["min"][2]])
         noise_offset = np.random.default_rng(module["noiseSeed"]).random(3) * NOISE_SEED_SPAN
-        first_face = face_count
+        part_vertices, part_faces, part_materials, part_uvs, part_luminance = [], [], [], [], []
+        part_vertex_count = 0
         for part in module["parts"]:
-            local_vertices, local_faces = build_part(part)
+            local_vertices, local_faces, local_luminance = build_part(part)
             for transform in part["transforms"]:
                 matrix = np.array(transform, dtype=np.float64).reshape(4, 4).T
                 placed = to_blender(local_vertices @ matrix[:3, :3].T + matrix[:3, 3] + origin)
                 vertices, faces = shape_part(placed, local_faces, part, detail, high, noise_offset)
-                vertex_blocks.append(vertices)
-                face_blocks.append(faces + vertex_count)
+                part_vertices.append(vertices)
+                part_luminance.append(
+                    local_luminance if len(vertices) == len(local_luminance) else np.full(len(vertices), NEUTRAL_LUMINANCE)
+                )
+                part_faces.append(faces + part_vertex_count)
                 is_card = part["sweep"] == "card"
                 has_cards = has_cards or is_card
-                uv_blocks.append(CARD_UVS if is_card else np.zeros((len(vertices), 2)))
-                material_blocks.append(np.full(len(faces), slots[part["material"]], np.int32))
-                vertex_count += len(vertices)
-                face_count += len(faces)
+                part_uvs.append(CARD_UVS if is_card else np.zeros((len(vertices), 2)))
+                part_materials.append(np.full(len(faces), slots[part["material"]], np.int32))
+                part_vertex_count += len(vertices)
+        module_vertices, module_faces = np.vstack(part_vertices), np.vstack(part_faces)
+        module_materials, module_uvs = np.concatenate(part_materials), np.vstack(part_uvs)
+        module_luminance = np.concatenate(part_luminance)
+        if module["weldMetres"] is not None:
+            module_vertices, module_faces, sound, module_luminance = weld_module(
+                module_vertices, module_faces, module["weldMetres"], module_luminance
+            )
+            module_materials, module_uvs = module_materials[sound], np.zeros((len(module_vertices), 2))
+        luminance_blocks.append(module_luminance)
+        vertex_blocks.append(module_vertices)
+        face_blocks.append(module_faces + vertex_count)
+        material_blocks.append(module_materials)
+        uv_blocks.append(module_uvs)
         modules.append(
             {
                 "name": module["name"],
                 "extras": module["extras"],
-                "firstFace": first_face,
-                "faceCount": face_count - first_face,
+                "firstFace": face_count,
+                "faceCount": len(module_faces),
+                "partFaces": None if module["weldMetres"] is not None else [len(faces) for faces in part_faces],
                 "originMetres": origin.tolist(),
             }
         )
+        vertex_count += len(module_vertices)
+        face_count += len(module_faces)
         start += float(extent.max()) + gap
     mesh = bpy.data.meshes.new(name)
     mesh.from_pydata(np.vstack(vertex_blocks).tolist(), [], np.vstack(face_blocks).tolist())
+    mesh.attributes.new(LUMINANCE_ATTRIBUTE, "FLOAT", "POINT").data.foreach_set("value", np.concatenate(luminance_blocks))
     mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
     if has_cards:
         uv_layer = mesh.uv_layers.new(name="UVMap")
@@ -765,8 +835,13 @@ def build_kit(config, name, materials):
 
 
 def build_part(part):
-    vertices, faces = SWEEPS[part["sweep"]](part)
-    return sag_sweep(vertices, faces, part["sag"]) if part["sag"] is not None else (vertices, faces)
+    built = SWEEPS[part["sweep"]](part)
+    vertices, faces = built[:2]
+    luminance = built[2] if len(built) > 2 else np.full(len(vertices), NEUTRAL_LUMINANCE)
+    if part["sag"] is not None:
+        vertices, faces = sag_sweep(vertices, faces, part["sag"])
+        luminance = np.full(len(vertices), NEUTRAL_LUMINANCE)
+    return vertices, faces, luminance
 
 
 def sag_sweep(vertices, faces, sag):
@@ -903,9 +978,10 @@ def hex_colour(text):
 
 def tile_uvs(obj, config):
     tiles = [
-        GenerateStage.tile_metres(material) if material["kind"] == "tiled" else None
+        GenerateStage.tile_metres(material) if material["kind"] in TILED_KINDS else None
         for material in config["materials"].values()
     ]
+    projected = [material["kind"] == "relief" for material in config["materials"].values()]
     if not any(tiles):
         return
     split_angle = math.radians(tuning_section(config["tuning"], "kit").tileSplitAngleDegrees)
@@ -932,6 +1008,12 @@ def tile_uvs(obj, config):
         if tile is None:
             continue
         normal = np.array(polygon.normal)
+        if projected[polygon.material_index]:
+            plane = AXIS_PROJECTIONS[int(np.argmax(np.abs(normal)))]
+            for loop in polygon.loop_indices:
+                point = positions[mesh.loops[loop].vertex_index]
+                uv_layer.data[loop].uv = (float(point[plane[0]]) / tile, float(point[plane[1]]) / tile)
+            continue
         along = np.cross(up, normal)
         along = along / np.linalg.norm(along) if np.linalg.norm(along) > TILE_AXIS_EPSILON else np.array([1.0, 0.0, 0.0])
         across = np.cross(normal, along)
@@ -1123,10 +1205,11 @@ def run_stages(stage_names, recipe_file, work_root):
         stages[stage_name]().run(read_json(recipe_file), work)
 
 
-SWEEPS = {"extrude": extrude_sweep, "lathe": lathe_sweep, "loft": loft_sweep, "card": card_sweep}
+SWEEPS = {"extrude": extrude_sweep, "lathe": lathe_sweep, "loft": loft_sweep, "card": card_sweep, "cut": cut_sweep}
 
 MATERIAL_BUILDERS = {
     "baked": GenerateStage.baked_material,
     "cutout": GenerateStage.cutout_material,
     "tiled": GenerateStage.tiled_material,
+    "relief": GenerateStage.relief_material,
 }

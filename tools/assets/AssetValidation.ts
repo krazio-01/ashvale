@@ -40,6 +40,12 @@ export const VALIDATION_LIMITS = {
     wallRunAreaQuantile: 0.9,
     supportGapMetres: 0.1,
     spanClearanceToleranceMetres: 0.001,
+    cutReliefMetres: 0.6,
+    cutShellMetres: 0.15,
+    cutThinAreaShare: 0.1,
+    cutFlatTopMetres: 0.05,
+    cutFlatTopAreaShare: 0.25,
+    cutTriangleShare: 0.5,
 };
 
 interface IGarmentMeasurements {
@@ -95,11 +101,20 @@ interface IModelMeasurements {
     alphaCutoffs: Record<string, number | null>;
 }
 
+interface ICutMeasurements {
+    reliefMetres: number;
+    thinAreaShare: number;
+    topFlatMetres: number | null;
+    topAreaSquareMetres: number;
+    openEdgeMetres: number;
+}
+
 interface IKitModuleMeasurements {
     triangles: number;
     boundsMetres: IBoundsMetres;
     sockets: readonly { name: string; at: Vector3Tuple }[];
     faces?: readonly (readonly [number, number, number, number])[];
+    cut?: ICutMeasurements;
 }
 
 interface IKitMeasurements extends IModelMeasurements {
@@ -285,7 +300,55 @@ export class ScanValidator extends SculptValidator<IResolvedScanRecipe> {
 
 export class KitValidator extends StaticValidator<IResolvedKitRecipe, IKitMeasurements> {
     protected override tilesUvs(recipe: IResolvedKitRecipe): boolean {
-        return Object.values(recipe.materials).every((material) => material.kind === "tiled");
+        return Object.values(recipe.materials).every(
+            (material) => material.kind === "tiled" || material.kind === "relief"
+        );
+    }
+
+    private static checkCut(
+        kitModule: IResolvedKitRecipe["modules"][number],
+        measured: IKitModuleMeasurements,
+        budget: number,
+        failures: Findings
+    ): void {
+        const { cutChecks } = kitModule;
+        const { cut } = measured;
+        const label = `module ${kitModule.name}`;
+        if (!cutChecks) return;
+        if (!cut) {
+            failures.push(`${label} is a cut piece but was not measured as one`);
+            return;
+        }
+        const [width, height, depth] = extentsOf(measured.boundsMetres);
+        console.log(
+            `  ${label} cut: relief ${cut.reliefMetres} m, thin share ${cut.thinAreaShare}, flat top ${cut.topFlatMetres ?? "-"} m over ${cut.topAreaSquareMetres} m², ${cut.openEdgeMetres} m open edges`
+        );
+        failures.failIf(
+            cut.reliefMetres < cutChecks.reliefMetres,
+            `${label} has ${cut.reliefMetres} m of depth relief, below ${cutChecks.reliefMetres} m: it reads as a flat slab`
+        );
+        failures.failIf(
+            cut.thinAreaShare > VALIDATION_LIMITS.cutThinAreaShare,
+            `${label} has ${cut.thinAreaShare * 100}% of its surface thinner than ${cutChecks.shellMetres} m (limit ${VALIDATION_LIMITS.cutThinAreaShare * 100}%): paper-thin shard`
+        );
+        failures.failIf(
+            cut.openEdgeMetres >
+                VALIDATION_LIMITS.openEdgeFraction * Math.max(width, height, depth),
+            `${label} has ${cut.openEdgeMetres} m of open edges: the back or a cut face is not closed`
+        );
+        failures.failIf(
+            measured.triangles < budget * VALIDATION_LIMITS.cutTriangleShare,
+            `${label} has ${measured.triangles} triangles, under ${VALIDATION_LIMITS.cutTriangleShare * 100}% of its budget ${budget}: the cut collapsed`
+        );
+        if (!cutChecks.flatTop) return;
+        failures.failIf(
+            cut.topFlatMetres === null || cut.topFlatMetres > VALIDATION_LIMITS.cutFlatTopMetres,
+            `${label} top varies ${cut.topFlatMetres ?? "(no flat top)"} m, over ${VALIDATION_LIMITS.cutFlatTopMetres} m`
+        );
+        failures.failIf(
+            cut.topAreaSquareMetres < VALIDATION_LIMITS.cutFlatTopAreaShare * width * depth,
+            `${label} flat top covers ${cut.topAreaSquareMetres} m², under ${VALIDATION_LIMITS.cutFlatTopAreaShare * 100}% of its ${(width * depth).toFixed(2)} m² footprint`
+        );
     }
 
     private static wallSides(
@@ -386,12 +449,9 @@ export class KitValidator extends StaticValidator<IResolvedKitRecipe, IKitMeasur
             console.log(
                 `  module ${kitModule.name}: ${min.join(", ")} to ${max.join(", ")} m, ${measured.sockets.length} sockets`
             );
-            BuildValidator.checkTriangles(
-                recipe.trianglesPerModule,
-                measured.triangles,
-                "atMost",
-                failures
-            );
+            const budget = kitModule.triangleBudget ?? recipe.trianglesPerModule;
+            BuildValidator.checkTriangles(budget, measured.triangles, "atMost", failures);
+            KitValidator.checkCut(kitModule, measured, budget, failures);
             const bounds = new Box3(new Vector3(...min), new Vector3(...max));
             for (const socket of measured.sockets)
                 failures.failIf(

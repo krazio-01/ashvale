@@ -211,7 +211,8 @@ export class AssetCooker extends PipelineCommand {
         let reused = 0;
         for (const gltfPath of output.withExtensions(".gltf")) {
             const category = assetCategory(output.topFolderOf(gltfPath));
-            const { farVersion, compressesGeometry, metresPerUnit } = category;
+            const { compressesGeometry, metresPerUnit } = category;
+            const farVersion = category.farVersionFor(output.relativePath(gltfPath));
             if (!farVersion && !compressesGeometry) continue;
             const directory = path.dirname(gltfPath);
             const gltfBytes = fs.readFileSync(gltfPath);
@@ -795,7 +796,7 @@ export class AssetVerifier extends PipelineCommand {
         for (const farPath of farPaths) {
             const label = output.relativePath(farPath);
             const category = assetCategory(output.topFolderOf(farPath));
-            const farVersion = category.farVersion;
+            const farVersion = category.farVersionFor(label);
             if (!farVersion) {
                 this.failures.push(`${label}: ${category.name} declares no far versions`);
                 continue;
@@ -999,7 +1000,8 @@ export class PairChecker extends PipelineCommand {
 
     async run(): Promise<void> {
         const { BIOME_THEMES } = await import("@/themes/Biomes");
-        const { pieceSingles, pieceYaw } = await import("@/world/composition/ScenePieces");
+        const { pieceSingles } = await import("@/world/composition/pieces/ScenePieces");
+        const { pieceYaw } = await import("@/world/composition/pieces/ScenePieceKind");
         const io = await createGltfIo(COOKED_EXTENSIONS);
         const leanAngles = new Map<SceneModel, number>();
         const failures = new Findings();
