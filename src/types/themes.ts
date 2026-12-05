@@ -1,5 +1,6 @@
-import type { IEraSignals } from "@/types/realm";
+import type { IEraSignals, RingKind } from "@/types/realm";
 import type { AnchoredEffectId, LifeEffectId } from "@/constants/effects";
+import type { FLOOR_RELIEF_HEIGHTS } from "@/constants/world";
 import type { GameEventMap } from "@/events/EventEmitter";
 import type { EffectScales } from "@/types/effects";
 import type { IConcept, IThemeScenes } from "@/types/scenes";
@@ -83,10 +84,16 @@ export interface IRockSurface {
     snowAmount: number;
 }
 
+export interface IFarHillsStyle {
+    sharpness: number;
+    heightScale: number;
+}
+
 export interface IThemeEnvironment {
     sky: ISkyGradient;
     lighting: IThemeLighting;
     atmosphere: IThemeAtmosphere;
+    farHills: IFarHillsStyle;
     terrain: ITerrainProfile;
     water: IWaterProfile;
     rockSurface: IRockSurface;
@@ -143,7 +150,7 @@ export interface IEraFit {
 
 export interface IThemeLandform {
     floorBlendRadius: number;
-    floorReliefHeight: number;
+    floorRelief: keyof typeof FLOOR_RELIEF_HEIGHTS;
     floorReliefScale: number;
     openGroundReliefHeight: number;
     openGroundReliefScale: number;
@@ -153,22 +160,26 @@ export interface IThemeLandform {
 
 export type WaterCourseName = "routeRiver" | "borderRiver" | "spring";
 
-export interface IThemeBorder {
-    flatReach: number;
-    barrierReach: number;
+export interface IBorderProfile {
     steepestSlopeAngle: number;
     profileHeight: number;
     profileCurve: number;
     crestWidth: number;
     ridgeNoiseHeight: number;
     ridgeNoiseScale: number;
+}
+
+export interface IThemeBorder {
+    flatReach: number;
     treelineDepth: number;
     treelineDensity: [number, number];
+    treelineKindWeights: Record<RingKind, number>;
     waterCourses: readonly WaterCourseName[];
     riverReach: number;
     waterDepth: number;
     dropHeight: number;
     dropSlopeAngle: number;
+    stretches: Record<RingKind, IBorderProfile>;
 }
 
 export interface IThemeZones {

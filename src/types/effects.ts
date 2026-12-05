@@ -1,9 +1,58 @@
-import type { Mesh, Object3D, Vector3Tuple } from "three";
-import type { EffectId } from "@/constants/combat";
+import type { Color, Mesh, Object3D, Vector3, Vector3Tuple } from "three";
+import type { EffectCueId, EffectId, PointEffectId } from "@/constants/effects";
 import type { MaterialLibrary } from "@/world/assets/MaterialLibrary";
-import type { AttackWarningDanger, ImpactTier, Team } from "@/types/combat";
+import type { AttackWarningDanger, Team } from "@/types/combat";
 
-export type EffectTrigger = "hitLanded" | "attackWarning" | "propStruck";
+export type SurfaceKind = "meadow" | "path" | "stone" | "water";
+
+type SurfaceTint = "ground" | "cover";
+
+export interface ISurfaceSample {
+    kind: SurfaceKind;
+    lift: number;
+    readonly ground: Color;
+    readonly cover: Color;
+}
+
+export interface IEffectMoment {
+    readonly point: Vector3;
+    readonly direction: Vector3;
+    speed: number;
+    strength: number;
+    scale: number;
+    surface: ISurfaceSample | null;
+}
+
+export interface IEffectCue {
+    cue: EffectCueId;
+    readonly point: Vector3;
+    readonly direction: Vector3;
+    speed: number;
+    bodyHeight: number;
+    strength: number;
+}
+
+export interface ICueLayer {
+    effect: PointEffectId;
+    heightMetres?: number;
+    heightShare?: number;
+    surfaces?: readonly SurfaceKind[];
+    minimumStrength?: number;
+    minimumScale?: number;
+}
+
+export interface IEffectCueSpec {
+    layers: readonly ICueLayer[];
+    shake?: { amount: number; reachMetres: number };
+}
+
+export interface IMoveCue {
+    id: EffectCueId;
+    delaySeconds?: number;
+    atClipMark?: string;
+    everySeconds?: number;
+    strength?: number;
+}
 
 export interface IMaterialFlashSpec {
     kind: "materialFlash";
@@ -11,24 +60,69 @@ export interface IMaterialFlashSpec {
     seconds: number;
 }
 
-export interface IParticleBurstSpec {
-    kind: "particleBurst";
-    trigger?: EffectTrigger;
+export interface IPointLook {
     capacity: number;
     lifetimeSeconds: number;
-    burstSize: Readonly<Record<ImpactTier, number>>;
-    speedMetres: Readonly<Record<ImpactTier, number>>;
-    spreadFraction: number;
+    colorCycle: readonly string[];
+    surfaceTint: SurfaceTint | null;
+    surfaceShades: readonly number[];
+    surfacePaleShare?: number;
+    renderOrder: number;
+}
+
+export interface IGroundRingSpec extends IPointLook {
+    kind: "groundRing";
+    radiusCurveMetres: readonly number[];
+    startShare: number;
+    widthShare: number;
+    breakup: number;
+    spokes?: number;
+    liftMetres: number;
+    additive: boolean;
+    opacity: number;
+}
+
+export interface IDebrisBurstSpec extends IPointLook {
+    kind: "debrisBurst";
+    countCurve: readonly number[];
+    speedCurveMetres: readonly number[];
     liftFraction: number;
     gravityScale: number;
+    sizeMetres: [number, number];
+    flattening: number;
+    spinSpeed: number;
+    shrinkShare: number;
+    roughness: number;
+    momentumMetres?: number;
+    bounce?: number;
+    skidShare?: number;
+}
+
+export interface IParticleBurstSpec extends IPointLook {
+    kind: "particleBurst";
+    countCurve: readonly number[];
+    speedCurveMetres: readonly number[];
+    spreadFraction: number;
+    liftFraction: number;
+    radial: boolean;
+    originJitterMetres: number;
+    gravityScale: number;
+    drag: number;
     sizeMetres: number;
-    colorCycle: readonly string[];
-    renderOrder: number;
+    sizeJitter: number;
+    growth: number;
+    fadeInShare: number;
+    shape: BurstParticleShape;
+    additive: boolean;
+    opacity: number;
+    stretch?: number;
+    stretchAlong?: StretchAxis;
+    swirlRadiansPerSecond?: number;
+    momentumMetres?: number;
 }
 
 export interface IAttackWarningFlareSpec {
     kind: "attackWarningFlare";
-    trigger?: EffectTrigger;
     ignoreTeam: Team | null;
     poolSize: number;
     seconds: number;
@@ -61,7 +155,15 @@ interface IRibbonTrailLook {
     whitening: { core: number; glow: number };
 }
 
-type ContinuousShape = "glow" | "leaf" | "mist" | "shaft" | "bird";
+export type CombatantRole = "combatant" | "defender" | "victim" | "raiser";
+
+type StretchAxis = "velocity" | "up";
+
+type BurstParticleShape = "spark" | "glow" | "leaf" | "mist" | "dust" | "shaft";
+
+type ContinuousParticleShape = "spark" | "glow" | "leaf" | "mist" | "wings" | "shaft" | "bird";
+
+export type ParticleShape = BurstParticleShape | ContinuousParticleShape;
 
 export type ContinuousAnchor = "camera" | "socket";
 
@@ -82,7 +184,9 @@ export interface IContinuousSpec {
     colors: readonly string[];
     opacity: number;
     additive: boolean;
-    shape: ContinuousShape;
+    shape: ContinuousParticleShape;
+    gustDriven?: boolean;
+    farPull?: boolean;
     facing: ContinuousFacing;
     flicker: number;
     renderOrder: number;
@@ -111,21 +215,58 @@ export interface ICanopyCrown {
     bottom: number;
     top: number;
     radius: number;
+    seats: Float32Array;
+    yaw: number;
+    scale: number;
+}
+
+export interface IGrassPressSpec {
+    kind: "grassPress";
+    radiusMetres: number;
+    strength: number;
+    radialShare: number;
+    speedInfluence: number;
+}
+
+export interface IGrassTrail {
+    press(
+        source: number,
+        x: number,
+        z: number,
+        radius: number,
+        strength: number,
+        directionX: number,
+        directionZ: number,
+        radialShare: number
+    ): void;
+    pressCue(
+        x: number,
+        z: number,
+        radius: number,
+        strength: number,
+        directionX: number,
+        directionZ: number,
+        radialShare: number
+    ): void;
 }
 
 export type EffectSpec =
     | IMaterialFlashSpec
     | IParticleBurstSpec
+    | IGroundRingSpec
+    | IDebrisBurstSpec
     | IAttackWarningFlareSpec
     | IRibbonTrailSpec
     | IContinuousSpec
-    | ICanopyFallSpec;
+    | ICanopyFallSpec
+    | IGrassPressSpec;
 
 export interface IEffectTarget {
     readonly materialLibrary: MaterialLibrary;
     readonly meshes?: readonly Mesh[];
     readonly sceneRoot?: Object3D;
     readonly color?: string;
+    readonly grassTrail?: IGrassTrail;
 }
 
 export type EffectScales = Partial<Record<EffectId, number>>;

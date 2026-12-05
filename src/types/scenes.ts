@@ -11,6 +11,7 @@ import type {
     DangerCrossingKind,
     FieldFooting,
     SurfaceKind,
+    LookKind,
 } from "@/types/world";
 
 export type SceneSlotKind =
@@ -33,7 +34,6 @@ export type SceneSlotKind =
     | "cliff"
     | "slope"
     | "edgeBlocker"
-    | "borderWall"
     | "edgeGuard"
     | "blockerBand"
     | "puzzleGate"
@@ -216,17 +216,11 @@ export interface IFieldPieceSpec {
     footing: FieldFooting;
 }
 
-export interface IWallCourses {
-    base: readonly SceneModel[];
-    cap: readonly SceneModel[];
-}
-
 export interface IBoulderFacePieceSpec {
     piece: "boulderFace";
     models: readonly SceneModel[];
     crestShare: Vector2Tuple | null;
     footModels?: readonly SceneModel[];
-    wall?: IWallCourses;
 }
 
 export interface IScenePieceSpecs {
@@ -280,6 +274,7 @@ export interface ISceneSite extends IRegionBox {
     baseElevation: number | null;
     topElevation: number | null;
     featureIndex?: number;
+    look?: LookKind;
 }
 
 export interface IEdgeKit {

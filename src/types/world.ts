@@ -7,95 +7,55 @@ import type {
     Group,
     KeyframeTrack,
     Material,
-    Mesh,
     Object3D,
     Vector3,
+    IUniform,
+    Texture,
+    Vector2Tuple,
     Vector3Tuple,
+    WebGLRenderer,
 } from "three";
+import type {
+    CANOPY_ROLES,
+    GROUND_SURFACES,
+    KIT_MODULE_ROLES,
+    SHARED_MATERIALS,
+    SURFACE_KIND_NAMES,
+} from "@/constants/world";
 import type { World as PhysicsWorld } from "@dimforge/rapier3d-compat";
+import type { IFeatureClaim } from "@/types/realm";
+import type { ModelPath } from "@/constants/models";
 import type { AssetLibrary } from "@/world/assets/AssetLibrary";
-import type { MaterialLibrary } from "@/world/assets/MaterialLibrary";
-import type { WorldEnvironment } from "@/world/World";
+import type { MaterialLibrary, WorldEnvironment } from "@/world/assets/MaterialLibrary";
+import type { HazardZones } from "@/world/ChapterGeometry";
 import type { AttackCoordinator } from "@/systems/combat/AttackCoordinator";
+import type { WorldEffects } from "@/systems/effects/Effects";
 import type { ProjectileSystem } from "@/systems/combat/ProjectileSystem";
 import type { GameEvents } from "@/events/EventEmitter";
 import type { CombatRegistry } from "@/systems/combat/CombatRegistry";
 import type { TimeDilation } from "@/systems/combat/TimeDilation";
-import type { AttackWarningDanger, ImpactTier, Team } from "@/types/combat";
-import type { TerrainSampleGrid } from "@/world/terrain/TerrainGeneration";
+import type { LandMap } from "@/world/terrain/LandMap";
+import type { ColliderNeed } from "@/world/props/PropPlacement";
 import type { IGroundMaterials } from "@/world/terrain/TerrainMaterials";
+import type { IThemeEnvironment, IThemeBorder, IThemeConfig } from "@/types/themes";
 
 export interface IWorldEntity {
     readonly sceneObject: Object3D;
     fixedUpdate?(fixedTimestep: number): void;
     afterPhysicsStep?(): void;
-    update(deltaSeconds: number, interpolationAlpha: number): void;
+    update?(deltaSeconds: number, interpolationAlpha: number): void;
+    syncToCamera?(): void;
     dispose(): void;
-}
-
-export type EffectTrigger = "hitLanded" | "attackWarning";
-
-export interface IMaterialFlashSpec {
-    kind: "materialFlash";
-    color: number;
-    seconds: number;
-}
-
-export interface IParticleBurstSpec {
-    kind: "particleBurst";
-    trigger?: EffectTrigger;
-    capacity: number;
-    lifetimeSeconds: number;
-    burstSize: Readonly<Record<ImpactTier, number>>;
-    speedMetres: Readonly<Record<ImpactTier, number>>;
-    spreadFraction: number;
-    liftFraction: number;
-    gravityMetres: number;
-    sizeMetres: number;
-    colorCycle: readonly string[];
-    renderOrder: number;
-}
-
-export interface IAttackWarningFlareSpec {
-    kind: "attackWarningFlare";
-    trigger?: EffectTrigger;
-    ignoreTeam: Team | null;
-    poolSize: number;
-    seconds: number;
-    colors: Readonly<Record<AttackWarningDanger, string>>;
-    sizes: Readonly<Record<AttackWarningDanger, number>>;
-    textureSize: number;
-    renderOrder: number;
-}
-
-export interface IRibbonTrailSpec {
-    kind: "ribbonTrail";
-    maxSamples: number;
-    subdivisions: number;
-    sampleLifetime: number;
-    releaseFadeRate: number;
-    innerEdgeFraction: number;
-    renderOrder: number;
-}
-
-export type EffectSpec =
-    IMaterialFlashSpec | IParticleBurstSpec | IAttackWarningFlareSpec | IRibbonTrailSpec;
-
-export interface IEffectTarget {
-    readonly materialLibrary: MaterialLibrary;
-    readonly meshes?: readonly Mesh[];
-    readonly sceneRoot?: Object3D;
-    readonly color?: string;
 }
 
 export interface IUnlitMaterialSpec {
     color: ColorRepresentation;
     opacity?: number;
     isAdditive?: boolean;
-    isToneMapped?: boolean;
 }
 
 export interface IWorldContext {
+    readonly renderer: WebGLRenderer;
     readonly physicsWorld: PhysicsWorld;
     readonly sceneRoot: Group;
     readonly assetLibrary: AssetLibrary;
@@ -107,19 +67,40 @@ export interface IWorldContext {
     readonly projectiles: ProjectileSystem;
     readonly environment: IThemeEnvironment;
     readonly worldEnvironment: WorldEnvironment;
+    readonly hazards: HazardZones;
+    readonly effects: WorldEffects;
 }
 
 export interface IModelPart {
     geometry: BufferGeometry;
     material: Material | Material[];
-    isFoliage: boolean;
+    role: MaterialRole;
+}
+
+export interface IModelTrunk {
+    radius: number;
+    height: number;
+}
+
+export interface IGltfResources {
+    buffers?: { uri?: string }[];
+    images?: { uri?: string }[];
 }
 
 export interface IModelTemplate {
     parts: IModelPart[];
     height: number;
+    trunk: IModelTrunk | null;
+    baseRadius: number;
     halfExtents: Vector3;
     centerOffset: Vector3;
+    leanAngle: number;
+    extras: ModelExtras | null;
+}
+
+export interface IChapterModels {
+    props: readonly string[];
+    creatures: readonly string[];
 }
 
 export interface ISkinnedModel {
@@ -131,62 +112,10 @@ export interface ISkinnedModel {
 
 export type SpawnProgressListener = (stageLabel: string) => void;
 
-export enum SettlementCellKind {
-    Empty = "empty",
-    Floor = "floor",
-    Wall = "wall",
-    Door = "door",
-    Window = "window",
-}
-
-interface ISettlementClutterAnchor {
-    offsetCellX: number;
-    offsetCellZ: number;
-    rotationY: number;
-    allowedProps: IThemeProp[];
-}
-
-export interface ISettlementBuildingTemplate {
-    id: string;
-    widthCells: number;
-    depthCells: number;
-    roof: IThemeProp;
-    roofYaw: number;
-    footprint: SettlementCellKind[][];
-    clutterAnchors: ISettlementClutterAnchor[];
-}
-
-export interface ISettlementCollider {
+export interface ILocalPoint {
     localX: number;
-    localZ: number;
     elevation: number;
-    halfWidth: number;
-    halfHeight: number;
-    halfDepth: number;
-    rotationY: number;
-}
-
-export interface ISettlementPlacement {
-    prop: IThemeProp;
-    localX: number;
     localZ: number;
-    elevation: number;
-    rotationY: number;
-    scale: number;
-    hasCollider: boolean;
-}
-
-export interface ISettlementKeepOutDisc {
-    localX: number;
-    localZ: number;
-    radius: number;
-}
-
-export interface ISettlementLayoutResult {
-    placements: ISettlementPlacement[];
-    colliders: ISettlementCollider[];
-    keepOutDiscs: ISettlementKeepOutDisc[];
-    keepOutLanes: ICorridorLane[];
 }
 
 export enum PropLayer {
@@ -195,123 +124,85 @@ export enum PropLayer {
     Understory = "understory",
     Groundcover = "groundcover",
     Debris = "debris",
+    Structure = "structure",
 }
 
-export interface IThemeProp {
-    modelPath: string;
-    layer: PropLayer;
-    footprintRadius: number;
-    scaleRange: [number, number];
-    family: string;
-    pack: string;
-    groundOffset?: number;
-    rotationSteps?: number;
-    collides?: boolean;
-    colliderShape?: "cylinder" | "cuboid";
-    slopeLimit?: number;
+export type KitModuleRole = (typeof KIT_MODULE_ROLES)[number];
+
+export interface IKitSocket {
+    name: string;
+    at: Vector3Tuple;
 }
+
+export interface IKitModuleExtras {
+    role: KitModuleRole;
+    wallRunnable: boolean;
+    sockets: readonly IKitSocket[];
+    spanLowestShare?: number;
+}
+
+export interface IStaticPieceExtras {
+    embedOnly: boolean;
+    sockets: readonly IKitSocket[];
+}
+
+export type ModelExtras = IKitModuleExtras | IStaticPieceExtras;
+
+export type PropColliderShape = "cylinder" | "cuboid" | "hull" | "trimesh";
 
 export interface IPropGroup {
     modelPath: string;
     layer: PropLayer;
     hasCollider: boolean;
-    colliderShape?: "cylinder" | "cuboid";
+    colliderShape: PropColliderShape;
     footprintRadius: number;
+    isTreeline: boolean;
+    isSmall: boolean;
     instanceCount: number;
     transforms: Float32Array;
 }
 
-export interface ISkyGradient {
-    zenith: string;
-    middle: string;
-    horizon: string;
-    belowHorizonColor: string;
-    glow: string;
-    sun: string;
-    sunElevation: number;
-    sunAzimuth: number;
-    sunSize: number;
-    glowFalloff: number;
-    hazeStrength: number;
+export type SharedMaterial = (typeof SHARED_MATERIALS)[number];
+
+export type SurfaceKind = (typeof SURFACE_KIND_NAMES)[number];
+
+export type FieldFooting = "walkable" | "barrier" | "crest";
+
+interface IFieldFootingRule {
+    acrossMetres: [number, number];
+    heightLimit: number | null;
 }
 
-export interface IThemeLighting {
-    sunLightColor: string;
-    sunLightIntensity: number;
-    rimColor: string;
-    rimIntensity: number;
-    hemisphereSkyColor: string;
-    hemisphereGroundColor: string;
-    hemisphereIntensity: number;
+export interface ISurfaceKindRule {
+    material: SharedMaterial;
+    models: readonly ModelPath[];
+    coverage: number;
+    edgeSizeShare: number;
+    footings: Record<FieldFooting, IFieldFootingRule>;
 }
 
-interface ISoilTint extends ISeasonTint {
-    lightnessShift: number;
+export type CanopyRole = (typeof CANOPY_ROLES)[number];
+
+export type MaterialRole =
+    "plain" | "bark" | "cloth" | CanopyRole | "fallingLeaf" | "groundCover" | "character";
+
+interface IShaderStagePatch {
+    after?: Record<string, string>;
+    replace?: Record<string, string>;
 }
 
-export interface ITerrainProfile {
-    grassColor: string;
-    rockColor: string;
-    peakColor: string;
-    soilColor: string;
-    grasslandHeight: number;
-    mountainHeight: number;
-    slopeShade: number;
+export interface IShaderPatch {
+    uniforms?: Record<string, IUniform>;
+    vertex?: IShaderStagePatch;
+    fragment?: IShaderStagePatch;
 }
 
-interface IWaterProfile {
-    shallowColor: string;
-    deepColor: string;
-}
-
-export interface IThemeEnvironment {
-    sky: ISkyGradient;
-    lighting: IThemeLighting;
-    fogDensity: number;
-    outlineColor: string;
-    terrain: ITerrainProfile;
-    water: IWaterProfile;
-}
-
-export interface IColorShift {
-    hueShift: number;
-    saturationScale: number;
-    lightnessShift: number;
-}
-
-export interface ISeasonTint {
-    color: string;
-    strength: number;
-}
-
-export interface ISeasonProfile {
-    groundColorShift: IColorShift;
-    soilTint: ISoilTint;
-    skyTint: ISeasonTint;
-    lightTint: ISeasonTint;
-    keyIntensityScale: number;
-    hemisphereIntensityScale: number;
-    fogDensityScale: number;
-    sunElevationDelta: number;
-}
-
-export interface IEnvironmentOverrides extends Partial<
-    Omit<IThemeEnvironment, "sky" | "lighting">
-> {
-    sky?: Partial<ISkyGradient>;
-    lighting?: Partial<IThemeLighting>;
-}
-
-export interface IModelPack {
-    pack: string;
-    directory: string;
+export interface IModelEntry {
+    category: string;
+    name: string;
     unitScale: number;
-}
-
-export interface IThemeConfig {
-    props: IThemeProp[];
-    environment: IThemeEnvironment;
-    extraPreloadModelPaths?: string[];
+    modules?: readonly string[];
+    far?: string;
 }
 
 export interface IRegionLink {
@@ -327,15 +218,40 @@ export interface IWaterPoint {
     bedRatio: number;
 }
 
+export interface ISpawnPlacement {
+    x: number;
+    z: number;
+    yaw: number;
+}
+
 export interface IWaterCourse {
     points: IWaterPoint[];
-    isMudhole?: boolean;
+    flows: boolean;
+    falls: number[];
+    featureId: string | null;
+    fords: number[];
+}
+
+export interface IPlannedWater {
+    riverId: string | null;
+    band: readonly IFeatureClaim[];
+    fords: readonly IFeatureClaim[];
+    dryRegions: ReadonlySet<number>;
 }
 
 export interface ISurfaceHeightProbe {
+    readonly border: IThemeBorder;
+    readonly profileWidth: number;
+    readonly crestWidth: number;
     elevationAt(localX: number, localZ: number): number;
     footprintDistanceAt(localX: number, localZ: number): number;
 }
+
+export type OccupancyKind =
+    "solidFootprint" | "keepOut" | "enemyFree" | "solidFree" | "runLane" | "water";
+
+export type OccupantKind =
+    "prop" | "scene" | "camp" | "campSpot" | "enemy" | "groundCover" | "fieldRock" | "openGround";
 
 export interface IRegionBox {
     centerX: number;
@@ -344,28 +260,227 @@ export interface IRegionBox {
     halfDepth: number;
 }
 
+export interface IBoxFrame extends IRegionBox {
+    cosine: number;
+    sine: number;
+}
+
+export interface IOrientedBox {
+    box: IRegionBox;
+    yaw: number;
+}
+
+export interface IEdgeStrip {
+    lipX: number;
+    lipZ: number;
+    outwardX: number;
+    outwardZ: number;
+    halfWidth: number;
+    isGuarded: boolean;
+}
+
+export interface ISolidSize extends Pick<IRegionBox, "halfWidth" | "halfDepth"> {
+    reach: number;
+    baseReach: number;
+}
+
 export interface IRegionFloor extends IRegionBox {
     floorElevation: number;
     nestingDepth: number;
-    fileCount: number;
+    sizeRatio: number;
     isBossRegion?: boolean;
 }
 
 export enum CorridorClimbStyle {
     Ramp = "ramp",
-    Straight = "straight",
-    Zigzag = "zigzag",
+    Passage = "passage",
+    Gated = "gated",
     Hidden = "hidden",
+    Crossing = "crossing",
 }
 
-export interface ICorridorPath extends ICorridorLane {
+export type DangerCrossingKind = "gorgeLedge" | "collapsingBridge";
+
+export type TraversalKind = DangerCrossingKind | "wallRunGap";
+
+export interface ITraversalShape {
+    gapRole: StampRole;
+    gapSpan: number;
+    gapDepth: number;
+    faceWidth: number;
+    hasLaneAcross: boolean;
+    face: { role: StampRole; rise: number } | null;
+}
+
+export interface IHillEnd {
+    floor: number;
+    travel: number;
+    openRadius: number;
+}
+
+export interface ILinkHill {
+    apexTravel: number;
+    top: number;
+    rise: number;
+    halfWidth: number;
+}
+
+export interface IStairsProfile {
+    flights: number;
+    flightRun: number;
+    period: number;
+    run: number;
+}
+
+export interface ILinkPath extends ILinkLane {
+    spanCentre: number;
     fromElevation: number;
     toElevation: number;
     climbStyle: CorridorClimbStyle;
-    lateralSeed: number;
+    routeDirection: RouteDirection;
+    fromRegionId: string;
+    toRegionId: string;
+    gateRegionId: string | null;
+    traversalKind: TraversalKind | null;
+    gapCount: number;
+    hill: ILinkHill | null;
 }
 
-export interface ICorridorLane {
+export type RouteDirection = -1 | 0 | 1;
+
+export type StampRole =
+    | "wallRunGap"
+    | "linkGrade"
+    | "wallRunFace"
+    | "corridorBank"
+    | "sealRing"
+    | "sealTier"
+    | "gateOpening"
+    | "crossingGap"
+    | "crossingFlank";
+
+type ReliefProfile = "wall" | "ramp";
+
+export type LookTier = "low" | "medium" | "high";
+
+export interface IStampReliefTier {
+    reliefWidthMetres: number;
+    outlineInMetres: number;
+    outlineWavelengthMetres: number;
+    lipMetres: number;
+    shelfRiseMetres: Vector2Tuple;
+    ledgesMost: number;
+    ledgeTreadMetres: Vector2Tuple;
+}
+
+export interface IStampRelief {
+    laneKeepMetres: number;
+    laneBlendMetres: number;
+    shelfDegrees: number;
+    ledgeRiseMetres: Vector2Tuple;
+    floorKeepMetres: number;
+    tiers: Record<LookTier, IStampReliefTier>;
+}
+
+export interface ICutOutlineSpec {
+    centerX: number;
+    centerZ: number;
+    cosine: number;
+    sine: number;
+    halfWidth: number;
+    halfDepth: number;
+    cornerRadius: number;
+    growth: number;
+    laneEdge: number;
+    laneBlend: number;
+}
+
+export interface IStampStyle {
+    profile: ReliefProfile;
+    opensTraversal: boolean;
+    onlyRaises: boolean;
+    isMassif: boolean;
+    isShapeless: boolean;
+    growthMetres: number;
+    growthWavelengthMetres: number;
+    cornerMetres: number;
+    crownMetres: number;
+    relief: IStampRelief | null;
+}
+
+type OpeningKind = "mouth" | "end";
+
+export interface IOpening {
+    kind: OpeningKind;
+    role: StampRole | null;
+    linkIndex: number;
+    regionId: string;
+    x: number;
+    z: number;
+    facingX: number;
+    facingZ: number;
+    laneHalfWidth: number;
+}
+
+export interface IClaimStamp extends IRegionBox {
+    yaw: number;
+    elevation: number;
+    faceWidth: number;
+    role: StampRole;
+    linkIndex: number | null;
+    faceSide: number;
+}
+
+export type RuleShapeKind = "jump" | "walk" | "kill" | "blocker" | "switchable";
+
+export type EyeSpotRole = "lip" | "corner" | "accent";
+
+interface ILookBand {
+    inward: number;
+    outward: number;
+}
+
+export interface IRuleShape extends IRegionBox {
+    kind: RuleShapeKind;
+    yaw: number;
+    bottom: number;
+    top: number;
+    rim: number;
+    collides: boolean;
+    lookBand: ILookBand;
+}
+
+export interface IEyeSpot {
+    x: number;
+    z: number;
+    yaw: number;
+    role: EyeSpotRole;
+}
+
+export type LookKind = "crossingGap" | "stairs";
+
+export interface ILookBudget {
+    nearTriangles: number;
+    farTriangles: number;
+    instances: number;
+}
+
+export interface ILookCost {
+    featureIndex: number;
+    look: LookKind;
+    nearTriangles: number;
+    farTriangles: number;
+    instances: number;
+}
+
+export interface IFeatureRules {
+    stamp: IClaimStamp;
+    seed: number;
+    shapes: readonly IRuleShape[];
+    eyeSpots: readonly IEyeSpot[];
+}
+
+interface ILinkLane {
     fromX: number;
     fromZ: number;
     toX: number;
@@ -373,25 +488,49 @@ export interface ICorridorLane {
     halfWidth: number;
 }
 
+export type GroundSurfaceId = keyof typeof GROUND_SURFACES;
+
+export interface IGroundSurfaceRow {
+    source: string;
+    tileMetres: number;
+    detail: number;
+    sides: readonly number[];
+    contrast?: number;
+    tone?: number;
+}
+
+interface IGroundCoverFloor {
+    coverMap: IUniform<Texture | null>;
+    meadow: Record<string, IUniform>;
+}
+
 export interface IGroundSurface {
-    sampleGrid: TerrainSampleGrid;
+    landMap: LandMap;
     fieldTexture: DataTexture;
+    pitTexture: DataTexture;
     groundSplat: CanvasTexture;
     groundDetail: CanvasTexture;
     materials: IGroundMaterials;
+    coverFloor: IGroundCoverFloor;
 }
 
 export interface IPropFieldInput {
     manifest: IThemeConfig;
-    sampleGrid: TerrainSampleGrid;
+    landMap: LandMap;
     sites: IRegionFloor[];
-    lanes: ICorridorLane[];
-    chapterSpawnPoints: [number, number][];
+    lanes: ILinkLane[];
     center: Vector3Tuple;
     fieldRadius: number;
     seed: number;
     waterCourses: IWaterCourse[];
-    settlement: ISettlementLayoutResult | null;
+    templateOf: (modelPath: string) => IModelTemplate | null;
+    placedPieces: readonly IPlacedPiece[];
 }
 
-export type ISpeciesByLayer = Record<PropLayer, IThemeProp[]>;
+export interface IPlacedPiece {
+    modelPath: string;
+    transform: [number, number, number, number, number];
+    footprintRadius: number;
+    trailDistance: number;
+    collider: ColliderNeed;
+}
