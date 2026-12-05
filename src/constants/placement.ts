@@ -5,6 +5,7 @@ import {
     PLAYER,
     PLAYER_MOTOR_TUNING,
     PLAYER_MOVEMENT,
+    SPAWN_CLEARANCE,
     SPRINT_JUMP_REACH,
 } from "@/constants/player";
 import { degreesToRadians, range } from "@/lib/helpers";
@@ -57,6 +58,14 @@ export const ROCK_EMBED = {
     blockedRiseLimit: metresToUnits(1),
 };
 
+export const LIP_ROCK = {
+    sinkShare: 0.35,
+    maxTilt: degreesToRadians(28),
+    slopeProbeShare: 0.6,
+    hangHeight: metresToUnits(1),
+    maxHangShare: 0.03,
+};
+
 const CAMERA_WALKWAY_SHARE = 0.5;
 
 export const SURFACE_FIELD = {
@@ -97,10 +106,31 @@ export const BOULDER_FACE = {
 
 export const BLOCKER_BAND = {
     groupLengths: [metresToUnits(8), metresToUnits(13), metresToUnits(19)],
-    crestShare: range(1, 1.6),
+    crestShare: range(1, 2.1),
+    crestSkew: 2,
+    crestStagger: 0.55,
+    crestYawJitter: degreesToRadians(20),
+    alongPerDepth: 2.2,
     groundFits: 3,
+    pitFlushRefinements: 6,
+    pitSampleSpacing: 2,
     depthPerThickness: 2,
     walkableReachCells: 3,
+    traceReachRadii: 8,
+    foot: {
+        perCrest: range(5, 8),
+        downhillShare: 0.7,
+        heightShare: range(0.2, 0.7),
+        dropShare: range(0.45, 0.85),
+        tuck: 0.75,
+        reach: range(0, 1.1),
+        farShrink: 0.4,
+        alongSpread: 1.35,
+        sinkShare: 0.12,
+        foldSteps: 3,
+        foldShrink: range(0.55, 0.75),
+        foldStride: 0.9,
+    },
 };
 
 export const SURFACE_KINDS: Record<SurfaceKind, ISurfaceKindRule> = {
@@ -135,9 +165,6 @@ export const SCENE_LAYOUT = {
     fordReach: metresToUnits(15),
     trailFitShares: [0.5, 0.35, 0.65, 0.2, 0.8],
     faceTopInset: 0.4,
-    courseCrownShare: 0.15,
-    courseWidthOverlap: 1.06,
-    courseDepthStep: metresToUnits(0.05),
     siteMargin: metresToUnits(2.5),
     sceneGap: metresToUnits(1.5),
     sceneSpacing: metresToUnits(10),
@@ -157,7 +184,6 @@ export const SCENE_LAYOUT = {
     adaptMeetsMinimum: 10000,
     adaptPreference: 0.01,
     directionTolerance: 1e-6,
-    adaptBlockedPenalty: 0.02,
     landmarkStretch: 3,
     landmarkShrink: 0.35,
     openAreaStep: metresToUnits(2),
@@ -180,7 +206,6 @@ export const FIGHT_CORE_RADIUS = SPRINT_JUMP_REACH * SCENE_LAYOUT.fightCoreJumpR
 
 export const PLACE_LAYOUT = {
     endMarginMetres: 1,
-    cornerClearMetres: 5,
     stallInsetMetres: 3.8,
     goodsInsetMetres: 1,
     frontGoodsMetres: 0.6,
@@ -199,8 +224,14 @@ export const FLIGHT_LAYOUT = {
     treadRiseJitter: 0.35,
     treadShiftShare: 0.12,
     slabWidthShare: range(0.6, 1.5),
-    edgingChance: 0.6,
-    edgingInset: metresToUnits(0.3),
+    treadDepthShare: range(0.7, 1.3),
+    similarDepthShare: 0.05,
+    treadWidthShare: range(0.8, 1),
+    crackChance: 0.12,
+    brokenEndChance: 0.25,
+    brokenEndShare: range(0.25, 0.6),
+    plantChance: 0.6,
+    plantClearance: metresToUnits(0.3),
     edgingScale: range(0.7, 1.15),
     sideSpacingShare: 0.55,
     sideSink: metresToUnits(0.4),
@@ -291,37 +322,6 @@ export const STANDABLE = {
     maximumRadius: PLAYER.height * 10,
     searchRise: PLAYER.height * 2,
 };
-
-export function layerCollides(layer: PropLayer, explicit: boolean | null | undefined): boolean {
-    return explicit ?? PROP_LAYER_RULES[layer].collidesByDefault;
-}
-
-export function singleSpec(
-    model: SceneModel,
-    at: Vector2Tuple,
-    options: Partial<Omit<ISinglePieceSpec, "piece" | "model" | "at">> = {}
-): ISinglePieceSpec {
-    return {
-        piece: "single",
-        model,
-        mirrored: false,
-        at,
-        yaw: 0,
-        scale: 1,
-        sink: 0,
-        collides: false,
-        stretchToSite: null,
-        socketMarker: null,
-        detached: false,
-        colliderShape: null,
-        wallRunnable: null,
-        perch: null,
-        frontMarkers: null,
-        dress: [],
-        layer: PropLayer.Rock,
-        ...options,
-    };
-}
 
 const GRASS_FULL_REACH = metresToUnits(15);
 
@@ -434,7 +434,7 @@ export const PROP_SCATTER = {
     keepOut: {
         combatArenaRatio: 0.35,
         laneClearanceRatio: 1.05,
-        chapterSpawnClearance: 7,
+        chapterSpawnClearance: SPAWN_CLEARANCE,
     },
 
     grove: {
@@ -452,10 +452,14 @@ export const PROP_SCATTER = {
     },
 
     distantTreeline: {
-        candidateSpacing: 14,
+        candidateSpacing: 12,
         maskWavelength: 70,
-        slopeLimit: 2.5,
+        maskEdges: range(0.16, 0.87),
+        slopeLimit: 3.2,
         scaleBoost: range(1.1, 1.6),
+        clumpWavelength: 26,
+        clumpFloor: 0.25,
+        crestScale: 0.7,
     },
 
     canopy: {
@@ -620,3 +624,34 @@ export const FLOWER_PATCHES = {
         stemLightnessShift: -0.06,
     },
 };
+
+export function layerCollides(layer: PropLayer, explicit: boolean | null | undefined): boolean {
+    return explicit ?? PROP_LAYER_RULES[layer].collidesByDefault;
+}
+
+export function singleSpec(
+    model: SceneModel,
+    at: Vector2Tuple,
+    options: Partial<Omit<ISinglePieceSpec, "piece" | "model" | "at">> = {}
+): ISinglePieceSpec {
+    return {
+        piece: "single",
+        model,
+        mirrored: false,
+        at,
+        yaw: 0,
+        scale: 1,
+        sink: 0,
+        collides: false,
+        stretchToSite: null,
+        socketMarker: null,
+        detached: false,
+        isUnseated: false,
+        colliderShape: null,
+        perch: null,
+        frontMarkers: null,
+        dress: [],
+        layer: PropLayer.Rock,
+        ...options,
+    };
+}

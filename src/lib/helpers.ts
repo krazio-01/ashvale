@@ -1,20 +1,17 @@
-import { SCALE } from "@/constants/world";
-import { Color, MathUtils, Vector3 } from "three";
-import type { Box3, Object3D, Vector3Tuple } from "three";
-import { CONTROL_TEXT, ERRORS } from "@/constants/strings";
-import type { IQuaternion } from "@/types/physics";
-import type { IRepoReference } from "@/types/realm";
-import type { IColorShift } from "@/types/world";
+import type { IPreference } from "@/types/themes";
+import { Vector3 } from "three";
+import type { ILeapLaunch } from "@/types/combat";
+import type { RootState } from "@react-three/fiber";
+import { ERRORS } from "@/constants/strings";
+import type { ISessionSlice } from "@/types/store";
 
 export const FULL_TURN = Math.PI * 2;
 
+export const GOLDEN_ANGLE = FULL_TURN * 0.618034;
+
 export const QUARTER_TURN = Math.PI / 2;
 
-const REPO_URL_PATTERN = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s]+)\/([^/\s#?]+)/i;
-
-const SHORTHAND_PATTERN = /^([^/\s]+)\/([^/\s]+)$/;
-
-const GIT_SUFFIX_PATTERN = /\.git$/i;
+const COUNTDOWN = { elapsedSeconds: 0 };
 
 export type RandomSource = () => number;
 
@@ -23,30 +20,88 @@ export interface IPlanarPoint {
     z: number;
 }
 
-export interface ISegmentFrame {
-    alongX: number;
-    alongZ: number;
-    acrossX: number;
-    acrossZ: number;
-    length: number;
+type GrowableArray =
+    Float32Array<ArrayBuffer> | Float64Array<ArrayBuffer> | Int32Array<ArrayBuffer>;
+
+export class TimeSlice {
+    private startedAt = performance.now();
+
+    constructor(private readonly sliceMs: number) {}
+
+    get isDue(): boolean {
+        return performance.now() - this.startedAt >= this.sliceMs;
+    }
+
+    async pause(signal: AbortSignal): Promise<void> {
+        await yieldToEventLoop(signal);
+        this.startedAt = performance.now();
+    }
 }
 
-export type Axis = "x" | "y" | "z";
-
-export interface IBladeAxes {
-    size: Vector3;
-    lengthAxis: Axis;
-    widthAxis: Axis;
-    thicknessAxis: Axis;
-    tipDirectionSign: 1 | -1;
+export function grownArray<Values extends GrowableArray>(
+    ArrayType: new (length: number) => Values,
+    values: Values,
+    capacity: number
+): Values {
+    const grown = new ArrayType(capacity);
+    grown.set(values);
+    return grown;
 }
 
 export function clamp(value: number, minimum: number, maximum: number): number {
     return Math.min(maximum, Math.max(minimum, value));
 }
 
+export function median(values: readonly number[]): number {
+    return values.slice().sort(ascending)[Math.floor(values.length / 2)];
+}
+
+export function drain<Result>(steps: Generator<unknown, Result>): Result {
+    let step = steps.next();
+    while (!step.done) step = steps.next();
+    return step.value;
+}
+
+function yieldToEventLoop(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    return new Promise<void>((resolve) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => {
+            port1.close();
+            resolve();
+        };
+        port2.postMessage(null);
+    }).then(() => signal.throwIfAborted());
+}
+
+export async function runSliced<Result>(
+    steps: Generator<void, Result>,
+    sliceMs: number,
+    signal: AbortSignal
+): Promise<Result> {
+    const slice = new TimeSlice(sliceMs);
+    let step = steps.next();
+    while (!step.done) {
+        if (slice.isDue) await slice.pause(signal);
+        step = steps.next();
+    }
+    return step.value;
+}
+
 export function lerp(from: number, to: number, ratio: number): number {
     return from + (to - from) * ratio;
+}
+
+export function shareOfIndex(index: number, count: number): number {
+    return count > 1 ? index / (count - 1) : 0;
+}
+
+export function sampleCurve(points: ArrayLike<number>, ratio: number): number {
+    const last = points.length - 1;
+    if (last <= 0) return points[0] ?? 0;
+    const position = clamp(ratio, 0, 1) * last;
+    const index = Math.min(Math.floor(position), last - 1);
+    return lerp(points[index], points[index + 1], position - index);
 }
 
 export function roundTo(value: number, steps: number): number {
@@ -59,14 +114,6 @@ export function range(minimum: number, maximum: number): [number, number] {
 
 export function valueInRange([minimum, maximum]: readonly [number, number], ratio: number): number {
     return minimum + ratio * (maximum - minimum);
-}
-
-export function vec3(x: number, y: number, z: number): Vector3Tuple {
-    return [x, y, z];
-}
-
-export function metresToUnits(value: number): number {
-    return value * SCALE.unitsPerMetre;
 }
 
 export function degreesToRadians(value: number): number {
@@ -85,12 +132,37 @@ export function smoothstep(edgeStart: number, edgeEnd: number, value: number): n
     return ratio * ratio * (3 - 2 * ratio);
 }
 
+export function easedRamp(ratio: number, easeShare: number): number {
+    const ease = Math.min(easeShare, 0.5);
+    const edge = ratio < 0.5 ? ratio : 1 - ratio;
+    const slope = 1 / (1 - ease);
+    const eased = edge < ease ? (slope * edge * edge) / (2 * ease) : slope * (edge - ease / 2);
+
+    return ratio < 0.5 ? eased : 1 - eased;
+}
+
+export function preferenceScore<Cue extends string>(
+    preferences: readonly IPreference<Cue>[],
+    valueOf: (cue: Cue) => number
+): number {
+    let total = 0;
+    for (let index = 0; index < preferences.length; index += 1) {
+        const { cue, target, weight } = preferences[index];
+        total += weight * (1 - Math.abs(valueOf(cue) - target));
+    }
+    return total;
+}
+
 export function smoothingFactor(rate: number, deltaSeconds = 1): number {
     return 1 - Math.exp(-rate * deltaSeconds);
 }
 
 export function moveTowards(value: number, target: number, maxStep: number): number {
     return target > value ? Math.min(target, value + maxStep) : Math.max(target, value - maxStep);
+}
+
+export function wrapTurn(angle: number): number {
+    return ((angle % FULL_TURN) + FULL_TURN) % FULL_TURN;
 }
 
 export function shortestAngleBetween(from: number, to: number): number {
@@ -110,18 +182,47 @@ export function yawTowards(from: Vector3, to: Vector3): number {
     return yawFromDirection(to.x - from.x, to.z - from.z);
 }
 
-export function horizontalLength(vector: IPlanarPoint): number {
-    return Math.hypot(vector.x, vector.z);
+export function mirroredYaw(yaw: number, leanAngle: number, lineYaw: number): number {
+    return 2 * lineYaw - yaw - 2 * leanAngle;
 }
 
-export function horizontalDistance(from: Vector3, to: Vector3): number {
+export function horizontalLength(vector: IPlanarPoint): number {
+    return Math.sqrt(vector.x * vector.x + vector.z * vector.z);
+}
+
+export function horizontalDistance(from: IPlanarPoint, to: IPlanarPoint): number {
     return Math.hypot(to.x - from.x, to.z - from.z);
+}
+
+export function horizontalDistanceSquared(from: IPlanarPoint, to: IPlanarPoint): number {
+    const offsetX = to.x - from.x;
+    const offsetZ = to.z - from.z;
+    return offsetX * offsetX + offsetZ * offsetZ;
+}
+
+export function leapTravel(distance: number, leaperRadius: number, targetRadius: number): number {
+    return Math.max(distance - leaperRadius - targetRadius, 0);
+}
+
+export function leapLaunch(
+    apexRise: number,
+    headroom: number,
+    drop: number,
+    travel: number,
+    gravity: number,
+    out: ILeapLaunch
+): ILeapLaunch {
+    out.riseSpeed = Math.sqrt(2 * gravity * clamp(headroom, 0, apexRise));
+    out.airSeconds =
+        (out.riseSpeed + Math.sqrt(out.riseSpeed ** 2 + 2 * gravity * Math.max(drop, 0))) / gravity;
+    out.groundSpeed = out.airSeconds > 0 ? travel / out.airSeconds : 0;
+    return out;
 }
 
 export function horizontalDirection(from: Vector3, to: Vector3, out: Vector3): number {
     const offsetX = to.x - from.x;
     const offsetZ = to.z - from.z;
-    const distance = Math.hypot(offsetX, offsetZ);
+    const distance = Math.sqrt(offsetX * offsetX + offsetZ * offsetZ);
 
     if (distance > 1e-6) out.set(offsetX / distance, 0, offsetZ / distance);
     else out.set(0, 0, 0);
@@ -152,54 +253,57 @@ export function pointAtAngle(
     return [centreX + Math.cos(angle) * distance, centreZ + Math.sin(angle) * distance];
 }
 
+export function* ringCandidates(
+    centreX: number,
+    centreZ: number,
+    ringRadius: number,
+    radiusAttempts: number,
+    angleAttempts: number,
+    baseAngle: number
+): Generator<[number, number, number]> {
+    for (let radiusStep = 0; radiusStep < radiusAttempts; radiusStep += 1) {
+        const radius = ringRadius * (1 - radiusStep / (radiusAttempts - 1));
+        for (let angleStep = 0; angleStep < angleAttempts; angleStep += 1) {
+            const angle = baseAngle + angleStep * GOLDEN_ANGLE;
+            yield [centreX + Math.sin(angle) * radius, centreZ + Math.cos(angle) * radius, radius];
+        }
+    }
+}
+
 export function randomPointInDisc(nextRandom: RandomSource, radius: number): [number, number] {
     return pointAtAngle(0, 0, nextRandom() * FULL_TURN, Math.sqrt(nextRandom()) * radius);
 }
 
-export function distanceOutsideBox(
-    x: number,
-    z: number,
-    centerX: number,
-    centerZ: number,
-    halfWidth: number,
-    halfDepth: number
-): number {
-    const outsideX = Math.max(Math.abs(x - centerX) - halfWidth, 0);
-    const outsideZ = Math.max(Math.abs(z - centerZ) - halfDepth, 0);
-
-    return Math.hypot(outsideX, outsideZ);
+export function rankShares<Item>(
+    items: readonly Item[],
+    valueOf: (item: Item) => number,
+    idOf: (item: Item) => string
+): number[] {
+    const order = items
+        .map((_, index) => index)
+        .sort(
+            (first, second) =>
+                valueOf(items[first]) - valueOf(items[second]) ||
+                idOf(items[first]).localeCompare(idOf(items[second]))
+        );
+    const shares = new Array<number>(items.length).fill(0);
+    const lastRank = Math.max(1, items.length - 1);
+    for (let rank = 0; rank < order.length; rank += 1) shares[order[rank]] = rank / lastRank;
+    return shares;
 }
 
-export function distanceToSegmentSquared(
-    pointX: number,
-    pointZ: number,
-    fromX: number,
-    fromZ: number,
-    toX: number,
-    toZ: number
-): number {
-    const spanX = toX - fromX;
-    const spanZ = toZ - fromZ;
-    const spanLengthSquared = spanX * spanX + spanZ * spanZ;
-    const along =
-        spanLengthSquared > 0
-            ? clamp(((pointX - fromX) * spanX + (pointZ - fromZ) * spanZ) / spanLengthSquared, 0, 1)
-            : 0;
-    const gapX = pointX - (fromX + along * spanX);
-    const gapZ = pointZ - (fromZ + along * spanZ);
-
-    return gapX * gapX + gapZ * gapZ;
-}
-
-export function distanceToSegment(
-    pointX: number,
-    pointZ: number,
-    fromX: number,
-    fromZ: number,
-    toX: number,
-    toZ: number
-): number {
-    return Math.sqrt(distanceToSegmentSquared(pointX, pointZ, fromX, fromZ, toX, toZ));
+export function groupByKey<Item, Key>(
+    items: readonly Item[],
+    keyOf: (item: Item) => Key
+): Map<Key, Item[]> {
+    const groups = new Map<Key, Item[]>();
+    for (const item of items) {
+        const key = keyOf(item);
+        const group = groups.get(key);
+        if (group) group.push(item);
+        else groups.set(key, [item]);
+    }
+    return groups;
 }
 
 export function smoothCurveValue(
@@ -221,87 +325,6 @@ export function smoothCurveValue(
     );
 }
 
-export function resampleSmoothPath<Point extends IPlanarPoint, Output>(
-    points: readonly Point[],
-    pointSpacing: number,
-    createPoint: (x: number, z: number, start: Point, end: Point, travelRatio: number) => Output,
-    copyLastPoint: (last: Point) => Output
-): Output[] {
-    const resampled: Output[] = [];
-
-    for (let index = 0; index < points.length - 1; index += 1) {
-        const start = points[index];
-        const end = points[index + 1];
-        const before = points[index - 1] ?? start;
-        const after = points[index + 2] ?? end;
-        const steps = Math.max(
-            Math.ceil(Math.hypot(end.x - start.x, end.z - start.z) / pointSpacing),
-            1
-        );
-
-        for (let step = 0; step < steps; step += 1) {
-            const travelRatio = step / steps;
-            resampled.push(
-                createPoint(
-                    smoothCurveValue(before.x, start.x, end.x, after.x, travelRatio),
-                    smoothCurveValue(before.z, start.z, end.z, after.z, travelRatio),
-                    start,
-                    end,
-                    travelRatio
-                )
-            );
-        }
-    }
-
-    const last = points[points.length - 1];
-    if (last) resampled.push(copyLastPoint(last));
-
-    return resampled;
-}
-
-export function accumulatePathLengths(
-    points: readonly IPlanarPoint[],
-    out: Float32Array | Float64Array
-): number {
-    let travelled = 0;
-    if (points.length > 0) out[0] = 0;
-
-    for (let index = 1; index < points.length; index += 1) {
-        const point = points[index];
-        const previous = points[index - 1];
-        travelled += Math.hypot(point.x - previous.x, point.z - previous.z);
-        out[index] = travelled;
-    }
-
-    return travelled;
-}
-
-export function pathDirectionAt(
-    points: readonly IPlanarPoint[],
-    index: number,
-    out: IPlanarPoint
-): IPlanarPoint {
-    const point = points[index];
-    const previous = points[index - 1] ?? point;
-    const next = points[index + 1] ?? point;
-    const { alongX, alongZ } = segmentFrame(previous.x, previous.z, next.x, next.z);
-    out.x = alongX;
-    out.z = alongZ;
-    return out;
-}
-
-export function segmentFrame(
-    fromX: number,
-    fromZ: number,
-    toX: number,
-    toZ: number
-): ISegmentFrame {
-    const length = Math.hypot(toX - fromX, toZ - fromZ);
-    const alongX = (toX - fromX) / (length || 1);
-    const alongZ = (toZ - fromZ) / (length || 1);
-    return { alongX, alongZ, acrossX: -alongZ, acrossZ: alongX, length };
-}
-
 export function firstFit<Result>(attempts: number, tryOnce: () => Result | null): Result | null {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
         const result = tryOnce();
@@ -310,21 +333,33 @@ export function firstFit<Result>(attempts: number, tryOnce: () => Result | null)
     return null;
 }
 
+export function advanceBy(state: RootState, deltaSeconds: number): void {
+    state.advance(state.clock.elapsedTime + deltaSeconds);
+}
+
 export function countDownTimers<Key>(timers: Map<Key, number>, elapsedSeconds: number): void {
-    timers.forEach((remaining, key) => {
-        const left = remaining - elapsedSeconds;
-        if (left <= 0) timers.delete(key);
-        else timers.set(key, left);
-    });
+    if (timers.size === 0) return;
+    COUNTDOWN.elapsedSeconds = elapsedSeconds;
+    timers.forEach(countDownTimer);
+}
+
+function countDownTimer<Key>(remaining: number, key: Key, timers: Map<Key, number>): void {
+    const left = remaining - COUNTDOWN.elapsedSeconds;
+    if (left <= 0) timers.delete(key);
+    else timers.set(key, left);
 }
 
 export function hashString(value: string): number {
     let hash = 0;
 
-    for (let index = 0; index < value.length; index++)
+    for (let index = 0; index < value.length; index += 1)
         hash = (hash * 31 + value.charCodeAt(index)) >>> 0;
 
     return hash;
+}
+
+export function derivedSeed(parent: number, stage: string, item: string | number = 0): number {
+    return hashString(`${parent}:${stage}:${item}`);
 }
 
 export function createSeededRandom(seed: number): RandomSource {
@@ -343,6 +378,12 @@ export function randomOffset(nextRandom: RandomSource, maximumOffset: number): n
     return (nextRandom() * 2 - 1) * maximumOffset;
 }
 
+export function requireAbove(name: string, value: number, floor: number): number {
+    if (!(value > floor)) throw new Error(ERRORS.valueBelowFloor(name, value, floor));
+
+    return value;
+}
+
 export function pickRandom<T>(items: readonly T[], nextRandom: RandomSource = Math.random): T {
     const picked = items[Math.floor(nextRandom() * items.length)];
 
@@ -358,41 +399,29 @@ export function pickRandomOrNull<T>(items: readonly T[], nextRandom: RandomSourc
     return items[Math.floor(nextRandom() * items.length)];
 }
 
-export function pickRandomSubset<T>(items: T[], count: number, nextRandom: RandomSource): T[] {
+export function pickRandomSubset<T>(
+    items: readonly T[],
+    count: number,
+    nextRandom: RandomSource
+): T[] {
     const shuffled = [...items];
 
     for (let index = shuffled.length - 1; index > 0; index -= 1) {
         const swapIndex = Math.floor(nextRandom() * (index + 1));
-        [shuffled[index], shuffled[swapIndex]] = [shuffled[swapIndex], shuffled[index]];
+        const swapped = shuffled[index];
+        shuffled[index] = shuffled[swapIndex];
+        shuffled[swapIndex] = swapped;
     }
 
-    return shuffled.slice(0, count);
-}
-
-export function keyLabel(code: string): string {
-    return CONTROL_TEXT.keyLabels[code] ?? code.replace(/^(Key|Digit)/, "");
-}
-
-export function parseRepoInput(rawInput: string): IRepoReference | null {
-    const trimmed = rawInput.trim().replace(/\/+$/, "");
-    if (!trimmed) return null;
-
-    const match = trimmed.match(REPO_URL_PATTERN) ?? trimmed.match(SHORTHAND_PATTERN);
-    const [, owner, rawName] = match ?? [];
-    if (!owner || !rawName) return null;
-
-    const name = rawName.replace(GIT_SUFFIX_PATTERN, "");
-    if (!name) return null;
-
-    return { owner, name };
-}
-
-export function yawQuaternion(yaw: number): IQuaternion {
-    return { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
+    return count >= shuffled.length ? shuffled : shuffled.slice(0, count);
 }
 
 export function asArray<T>(value: T | T[]): T[] {
     return Array.isArray(value) ? value : [value];
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null;
 }
 
 export function keysOf<Source extends object>(source: Source): Extract<keyof Source, string>[];
@@ -410,104 +439,10 @@ export function mapFields<Source extends object, Key extends keyof Source>(
     return mapped;
 }
 
-export function gridQuadIndices(
-    rows: number,
-    columns: number,
-    vertexAt: (row: number, column: number) => number,
-    keepQuad: (nearLeft: number, nearRight: number, farLeft: number, farRight: number) => boolean
-): Uint32Array {
-    const indices: number[] = [];
-
-    for (let row = 0; row < rows; row += 1) {
-        for (let column = 0; column < columns; column += 1) {
-            const nearLeft = vertexAt(row, column);
-            const nearRight = vertexAt(row, column + 1);
-            const farLeft = vertexAt(row + 1, column);
-            const farRight = vertexAt(row + 1, column + 1);
-
-            if (!keepQuad(nearLeft, nearRight, farLeft, farRight)) continue;
-
-            indices.push(nearLeft, farLeft, nearRight, nearRight, farLeft, farRight);
-        }
-    }
-
-    return new Uint32Array(indices);
+export function isFrameHeld(session: ISessionSlice, rendersOnlyWhilePlaying: boolean): boolean {
+    return rendersOnlyWhilePlaying && (session.phase !== "playing" || session.isPaused);
 }
 
-export function freezeTransform(object: Object3D): void {
-    object.matrixAutoUpdate = false;
-    object.updateMatrix();
-    object.updateMatrixWorld(true);
-    object.matrixWorldAutoUpdate = false;
-}
-
-export function blendColors(fromHex: string, toHex: string, ratio: number): string {
-    const blended = new Color(fromHex).lerp(new Color(toHex), clamp(ratio, 0, 1));
-
-    return `#${blended.getHexString()}`;
-}
-
-export function shiftColorHsl(
-    hex: string,
-    { hueShift, saturationScale, lightnessShift }: IColorShift
-): string {
-    const hsl = { h: 0, s: 0, l: 0 };
-    new Color(hex).getHSL(hsl);
-
-    const shifted = new Color().setHSL(
-        MathUtils.euclideanModulo(hsl.h + hueShift, 1),
-        clamp(hsl.s * saturationScale, 0, 1),
-        clamp(hsl.l + lightnessShift, 0, 1)
-    );
-
-    return `#${shifted.getHexString()}`;
-}
-
-export function tintKeepingLightness(
-    hex: string,
-    tintHex: string,
-    strength: number,
-    lightnessShift: number
-): string {
-    const source = new Color(hex);
-    const sourceHsl = { h: 0, s: 0, l: 0 };
-    const tintedHsl = { h: 0, s: 0, l: 0 };
-
-    source.getHSL(sourceHsl);
-    source
-        .clone()
-        .lerp(new Color(tintHex), clamp(strength, 0, 1))
-        .getHSL(tintedHsl);
-
-    const tinted = new Color().setHSL(
-        tintedHsl.h,
-        tintedHsl.s,
-        clamp(sourceHsl.l + lightnessShift, 0, 1)
-    );
-
-    return `#${tinted.getHexString()}`;
-}
-
-export function axisVector(axis: Axis, sign: number, out: Vector3): Vector3 {
-    out.set(0, 0, 0);
-    out[axis] = sign;
-    return out;
-}
-
-export function measureBladeAxes(bounds: Box3): IBladeAxes {
-    const size = bounds.getSize(new Vector3());
-    const axes = ["x", "y", "z"] as const;
-    const lengthAxis = axes.reduce((longer, axis) => (size[axis] > size[longer] ? axis : longer));
-    const widthAxis = axes
-        .filter((axis) => axis !== lengthAxis)
-        .reduce((wider, axis) => (size[axis] > size[wider] ? axis : wider));
-    const thicknessAxis = axes.find((axis) => axis !== lengthAxis && axis !== widthAxis) as Axis;
-    const tipAtMaximum = Math.abs(bounds.max[lengthAxis]) >= Math.abs(bounds.min[lengthAxis]);
-    return {
-        size,
-        lengthAxis,
-        widthAxis,
-        thicknessAxis,
-        tipDirectionSign: tipAtMaximum ? 1 : -1,
-    };
+export function ascending(first: number, second: number): number {
+    return first - second;
 }

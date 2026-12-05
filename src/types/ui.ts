@@ -1,6 +1,16 @@
+import type { LookTier } from "@/types/world";
+import type { ILoreEntry } from "@/types/store";
+
 type HudVitalId = "health" | "stamina";
 type HudMeterId = HudVitalId | "focus";
-type HudValueKey = "isPlayerAlive" | "prompt";
+type HudValueKey = "isPlayerAlive" | "isFadedOut" | "reading";
+
+export type PromptAction = "finisher" | "interact" | "jump";
+
+interface IActionPrompt {
+    action: PromptAction;
+    label: string;
+}
 
 export interface IHudMeter {
     current: number;
@@ -14,7 +24,7 @@ interface IHudTarget {
     poise: number;
 }
 
-export interface IHudDamageNumber {
+interface IHudDamageNumber {
     active: boolean;
     worldX: number;
     worldY: number;
@@ -28,7 +38,7 @@ export interface IHudDamageNumber {
     spawnId: number;
 }
 
-export type AlertMarkerKind = "suspicious" | "alert";
+export type AlertMarkerKind = "suspicious" | "alert" | "marked";
 
 export interface IHudAlertMarker {
     active: boolean;
@@ -45,13 +55,17 @@ interface IHudLiveState {
     activeDamageNumbers: number;
     alertMarkers: IHudAlertMarker[];
     activeAlertMarkers: number;
+    renderedFrames: number;
 }
 
 export interface IHudSlice {
     isPlayerAlive: boolean;
-    prompt: string | null;
+    isFadedOut: boolean;
+    prompt: IActionPrompt | null;
+    reading: ILoreEntry | null;
     readonly frame: IHudLiveState;
     setHudValue: <Key extends HudValueKey>(key: Key, value: IHudSlice[Key]) => void;
+    offerPrompt: (action: PromptAction, label: string | null) => void;
     setMeter: (id: HudMeterId, current: number, maximum: number) => void;
     setTarget: (visible: boolean, label: string, health: number, poise: number) => void;
     spawnDamageNumber: (x: number, y: number, z: number, value: number, emphasis: boolean) => void;
@@ -74,22 +88,21 @@ export interface IHudVitalDescriptor {
 
 export type GraphicsQuality = "low" | "medium" | "high" | "ultra" | "custom";
 type FrameRateLimit = 30 | 60 | 120;
-type ResolutionScale = 0.75 | 1.0 | 1.25 | 1.5;
+type ResolutionScale = 0.6 | 0.75 | 1 | 1.25 | 1.5;
 export type ShadowQuality = "off" | "low" | "medium" | "high";
-type AntiAliasingQuality = "off" | "smaa";
-export type OutlineQuality = "off" | "low" | "high";
+export type AntiAliasingQuality = "off" | "smaa" | "msaa2";
 
 export interface IGameSettings {
     frameRateLimit: FrameRateLimit;
     showFps: boolean;
     resolutionScale: ResolutionScale;
 
+    autoQuality: boolean;
     qualityPreset: GraphicsQuality;
+    worldTier: PresetQuality;
     shadows: ShadowQuality;
     bloom: boolean;
     antiAliasing: AntiAliasingQuality;
-    outlines: OutlineQuality;
-    atmosphere: boolean;
 
     mouseSensitivity: number;
     invertY: boolean;
@@ -100,19 +113,62 @@ export type PresetQuality = Exclude<GraphicsQuality, "custom">;
 
 export type GraphicsPresetValues = Pick<
     IGameSettings,
-    "shadows" | "bloom" | "antiAliasing" | "outlines" | "atmosphere"
+    "shadows" | "bloom" | "antiAliasing" | "resolutionScale"
 >;
+
+export interface IWorldTierValues {
+    lookTier: LookTier;
+    colliderLimit: number;
+    farTreeDistance: number;
+    groundCoverReach: number;
+    groundCoverSpacing: number;
+    specular: boolean;
+    shadowRange: number;
+    effectsScale: number;
+    grassTrailSide: number;
+    enemyDrawDistance: number;
+    clothStepStride: number;
+}
+
+export interface IQualityPreset {
+    graphics: GraphicsPresetValues;
+    world: IWorldTierValues;
+}
+
+export interface IFrameCost {
+    intervalMs: number;
+    missedFrames: number;
+    drawCalls: number;
+    triangles: number;
+}
+
+export interface IQualityTierResult extends IFrameCost {
+    tier: PresetQuality;
+}
+
+export interface IQualityReport {
+    refreshMs: number;
+    targetMs: number;
+    results: IQualityTierResult[];
+    picked: PresetQuality;
+    worldTier: PresetQuality;
+}
 
 export interface ISettingsSlice {
     values: IGameSettings;
+    restorePoint: IGameSettings | null;
     update: (partial: Partial<IGameSettings>) => void;
+    applyGraphicsPreset: (tier: PresetQuality) => void;
+    beginProbe: () => void;
+    endProbe: (keepsProbedTier: boolean) => void;
 }
 
-export type SettingSection = "Display" | "Graphics" | "Controls";
+export type SettingSection = "display" | "graphics" | "controls" | "journal";
 
 interface IChoiceOption<T> {
     label: string;
     value: T;
+    isDerivedOnly?: boolean;
 }
 
 interface IBaseControlDescriptor<K extends keyof IGameSettings> {
@@ -132,7 +188,7 @@ export interface ISliderControlDescriptor<
     formatValue: (value: number) => string;
 }
 
-export interface IToggleControlDescriptor<
+interface IToggleControlDescriptor<
     K extends keyof IGameSettings,
 > extends IBaseControlDescriptor<K> {
     type: "toggle";
@@ -150,8 +206,10 @@ export interface IChoiceControlDescriptor<
 export type ISettingControlDescriptor<K extends keyof IGameSettings = keyof IGameSettings> =
     ISliderControlDescriptor<K> | IToggleControlDescriptor<K> | IChoiceControlDescriptor<K>;
 
+export type ControlledSetting = Exclude<keyof IGameSettings, "worldTier">;
+
 export type SettingControlsMap = {
-    [K in keyof IGameSettings]: ISettingControlDescriptor<K> extends infer Descriptor
+    [K in ControlledSetting]: ISettingControlDescriptor<K> extends infer Descriptor
         ? Descriptor extends unknown
             ? Omit<Descriptor, "key">
             : never

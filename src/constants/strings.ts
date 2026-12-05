@@ -1,5 +1,10 @@
+import type { IQualityReport, SettingSection } from "@/types/ui";
 export const STORAGE_KEYS = {
-    gameSettings: "ashvale_game_settings_v1",
+    game: "ashvale_game_v2",
+};
+
+export const DEV_OVERRIDE_PARAMS = {
+    chapter: "chapter",
 };
 
 export const APP_TEXT = {
@@ -15,7 +20,11 @@ export const LANDING_TEXT = {
     repoInputLabel: "GitHub repository",
     invalidRepo: "Enter a GitHub URL or owner/repo, like facebook/react",
     orbitHint: "drag or scroll to orbit",
-    settingsTitle: "Settings",
+    openRealm: "Open the Realm",
+    divider: "or",
+    quickPlay: "Quick Play",
+    openingRealm: (owner: string, name: string) => `opening realm/${owner}/${name}`,
+    settings: "Settings",
     closeSettings: "Close",
 };
 
@@ -30,10 +39,18 @@ export const LOADING_TEXT = {
         soil: "Weathering the soil",
         ground: "Laying the ground",
         river: "Letting the river in",
-        grasslands: "Sowing the grasslands",
-        wildflowers: "Scattering wildflowers",
-        woodland: "Planting the woodland",
+        scenes: "Raising the landmarks",
+        trees: "Planting the trees",
+        groundCover: "Sowing the grass and flowers",
     },
+};
+
+export const INTERLUDE_TEXT = {
+    continueHint: "Click to enter the era",
+    endingTitle: "The realm is at rest",
+    endingBody: (realmTitle: string) =>
+        `Every era of ${realmTitle} has been walked, and every keeper has fallen.`,
+    returnHint: "Click to return to the gate of realms",
 };
 
 export const PAUSE_TEXT = {
@@ -46,6 +63,21 @@ export const PAUSE_TEXT = {
     unsavedChanges: "Unsaved changes",
     discardChanges: "Discard unsaved changes?",
     presetSetAutomatically: "Set automatically when options don't match a preset",
+    resetDefaults: "Reset to defaults",
+    quitToTitle: "Quit to title",
+    saveChanges: "Save changes",
+};
+
+export const QUALITY_TEXT = {
+    probing: "Tuning graphics for this device",
+    copy: "Copy",
+    report: ({ picked, worldTier, refreshMs, targetMs, results }: IQualityReport) =>
+        `Auto quality picked ${picked} graphics on a ${worldTier} world: refresh ${refreshMs.toFixed(1)} ms, target ${targetMs.toFixed(1)} ms, ${results
+            .map(
+                ({ tier, intervalMs, missedFrames }) =>
+                    `${tier} ${intervalMs.toFixed(1)} ms ${missedFrames} missed`
+            )
+            .join(", ")}`,
 };
 
 export const OPTION_TEXT = {
@@ -61,9 +93,16 @@ export const OPTION_TEXT = {
     inverted: "Inverted",
     normal: "Normal",
     smaa: "SMAA",
+    msaa2: "MSAA 2x",
 };
 
 export const SETTINGS_TEXT = {
+    sections: {
+        display: "Display",
+        graphics: "Graphics",
+        controls: "Controls",
+        journal: "Journal",
+    } satisfies Record<SettingSection, string>,
     frameRateLimit: {
         label: "Frame rate limit",
         description: "Caps how many frames are drawn each second",
@@ -75,6 +114,11 @@ export const SETTINGS_TEXT = {
     resolutionScale: {
         label: "Resolution scale",
         description: "Renders above or below your display resolution, then scales to fit",
+    },
+    autoQuality: {
+        label: "Auto quality",
+        description:
+            "Measures this device while each chapter loads and picks the best preset that holds the frame rate",
     },
     qualityPreset: {
         label: "Quality preset",
@@ -91,14 +135,6 @@ export const SETTINGS_TEXT = {
     antiAliasing: {
         label: "Anti-aliasing",
         description: "Smooths jagged edges along geometry",
-    },
-    outlines: {
-        label: "Outlines",
-        description: "Draws ink lines around objects and foliage",
-    },
-    atmosphere: {
-        label: "Atmosphere",
-        description: "Adds distance haze and horizon glow",
     },
     mouseSensitivity: {
         label: "Look sensitivity",
@@ -118,6 +154,7 @@ export const CONTROL_TEXT = {
     groups: {
         movement: "Movement",
         combat: "Combat",
+        world: "World",
         camera: "Camera & Targeting",
     },
     keyLabels: { ShiftLeft: "Shift" } as Record<string, string>,
@@ -147,6 +184,10 @@ export const CONTROL_TEXT = {
         action: "Finisher",
         description: "Execute, backstab or counter-kill a vulnerable enemy",
     },
+    interact: {
+        action: "Interact",
+        description: "Rest at a shrine, read a lore stone or pass through an open gate",
+    },
     look: { action: "Look", description: "Aim the camera" },
     lockOn: { action: "Lock-on", description: "Lock the camera onto the nearest enemy" },
     cycleTarget: {
@@ -156,13 +197,47 @@ export const CONTROL_TEXT = {
 };
 
 export const HUD_TEXT = {
+    framesPerSecondUnit: "FPS",
     vitality: "Vitality",
     stamina: "Stamina",
     finisherPrompts: {
         backstab: "Assassinate",
         execution: "Execute",
         counter: "Counter",
+        airTakedown: "Air takedown",
     },
+    movementPrompts: {
+        climb: "Climb",
+        kickOff: "Kick off",
+    },
+    interactPrompts: {
+        shrine: "Rest",
+        loreStone: "Read",
+        gate: "Leave the era",
+        lantern: "Light the lantern",
+    },
+};
+
+export const LORE_TEXT = {
+    stoneTitle: (chapterTitle: string, index: number) => `${chapterTitle}: stone ${index + 1}`,
+    bossTitle: (login: string) => login,
+    bossLines: (commitSharePercent: number, appearanceCount: number) => [
+        `Wrote ${commitSharePercent}% of this era's commits.`,
+        appearanceCount > 1
+            ? `Has stood guard over ${appearanceCount} eras.`
+            : "Guards this era alone.",
+    ],
+    enemies: {
+        sentinel: ["Steady keepers of the folders most walked through."],
+        wraith: ["Born where files change the most and settle the least."],
+        golem: ["Grown slow and heavy in the widest, oldest folders."],
+        gremlin: ["Small folders breed quick, restless things."],
+    },
+    journal: {
+        empty: "Nothing recorded yet. Read lore stones and defeat enemies to fill the journal.",
+        kinds: { stone: "Lore stones", enemy: "Enemies", boss: "Bosses" },
+    },
+    dismiss: "Walk away to close",
 };
 
 export const ENEMY_NAMES = {
@@ -175,18 +250,15 @@ export const ENEMY_NAMES = {
 
 export const CHAPTER_TEXT = {
     arc: [
-        { title: "The Founding", artifactName: "Ember of Origin" },
-        { title: "The First Expansion", artifactName: "Shard of Ascent" },
-        { title: "The Long Climb", artifactName: "Sigil of Endurance" },
-        { title: "The Reckoning", artifactName: "Crown of Reckoning" },
-        { title: "The Great Refactor", artifactName: "Kernel of Renewal" },
-        { title: "The Widening", artifactName: "Lens of Expanse" },
-        { title: "The Present Day", artifactName: "Heart of the Living Repo" },
+        { title: "The Founding" },
+        { title: "The First Expansion" },
+        { title: "The Long Climb" },
+        { title: "The Reckoning" },
+        { title: "The Great Refactor" },
+        { title: "The Widening" },
+        { title: "The Present Day" },
     ],
-    fallback: {
-        title: "The Untold Era",
-        artifactName: "Fragment of the Deep Log",
-    },
+    fallback: { title: "The Untold Era" },
 };
 
 export const API_MESSAGES = {
@@ -198,14 +270,41 @@ export const API_MESSAGES = {
 };
 
 export const ERRORS = {
+    effectTargetMissing: (name: string) => `effect target is missing ${name}`,
+    httpTimedOut: (timeoutMs: number) => `timed out after ${timeoutMs}ms`,
+    httpFailed: (url: string, reason: string) => `GET ${url} failed: ${reason}`,
     missingEnvironmentVariable: (key: string) => `Missing required environment variable: ${key}`,
+    reserveLaneRadius: "reserveLane radius must be greater than zero",
     animationFrameOutsideLoop: "useAnimationFrame must be used inside AnimationFrameLoop",
-    modelNotLoaded: (kind: string, path: string) => `${kind} model not loaded: ${path}`,
+    assetNotLoaded: (kind: string, path: string) => `${kind} not loaded: ${path}`,
+    shaderHookMissing: (chunk: string) =>
+        `three shader chunk changed, style hook missing in ${chunk}`,
+    shaderHookConflict: (chunk: string) => `two shader patches replace ${chunk}`,
     missingBone: (bone: string, owner: string) => `no ${bone} bone on ${owner}`,
     emptyBladeSpan: "no vertices inside the blade span, cannot measure thickness",
     missingWeaponMount: (weapon: string, mount: string) => `${weapon} has no ${mount} mount`,
-    noDirectoriesWithFiles: "tree produced no directories containing files",
+    missingRuleShape: (kind: string, localX: number, localZ: number) =>
+        `no ${kind} rule shape at ${localX}, ${localZ}`,
+    lookBudget: (kind: string, field: string, value: number, limit: number) =>
+        `${kind} look cost ${field} is ${value}, over its budget of ${limit}`,
+    repositoryEmpty: "this repository has no commits yet",
+    repositoryHasNoFiles: "this repository has no files to build a realm from",
+    worldPlanFailed: "the world plan failed its checks after every re-plan",
+    githubCommitTotalMissing: "github would not report a commit total",
+    commitPositionMissing: (position: number) => `no commit at position ${position}`,
+    githubUnknownComparison: "github returned an unknown comparison status",
+    githubNotFound: (path: string) => `github resource not found: ${path}`,
+    githubUnprocessable: (path: string) => `github could not process the request: ${path}`,
+    githubDenied: (path: string) => `github denied the request: ${path}`,
+    githubRateLimited: "github rate limit exhausted",
+    githubRateLimitedUntil: (resetsAt: string) =>
+        `github rate limit exhausted, resets at ${resetsAt}`,
+    githubResponded: (status: number, path: string) => `github responded ${status}: ${path}`,
+    foundingHistoryCommitMissing: (plannedPosition: number, newestAllowedPosition: number) =>
+        `no commit on the founding history between positions ${plannedPosition} and ${newestAllowedPosition}`,
     pickFromEmptyList: "pickRandom called with an empty list",
+    valueBelowFloor: (name: string, value: number, floor: number) =>
+        `${name} is ${value} and must be above ${floor}`,
     missingClipMarks: (clip: string) => `no clip marks for "${clip}" in CLIP_MARKS`,
     missingClipMark: (clip: string, mark: string) => `clip "${clip}" has no mark "${mark}"`,
     missingGripWindow: (clip: string) => `clip "${clip}" has no baked grip window`,
@@ -233,10 +332,31 @@ export const LOG_MESSAGES = {
     missingAnimationClip: (clip: string) => `no animation clip named "${clip}"`,
     contributorsUnavailable: (sha: string) => `contributors unavailable for chapter ending ${sha}:`,
     subtreeUnavailable: (path: string) => `subtree unavailable for ${path}:`,
-    settlementDidNotFit: (centerX: string, centerZ: string, halfWidth: string, halfDepth: string) =>
-        `[settlement] no buildings fit region at (${centerX}, ${centerZ}) - half extents ${halfWidth} x ${halfDepth}`,
     propModelsFailed: (paths: string[]) =>
         `[AssetLibrary] ${paths.length} prop model(s) failed to load and will not render:\n  ${paths.join("\n  ")}`,
+};
+
+export const PLAN_CHECK_TEXT = {
+    overlap: "a claim overlaps another claim",
+    oneRoute: "the far side is reachable without this link",
+    laneBlocked: "this link cannot be walked from end to end",
+    levels: "a level step is outside the allowed steps",
+    noClearSpot: "no clear spot after every repair step",
+    built: "no scene that serves this feature stands in its room",
+    sceneInOpening: "a scene stands in the cut of an edge opening",
+    noOpenCircle: "no open circle of the contract radius is free of solids",
+    enemyAtEntrance: "an enemy stands in an entrance",
+    noArena: "the arena has no claim or no arena layout",
+    bossOutsideFight: "the boss spawns outside the fight circle",
+    seenFromRoute: "the arena is visible from the route",
+    seenBeforeOpen: "the far room is visible before the way opens",
+    seenBeforeHill: "the far room is visible from the room before its hill",
+    unseenFromHill: "the far room is not visible from its hill top",
+    noHill: "the link planned a hill but its ground has none",
+    noRiver: "the planned river has no water course",
+    noFord: "no ford lies where the river crosses this path",
+    fordTooDeep: "the ford is deeper than the player can wade",
+    riverInClaim: "the river runs into a lane, a boss room or a fight circle",
 };
 
 export enum HttpStatus {
