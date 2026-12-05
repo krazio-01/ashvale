@@ -14,6 +14,7 @@ import type {
     IKitJitter,
     IKitNoise,
 } from "../AssetManifest";
+import type { IFarVersion } from "../AssetCategories";
 import { prop, goodsSocket, seededBy } from "./KitPartBuilders";
 
 export const timberStorey = (
@@ -638,6 +639,12 @@ export const stoneStorey = (
     door = false
 ): IHouseStorey => ({ heightMetres, wall: "stone", jettyMetres: 0, windows, door });
 
+export const KIT_FAR_VERSION: IFarVersion = {
+    ratio: 0.3,
+    errorMetres: 0.2,
+    minimumHeightMetres: 0,
+};
+
 export const KIT_MATERIALS = {
     hessianCanvas: {
         kind: "baked",
@@ -863,7 +870,7 @@ export const ROCK_CUT_KIT: IKitRecipe = {
     textureSize: 512,
     trianglesPerModule: 480,
     sharedMaterial: "rock",
-    farVersion: { ratio: 0.3, errorMetres: 0.2, minimumHeightMetres: 0 },
+    farVersion: KIT_FAR_VERSION,
     materials: {
         rock: {
             kind: "relief",

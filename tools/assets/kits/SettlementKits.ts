@@ -4,6 +4,7 @@ import {
     houseVariant,
     timberStorey,
     ARMS_GOODS,
+    KIT_FAR_VERSION,
     KIT_MATERIALS,
     edgeRow,
     KERB_BLOCK,
@@ -338,7 +339,7 @@ const SETTLEMENT_EDGE_RECIPE: IKitRecipe = {
     themes: ["settlement"],
     textureSize: 512,
     trianglesPerModule: 1_200,
-    farVersion: { ratio: 0.3, errorMetres: 0.2, minimumHeightMetres: 0 },
+    farVersion: KIT_FAR_VERSION,
     materials: {
         stone: KIT_MATERIALS.dressedStone,
         timber: KIT_MATERIALS.weatheredPlanks,

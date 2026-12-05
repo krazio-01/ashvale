@@ -1,6 +1,7 @@
 import type { IHouseRow, IKitModule, IKitRecipe } from "../AssetManifest";
 import {
     houseVariant,
+    KIT_FAR_VERSION,
     KIT_MATERIALS,
     edgeRow,
     KERB_NOISE,
@@ -155,7 +156,7 @@ const RUINS_EDGE_RECIPE: IKitRecipe = {
     themes: ["ruins"],
     textureSize: 512,
     trianglesPerModule: 1_200,
-    farVersion: { ratio: 0.3, errorMetres: 0.2, minimumHeightMetres: 0 },
+    farVersion: KIT_FAR_VERSION,
     materials: {
         stone: { ...KIT_MATERIALS.dressedStone, tint: "#8a867d" },
         plinth: KIT_MATERIALS.templePaving,

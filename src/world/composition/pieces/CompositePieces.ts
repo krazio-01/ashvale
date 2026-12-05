@@ -19,7 +19,6 @@ import {
     FLIGHT_LAYOUT,
     layerCollides,
     BLOCKER_BAND,
-    BORDER_WALL,
     BOULDER_FACE,
     ROCK_EMBED,
     SCENE_LAYOUT,
@@ -473,8 +472,8 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
         else BoulderFacePiece.placeCrest(spec, spec.crestShare, frame);
     }
 
-    models({ models, footModels = [], wall }: IBoulderFacePieceSpec): readonly SceneModel[] {
-        return [...models, ...footModels, ...(wall ? [...wall.base, ...wall.cap] : [])];
+    models({ models, footModels = [] }: IBoulderFacePieceSpec): readonly SceneModel[] {
+        return [...models, ...footModels];
     }
 
     private static placeCourses(spec: IBoulderFacePieceSpec, frame: IPieceFrame): void {
@@ -482,33 +481,25 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
         if (site.baseElevation === null || site.topElevation === null) return;
         const rise = site.topElevation - site.baseElevation;
         if (!(rise > 0)) return;
-        const { wall } = spec;
-        const courses = wall
-            ? Math.ceil(rise / BORDER_WALL.courseHeight[1] - BORDER_WALL.courseCountSlack)
-            : Math.max(1, Math.round(rise / valueInRange(BOULDER_FACE.courseHeight, nextRandom())));
+        const courses = Math.max(
+            1,
+            Math.round(rise / valueInRange(BOULDER_FACE.courseHeight, nextRandom()))
+        );
         const courseRise = rise / courses;
-        const collides = wall ? false : layerCollides(Layer.Rock, null);
-        const { heightFit } = wall ? BORDER_WALL : BOULDER_FACE;
+        const collides = layerCollides(Layer.Rock, null);
 
         for (let course = 0; course < courses; course += 1) {
             const heightShare = (course + 0.5) / courses;
-            const courseModels = !wall
-                ? spec.models
-                : course === 0
-                  ? wall.base
-                  : course === courses - 1
-                    ? wall.cap
-                    : spec.models;
-            let travelled = wall
-                ? -site.halfWidth + courseRise * BORDER_WALL.staggerShare * nextRandom()
-                : -site.halfWidth;
+            let travelled = -site.halfWidth;
             while (travelled < site.halfWidth) {
-                const model = pickRandomOrNull(courseModels, nextRandom);
+                const model = pickRandomOrNull(spec.models, nextRandom);
                 const source = model ? frame.templates(model) : null;
                 if (!model || !source) return;
                 const { halfExtents } = source.template;
                 const fitted =
-                    (courseRise * (1 + BOULDER_FACE.sink) * valueInRange(heightFit, nextRandom())) /
+                    (courseRise *
+                        (1 + BOULDER_FACE.sink) *
+                        valueInRange(BOULDER_FACE.heightFit, nextRandom())) /
                     (halfExtents.y * 2 * source.unitScale);
                 const scale: Vector3Tuple = [
                     fitted * valueInRange(BOULDER_FACE.widthShare, nextRandom()),
@@ -516,13 +507,7 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
                     fitted * valueInRange(BOULDER_FACE.depthShare, nextRandom()),
                 ];
                 const halfAlong = halfExtents.x * source.unitScale * scale[0];
-                const next =
-                    travelled +
-                    halfAlong *
-                        2 *
-                        (wall
-                            ? valueInRange(BORDER_WALL.spacingShare, nextRandom())
-                            : BOULDER_FACE.spacingShare);
+                const next = travelled + halfAlong * 2 * BOULDER_FACE.spacingShare;
                 if (!(next > travelled && Number.isFinite(next))) return;
                 const halfDepth = halfExtents.z * source.unitScale * scale[2];
                 const lean = randomOffset(nextRandom, BOULDER_FACE.yawJitter);
@@ -531,29 +516,12 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
                     Math.abs(Math.cos(lean)) * halfDepth + Math.abs(Math.sin(lean)) * halfAlong;
                 const room = Math.max(0, site.halfWidth - halfAlong);
                 const along = clamp(travelled + halfAlong, -room, room);
-                let courseBase = site.baseElevation;
-                let courseLift = 0;
-                let seat = 0;
-                if (wall) {
-                    courseLift = randomOffset(nextRandom, courseRise * BORDER_WALL.liftShare);
-                    const [footX, footZ] = ScenePieceKind.toLocal(frame, [along, 0]);
-                    courseBase = frame.landMap.surfaceElevationAt(footX, footZ);
-                    seat = Math.min(
-                        0,
-                        BoulderFacePiece.wallSeat(
-                            frame,
-                            along,
-                            courseBase + course * courseRise + courseLift,
-                            rise
-                        )
-                    );
-                }
                 const [x, z] = ScenePieceKind.toLocal(frame, [
                     along,
-                    seat + BOULDER_FACE.bulge - reachBack,
+                    BOULDER_FACE.bulge - reachBack,
                 ]);
                 const ground =
-                    courseBase + course * courseRise + courseLift - courseRise * BOULDER_FACE.sink;
+                    site.baseElevation + course * courseRise - courseRise * BOULDER_FACE.sink;
                 const position: Vector3Tuple = [
                     x,
                     ScenePieceKind.groundedHeight(source, ground, scale[1]),
@@ -572,24 +540,6 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
                 travelled = next;
             }
         }
-    }
-
-    private static wallSeat(
-        frame: IPieceFrame,
-        along: number,
-        height: number,
-        depth: number
-    ): number {
-        const { landMap } = frame;
-        let outward = -depth;
-        let inward = BOULDER_FACE.bulge;
-        for (let step = 0; step < BORDER_WALL.seatSteps; step += 1) {
-            const middle = (outward + inward) / 2;
-            const [x, z] = ScenePieceKind.toLocal(frame, [along, middle]);
-            if (landMap.surfaceElevationAt(x, z) > height) outward = middle;
-            else inward = middle;
-        }
-        return (outward + inward) / 2;
     }
 
     private static placeCrest(

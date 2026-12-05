@@ -6,10 +6,8 @@ import type {
     ILinkPath,
     ILookCost,
     IRuleShape,
-    LookKind,
     RuleShapeKind,
     StampRole,
-    LookTier,
 } from "@/types/world";
 import { EYE_SPOTS, LOOK_BUDGETS } from "@/constants/world";
 import { CROSSING_SPAN, PLAYER } from "@/constants/player";
@@ -34,8 +32,6 @@ interface IRuleInput {
 }
 
 abstract class RuleEmitter {
-    abstract readonly look: LookKind | null;
-
     emit(stamp: IClaimStamp, index: number, input: IRuleInput): IFeatureRules {
         const seed = derivedSeed(input.seed, stamp.role, index);
         const shapes = this.shapesOf(stamp, input);
@@ -44,7 +40,6 @@ abstract class RuleEmitter {
             seed,
             shapes,
             eyeSpots: eyeSpotsOf(shapes, seed),
-            look: this.look,
         };
     }
 
@@ -89,16 +84,12 @@ abstract class RuleEmitter {
 }
 
 class PlainRules extends RuleEmitter {
-    readonly look = null;
-
     protected shapesOf(): IRuleShape[] {
         return [];
     }
 }
 
 class CrossingGapRules extends RuleEmitter {
-    readonly look = "crossingGap";
-
     protected shapesOf(stamp: IClaimStamp, { linkPaths, cellSize }: IRuleInput): IRuleShape[] {
         const takeOff = gapWalkElevationOf(stamp.elevation);
         const shapes = [RuleEmitter.killOf(stamp, takeOff), RuleEmitter.jumpOf(stamp, takeOff)];
@@ -123,16 +114,12 @@ class CrossingGapRules extends RuleEmitter {
 }
 
 class CrossingFlankRules extends RuleEmitter {
-    readonly look = "crossingGap";
-
     protected shapesOf(stamp: IClaimStamp): IRuleShape[] {
         return [RuleEmitter.killOf(stamp, gapWalkElevationOf(stamp.elevation))];
     }
 }
 
 class WallRunGapRules extends RuleEmitter {
-    readonly look = null;
-
     protected shapesOf(stamp: IClaimStamp): IRuleShape[] {
         const takeOff = stamp.elevation + TRAVERSAL_SHAPES.wallRunGap.gapDepth;
         return [RuleEmitter.killOf(stamp, takeOff), RuleEmitter.jumpOf(stamp, takeOff)];
@@ -243,10 +230,10 @@ function eyeSpotsOf(shapes: readonly IRuleShape[], seed: number): IEyeSpot[] {
     return spots;
 }
 
-export function lookBudgetOverruns(costs: readonly ILookCost[], lookTier: LookTier): string[] {
+export function lookBudgetOverruns(costs: readonly ILookCost[]): string[] {
     const overruns: string[] = [];
     for (const { look, nearTriangles, farTriangles, instances } of costs) {
-        const budget = LOOK_BUDGETS[look][lookTier];
+        const budget = LOOK_BUDGETS[look];
         const checks: [string, number, number][] = [
             ["nearTriangles", nearTriangles, budget.nearTriangles],
             ["farTriangles", farTriangles, budget.farTriangles],

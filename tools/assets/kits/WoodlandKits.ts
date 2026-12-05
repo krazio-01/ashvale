@@ -15,7 +15,13 @@ import {
     stairFlight,
     houseKit,
 } from "./KitPartBuilders";
-import { KIT_MATERIALS, PALISADE, YARD_GOODS, CLIMB_STONES } from "./SharedKitParts";
+import {
+    KIT_FAR_VERSION,
+    KIT_MATERIALS,
+    PALISADE,
+    YARD_GOODS,
+    CLIMB_STONES,
+} from "./SharedKitParts";
 
 const WOODLAND_BUILDINGS: readonly IHouseRow[] = [
     {
@@ -114,7 +120,7 @@ const WOODLAND_EDGE_RECIPE: IKitRecipe = {
     themes: ["woodland"],
     textureSize: 512,
     trianglesPerModule: 1_200,
-    farVersion: { ratio: 0.3, errorMetres: 0.2, minimumHeightMetres: 0 },
+    farVersion: KIT_FAR_VERSION,
     materials: {
         bark: KIT_MATERIALS.brownBark,
     },
