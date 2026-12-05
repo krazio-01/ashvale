@@ -14,6 +14,23 @@ export function createPassTarget(side: number): WebGLRenderTarget {
     });
 }
 
+export async function compilePass(
+    renderer: WebGLRenderer,
+    material: Material,
+    target: WebGLRenderTarget
+): Promise<void> {
+    const previousTarget = renderer.getRenderTarget();
+    PASS_QUAD.material = material;
+    let compiling: Promise<unknown>;
+    try {
+        renderer.setRenderTarget(target);
+        compiling = renderer.compileAsync(PASS_QUAD, PASS_CAMERA);
+    } finally {
+        renderer.setRenderTarget(previousTarget);
+    }
+    await compiling;
+}
+
 export function renderToTarget(
     renderer: WebGLRenderer,
     material: Material,

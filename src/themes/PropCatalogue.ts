@@ -1,30 +1,33 @@
-import { PropLayer, type IModelPack, type IThemeProp } from "@/types/world";
-import { MODEL_PACKS } from "@/constants/world";
-import { DEFAULT_FAMILY } from "@/constants/placement";
+import { keysOf } from "@/lib/helpers";
+import { PropLayer, type PropColliderShape } from "@/types/world";
+import type { IThemeProp } from "@/types/themes";
+import { MODELS, type ModelCategory, type ModelName, type ModelPath } from "@/constants/models";
 
-export const propVariants = (
-    modelPack: IModelPack,
-    variants: PropVariant[],
+const MODEL_PATHS_BY_NAME = new Map<string, ModelPath>();
+for (const path of keysOf(MODELS)) {
+    const { category, name } = MODELS[path];
+    const key = `${category}/${name}`;
+    if (!MODEL_PATHS_BY_NAME.has(key)) MODEL_PATHS_BY_NAME.set(key, path);
+}
+
+const propVariants = <TCategory extends ModelCategory>(
+    category: TCategory,
+    variants: PropVariant<TCategory>[],
     layer: PropLayer,
     footprintRadius: number,
     [minimumScale, maximumScale]: [number, number],
     options: IPropVariantOptions = {}
-): IThemeProp[] => {
-    const scaleRange: [number, number] = [
-        minimumScale * modelPack.unitScale,
-        maximumScale * modelPack.unitScale,
-    ];
-
-    return variants.map((variant) => {
+): IThemeProp[] =>
+    variants.map((variant) => {
         const name = typeof variant === "string" ? variant : variant.name;
+        const modelPath = modelPathFor(category, name);
+        const { unitScale } = MODELS[modelPath];
 
         return {
-            modelPath: `${modelPack.directory}/${name}.gltf`,
+            modelPath,
             layer,
             footprintRadius,
-            scaleRange,
-            family: options.family ?? DEFAULT_FAMILY,
-            pack: modelPack.pack,
+            scaleRange: [minimumScale * unitScale, maximumScale * unitScale],
             groundOffset: typeof variant === "string" ? options.groundOffset : variant.groundOffset,
             rotationSteps: options.rotationSteps,
             collides: options.collides,
@@ -32,54 +35,54 @@ export const propVariants = (
             slopeLimit: options.slopeLimit,
         };
     });
-};
 
 export const CANOPY_TREES = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["CommonTree_1", "CommonTree_2", "CommonTree_3", "CommonTree_4", "CommonTree_5"],
     PropLayer.Canopy,
     0.9,
-    [0.8, 1.3],
-    { family: "common" }
+    [0.8, 1.3]
 );
 
 export const PINE_TREES = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["Pine_1", "Pine_2", "Pine_3", "Pine_4", "Pine_5"],
     PropLayer.Canopy,
     0.8,
-    [0.9, 1.4],
-    { family: "pine" }
+    [0.9, 1.4]
 );
 
 export const TWISTED_TREES = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["TwistedTree_1", "TwistedTree_2", "TwistedTree_3", "TwistedTree_4", "TwistedTree_5"],
     PropLayer.Canopy,
     0.95,
-    [0.7, 1.15],
-    { family: "twisted" }
+    [0.7, 1.15]
 );
 
 export const DEAD_TREES = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["DeadTree_1", "DeadTree_2", "DeadTree_3", "DeadTree_4", "DeadTree_5"],
     PropLayer.Canopy,
     0.7,
-    [0.7, 1.1],
-    { family: "dead" }
+    [0.7, 1.1]
 );
 
 export const BOULDERS = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["Rock_Medium_1", "Rock_Medium_2", "Rock_Medium_3"],
     PropLayer.Rock,
     0.8,
     [0.7, 1.3]
 );
 
+export const SCAN_BOULDERS = [
+    ...propVariants("scans", ["BoulderJagged"], PropLayer.Rock, 0.9, [0.6, 1]),
+    ...propVariants("scans", ["BoulderSlab"], PropLayer.Rock, 1.4, [0.5, 0.8]),
+];
+
 export const ROCK_SLABS = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["RockPath_Round_Wide", "RockPath_Round_Thin", "RockPath_Square_Wide", "RockPath_Square_Thin"],
     PropLayer.Debris,
     1.2,
@@ -87,7 +90,7 @@ export const ROCK_SLABS = propVariants(
 );
 
 export const ROCK_CHUNKS = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     [
         "RockPath_Round_Small_1",
         "RockPath_Round_Small_2",
@@ -102,7 +105,7 @@ export const ROCK_CHUNKS = propVariants(
 );
 
 export const BUSHES = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["Bush_Common", "Bush_Common_Flowers"],
     PropLayer.Understory,
     0.55,
@@ -111,7 +114,7 @@ export const BUSHES = propVariants(
 );
 
 export const BROAD_PLANTS = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["Plant_1_Big", "Plant_7_Big"],
     PropLayer.Understory,
     0.4,
@@ -120,7 +123,7 @@ export const BROAD_PLANTS = propVariants(
 );
 
 export const GRASS_TUFTS = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["Grass_Common_Short", "Grass_Common_Tall", "Grass_Wispy_Short", "Grass_Wispy_Tall"],
     PropLayer.Groundcover,
     0.25,
@@ -128,7 +131,7 @@ export const GRASS_TUFTS = propVariants(
 );
 
 export const UNDERGROWTH = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["Fern_1", "Plant_1", "Clover_1", "Clover_2", { name: "Plant_7", groundOffset: -0.08 }],
     PropLayer.Groundcover,
     0.28,
@@ -136,7 +139,7 @@ export const UNDERGROWTH = propVariants(
 );
 
 export const FLOWERS = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["Flower_3_Group", "Flower_3_Single", "Flower_4_Group", "Flower_4_Single"],
     PropLayer.Groundcover,
     0.22,
@@ -144,7 +147,7 @@ export const FLOWERS = propVariants(
 );
 
 export const MUSHROOMS = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["Mushroom_Common", "Mushroom_Laetiporus"],
     PropLayer.Groundcover,
     0.2,
@@ -152,7 +155,7 @@ export const MUSHROOMS = propVariants(
 );
 
 export const PEBBLES = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     [
         "Pebble_Round_1",
         "Pebble_Round_2",
@@ -172,7 +175,7 @@ export const PEBBLES = propVariants(
 );
 
 export const FALLEN_PETALS = propVariants(
-    MODEL_PACKS.woodland,
+    "woodland",
     ["Petal_1", "Petal_2", "Petal_3", "Petal_4", "Petal_5"],
     PropLayer.Debris,
     0.15,
@@ -180,16 +183,15 @@ export const FALLEN_PETALS = propVariants(
 );
 
 export const HIGHLANDS_PINE_TREES = propVariants(
-    MODEL_PACKS.highlands,
+    "highlands",
     ["PineTree_1", "PineTree_2", "PineTree_3", "PineTree_4", "PineTree_5"],
     PropLayer.Canopy,
     0.5,
-    [1.0, 1.7],
-    { family: "pine" }
+    [1.0, 1.7]
 );
 
 export const HIGHLANDS_DEAD_TREES = propVariants(
-    MODEL_PACKS.highlands,
+    "highlands",
     [
         "DeadTree_1",
         "DeadTree_2",
@@ -204,20 +206,21 @@ export const HIGHLANDS_DEAD_TREES = propVariants(
     ],
     PropLayer.Canopy,
     0.5,
-    [0.8, 1.4],
-    { family: "dead" }
+    [0.8, 1.4]
 );
 
+export const HIGHLANDS_BOULDER_SCALE: [number, number] = [2.2, 4.2];
+
 export const HIGHLANDS_BOULDERS = propVariants(
-    MODEL_PACKS.highlands,
+    "highlands",
     ["Rock_1", "Rock_2", "Rock_3", "Rock_4", "Rock_5"],
     PropLayer.Rock,
     0.22,
-    [2.2, 4.2]
+    HIGHLANDS_BOULDER_SCALE
 );
 
 export const HIGHLANDS_LOOSE_ROCKS = propVariants(
-    MODEL_PACKS.highlands,
+    "highlands",
     ["Rock_1", "Rock_2", "Rock_3", "Rock_4", "Rock_5"],
     PropLayer.Debris,
     0.22,
@@ -225,7 +228,7 @@ export const HIGHLANDS_LOOSE_ROCKS = propVariants(
 );
 
 export const HIGHLANDS_SCRUB = propVariants(
-    MODEL_PACKS.highlands,
+    "highlands",
     [
         { name: "Bush", groundOffset: 0.08 },
         { name: "Bush_Small", groundOffset: 0.25 },
@@ -237,56 +240,15 @@ export const HIGHLANDS_SCRUB = propVariants(
 );
 
 export const HIGHLANDS_GRASS = propVariants(
-    MODEL_PACKS.highlands,
+    "highlands",
     ["Grass_Small", "Grass_Large"],
     PropLayer.Groundcover,
     0.25,
     [0.9, 1.7]
 );
 
-export const WAYSIDE_CRATES = propVariants(
-    MODEL_PACKS.medievalVillage,
-    ["Prop_Crate"],
-    PropLayer.Debris,
-    0.55,
-    [0.85, 1.15],
-    {
-        collides: true,
-        colliderShape: "cuboid",
-        slopeLimit: 0.35,
-    }
-);
-
-export const WAYSIDE_CLUTTER = propVariants(
-    MODEL_PACKS.medievalVillage,
-    ["Prop_Brick1", "Prop_Brick2", "Prop_Brick3", "Prop_Brick4"],
-    PropLayer.Debris,
-    0.2,
-    [0.85, 1.15]
-);
-
-export const WAYSIDE_BOUNDARY = propVariants(
-    MODEL_PACKS.medievalVillage,
-    [
-        "Prop_WoodenFence_Single",
-        "Prop_WoodenFence_Extension1",
-        "Prop_WoodenFence_Extension2",
-        "Prop_ExteriorBorder_Straight1",
-        "Prop_ExteriorBorder_Straight2",
-    ],
-    PropLayer.Debris,
-    0.55,
-    [0.85, 1.15],
-    {
-        rotationSteps: 4,
-        collides: true,
-        colliderShape: "cuboid",
-        slopeLimit: 0.35,
-    }
-);
-
 export const RUINS_COLUMNS = propVariants(
-    MODEL_PACKS.architecture,
+    "architecture",
     ["Column_Round", "Column_Square"],
     PropLayer.Rock,
     0.3,
@@ -294,7 +256,7 @@ export const RUINS_COLUMNS = propVariants(
 );
 
 export const RUINS_WALLS = propVariants(
-    MODEL_PACKS.architecture,
+    "architecture",
     ["Wall_Broken", "Arch_Gothic", "Arch_Round", "Support_Center", "Support_Left", "Support_Right"],
     PropLayer.Rock,
     1.0,
@@ -303,7 +265,7 @@ export const RUINS_WALLS = propVariants(
 );
 
 export const RUINS_GATEWAYS = propVariants(
-    MODEL_PACKS.architecture,
+    "architecture",
     ["Wall_ArchRound_Broken", "Wall_ArchRound_Overgrown", "Wall_ArchRound_Overgrown_Broken"],
     PropLayer.Rock,
     2.1,
@@ -312,7 +274,7 @@ export const RUINS_GATEWAYS = propVariants(
 );
 
 export const RUINS_RUBBLE = propVariants(
-    MODEL_PACKS.architecture,
+    "architecture",
     ["Brick", "Bricks"],
     PropLayer.Debris,
     0.4,
@@ -320,20 +282,26 @@ export const RUINS_RUBBLE = propVariants(
 );
 
 export const RUINS_MONUMENTS = propVariants(
-    MODEL_PACKS.architecture,
+    "architecture",
     ["Statue_Fox", "Statue_Stag"],
     PropLayer.Rock,
     1.2,
     [0.9, 1.15]
 );
 
-type PropVariant = string | { name: string; groundOffset: number };
+type PropVariant<TCategory extends ModelCategory> =
+    ModelName<TCategory> | { name: ModelName<TCategory>; groundOffset: number };
 
 interface IPropVariantOptions {
-    family?: string;
     groundOffset?: number;
     rotationSteps?: number;
     collides?: boolean;
-    colliderShape?: "cylinder" | "cuboid";
+    colliderShape?: PropColliderShape;
     slopeLimit?: number;
+}
+
+function modelPathFor(category: ModelCategory, name: string): ModelPath {
+    const path = MODEL_PATHS_BY_NAME.get(`${category}/${name}`);
+    if (path === undefined) throw new Error(`no cooked model ${category}/${name} in MODELS`);
+    return path;
 }
