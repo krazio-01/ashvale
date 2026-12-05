@@ -324,12 +324,12 @@ export const TERRAIN_BLEND_STAGES: Omit<IShaderPatch, "uniforms"> = {
         vec3 faceWorldNormal = dot(faceCross, faceCross) > 1e-14
             ? normalize((vec4(faceCross, 0.0) * viewMatrix).xyz)
             : smoothWorldNormal;
-        float wallShare = smoothstep(
+        float wallShare = min(smoothstep(
             ${glslFloat(TERRAIN_DETAIL.rockSlopeStart)},
             ${glslFloat(TERRAIN_DETAIL.rockSlopeEnd)},
             1.0 - abs(faceWorldNormal.y)
-        );
-        float rockShare = max(vGroundBlend.y, wallShare);
+        ), vGroundBlend.y);
+        float rockShare = vGroundBlend.y;
         float trailWear = trailWearAt(vGroundBlend.x);
         vec4 groundDetailSample = texture2D(groundDetail, vGroundPosition * groundDetailScale);
         vec4 grassCover = texture2D(

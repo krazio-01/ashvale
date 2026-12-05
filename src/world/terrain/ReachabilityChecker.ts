@@ -101,35 +101,31 @@ export class ReachabilityChecker {
     private readonly parent: Int32Array;
     private readonly queue: Int32Array;
 
-    constructor(
-        private readonly landMap: LandMap,
+    static *create(
+        landMap: LandMap,
         solids: readonly StaticCollider[],
         rules: readonly IFeatureRules[]
-    ) {
+    ): Generator<void, ReachabilityChecker> {
+        const checker = new ReachabilityChecker(landMap);
+        yield* checker.raiseUnderSolids(solids);
+        checker.applyRules(rules);
+        return checker;
+    }
+
+    static *corridorsOf(
+        landMap: LandMap,
+        openings: readonly IOpening[],
+        linkPaths: readonly ILinkPath[]
+    ): Generator<void, ILaneReachability[]> {
+        const checker = yield* ReachabilityChecker.create(landMap, [], []);
+        return yield* checker.checkCorridors(openings, linkPaths);
+    }
+
+    private constructor(private readonly landMap: LandMap) {
         this.side = landMap.pointsPerSide;
         this.heights = landMap.walkableElevations(PLAYER_REACH.wadeDepth, PLAYER_REACH.slope);
         this.solid = new Uint8Array(this.heights.length);
         this.solidOwners = new Array<StaticCollider | null>(this.heights.length).fill(null);
-        const raiseUnderSolid = (index: number, top: number, isSteep: boolean) =>
-            this.raiseHeightAt(index, top, isSteep ? WALL : ON_SOLID);
-        for (const solid of solids) {
-            this.currentSolid = solid;
-            forEachSolidCell(landMap, solid, raiseUnderSolid);
-        }
-        this.currentSolid = null;
-        for (const { shapes } of rules)
-            for (const shape of shapes)
-                if (shape.kind === "kill")
-                    forEachCellInside(landMap, cornersOf(shape, shape.yaw), (index) => {
-                        this.heights[index] = NaN;
-                        this.solid[index] = 0;
-                    });
-        for (const { shapes } of rules)
-            for (const shape of shapes)
-                if (shape.kind === "walk")
-                    forEachCellInside(landMap, cornersOf(shape, shape.yaw), (index) =>
-                        this.raiseHeightAt(index, shape.top, ON_SOLID)
-                    );
         const { walkSteps, walkRises, leapSteps } = neighbourOffsetsFor(
             landMap.cellSize,
             this.side
@@ -141,6 +137,33 @@ export class ReachabilityChecker {
         this.blocked = new Uint8Array(this.heights.length);
         this.parent = new Int32Array(this.heights.length);
         this.queue = new Int32Array(this.heights.length);
+    }
+
+    private *raiseUnderSolids(solids: readonly StaticCollider[]): Generator<void> {
+        const raiseUnderSolid = (index: number, top: number, isSteep: boolean) =>
+            this.raiseHeightAt(index, top, isSteep ? WALL : ON_SOLID);
+        for (const solid of solids) {
+            this.currentSolid = solid;
+            forEachSolidCell(this.landMap, solid, raiseUnderSolid);
+            yield;
+        }
+        this.currentSolid = null;
+    }
+
+    private applyRules(rules: readonly IFeatureRules[]): void {
+        for (const { shapes } of rules)
+            for (const shape of shapes)
+                if (shape.kind === "kill")
+                    forEachCellInside(this.landMap, cornersOf(shape, shape.yaw), (index) => {
+                        this.heights[index] = NaN;
+                        this.solid[index] = 0;
+                    });
+        for (const { shapes } of rules)
+            for (const shape of shapes)
+                if (shape.kind === "walk")
+                    forEachCellInside(this.landMap, cornersOf(shape, shape.yaw), (index) =>
+                        this.raiseHeightAt(index, shape.top, ON_SOLID)
+                    );
     }
 
     *checkCorridors(
@@ -393,16 +416,17 @@ export function* proveLanesSettlingRocks(
     if (lanes.length === 0) return new Map();
 
     const { colliders, dressingRocks } = layout;
-    const prove = () => new ReachabilityChecker(landMap, colliders, rules).checkLanes(lanes);
-    if (dressingRocks.length === 0) return yield* prove();
+    const reachabilityOf = function* (solids: readonly StaticCollider[]) {
+        const checker = yield* ReachabilityChecker.create(landMap, solids, rules);
+        return yield* checker.checkLanes(lanes);
+    };
+    if (dressingRocks.length === 0) return yield* reachabilityOf(colliders);
 
     const rockColliders = new Set(dressingRocks.map(({ collider }) => collider));
-    const baseline = yield* new ReachabilityChecker(
-        landMap,
-        colliders.filter((collider) => !rockColliders.has(collider)),
-        rules
-    ).checkLanes(lanes);
-    let result = yield* prove();
+    const baseline = yield* reachabilityOf(
+        colliders.filter((collider) => !rockColliders.has(collider))
+    );
+    let result = yield* reachabilityOf(colliders);
     for (;;) {
         const leaking = new Set<StaticCollider>();
         for (const [featureId, lane] of result)
@@ -413,7 +437,7 @@ export function* proveLanesSettlingRocks(
 
         removeDressingRocks(layout, leaking);
         for (const solid of leaking) rockColliders.delete(solid);
-        result = yield* prove();
+        result = yield* reachabilityOf(colliders);
     }
 }
 
@@ -516,12 +540,18 @@ function forEachSolidCell(
     }
 }
 
-export function solidTopsOf(landMap: LandMap, solids: readonly StaticCollider[]): Float32Array {
+export function* solidTopsOf(
+    landMap: LandMap,
+    solids: readonly StaticCollider[]
+): Generator<void, Float32Array> {
     const tops = new Float32Array(landMap.pointsPerSide * landMap.pointsPerSide).fill(-Infinity);
     const raise = (index: number, top: number) => {
         if (top > tops[index]) tops[index] = top;
     };
-    for (const solid of solids) forEachSolidCell(landMap, solid, raise);
+    for (const solid of solids) {
+        forEachSolidCell(landMap, solid, raise);
+        yield;
+    }
     return tops;
 }
 

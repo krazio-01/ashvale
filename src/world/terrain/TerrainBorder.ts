@@ -1,9 +1,4 @@
-import {
-    BLOCKER_RISE,
-    PLAYER_MOTOR_TUNING,
-    STEEPEST_WALKABLE_ANGLE,
-    UNCLIMBABLE_RISE,
-} from "@/constants/player";
+import { closedRidgeLimit, PLAYER_MOTOR_TUNING, STEEPEST_WALKABLE_ANGLE } from "@/constants/player";
 import { edgeClaimOf, EDGE_RULES, RING_RULES } from "@/constants/realm";
 import { metresToUnits, TERRAIN } from "@/constants/world";
 import { CutOutline, distanceOutsideOrientedBox, roundedBoxBulge } from "@/lib/groundBoxes";
@@ -135,13 +130,6 @@ export class TerrainBorder {
         for (let index = 0; index < this.openings.length; index += 1)
             offset = this.openings[index].surfaceAt(localX, localZ, offset);
         return offset;
-    }
-
-    shareOf(kind: RingKind, localX: number, localZ: number): number {
-        const kindIndex = RING_KINDS.indexOf(kind);
-        const soleKind = this.blend.resolveAt(localX, localZ);
-        if (soleKind !== MIXED_KINDS) return soleKind === kindIndex ? 1 : 0;
-        return this.blend.shares[kindIndex];
     }
 
     fenceReachAt(localX: number, localZ: number): number {
@@ -433,22 +421,11 @@ export class EdgeOpening {
     }
 }
 
-function requireClosedProfile(
-    kind: RingKind,
-    { steepestSlopeAngle, profileHeight, ridgeNoiseHeight }: IBorderProfile
-): void {
-    const lowestHeightShare =
-        (profileHeight - ridgeNoiseHeight) / (profileHeight + ridgeNoiseHeight);
-
+function requireClosedProfile(kind: RingKind, profile: IBorderProfile): void {
     requireAbove(
-        `${kind} border steepest slope at the lowest ridge`,
-        Math.atan(Math.tan(steepestSlopeAngle) * lowestHeightShare),
-        STEEPEST_WALKABLE_ANGLE
-    );
-    requireAbove(
-        `${kind} border lowest rise`,
-        profileHeight - ridgeNoiseHeight,
-        kind === "wall" ? BLOCKER_RISE : UNCLIMBABLE_RISE
+        `${kind} border ridge noise limit`,
+        closedRidgeLimit(kind, profile),
+        profile.ridgeNoiseHeight
     );
 }
 
