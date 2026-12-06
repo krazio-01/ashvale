@@ -1,6 +1,6 @@
 import type { Vector3 } from "three";
-import { COMBAT_MOVEMENT, TARGETING } from "@/constants/combat";
-import { horizontalDistance } from "@/lib/helpers";
+import { COMBAT_MOVEMENT, PLANAR_REJECT_MARGIN, TARGETING } from "@/constants/combat";
+import { horizontalDistanceSquared } from "@/lib/helpers";
 import type { ICombatant } from "@/types/combat";
 
 function signedAngleTo(origin: Vector3, facing: Vector3, point: Vector3): number {
@@ -12,15 +12,17 @@ function signedAngleTo(origin: Vector3, facing: Vector3, point: Vector3): number
 function scoreCandidate(
     origin: Vector3,
     facing: Vector3,
-    point: Vector3,
+    candidate: ICombatant,
     maxRange: number,
-    minDot: number,
-    isThreat: boolean
+    rejectDistanceSquared: number,
+    minDot: number
 ): number {
+    const point = candidate.sceneObject.position;
     const dx = point.x - origin.x;
     const dz = point.z - origin.z;
-    const distance = Math.hypot(dx, dz);
+    if (dx * dx + dz * dz > rejectDistanceSquared) return Number.NEGATIVE_INFINITY;
 
+    const distance = Math.hypot(dx, dz);
     if (distance > maxRange) return Number.NEGATIVE_INFINITY;
     if (distance < COMBAT_MOVEMENT.minimumPlanarLength)
         return TARGETING.angleWeight + TARGETING.distanceWeight;
@@ -31,7 +33,7 @@ function scoreCandidate(
     return (
         TARGETING.angleWeight * dot +
         TARGETING.distanceWeight * (1 - distance / maxRange) +
-        (isThreat ? TARGETING.threatBonus : 0)
+        (candidate.isAttacking ? TARGETING.threatBonus : 0)
     );
 }
 
@@ -42,6 +44,7 @@ export function selectTarget(
     maxRange: number,
     minDot: number
 ): ICombatant | null {
+    const rejectDistanceSquared = maxRange * maxRange * PLANAR_REJECT_MARGIN;
     let best: ICombatant | null = null;
     let bestScore = Number.NEGATIVE_INFINITY;
 
@@ -51,10 +54,10 @@ export function selectTarget(
         const score = scoreCandidate(
             origin,
             facing,
-            candidate.sceneObject.position,
+            candidate,
             maxRange,
-            minDot,
-            candidate.isAttacking
+            rejectDistanceSquared,
+            minDot
         );
 
         if (score > bestScore) {
@@ -77,12 +80,13 @@ export function cycleTarget(
     const currentAngle = current ? signedAngleTo(origin, facing, current.sceneObject.position) : 0;
     let chosen: ICombatant | null = null;
     let chosenGap = Number.POSITIVE_INFINITY;
+    const maxRangeSquared = maxRange * maxRange;
 
     for (const candidate of candidates) {
         if (candidate.isDead || candidate === current) continue;
 
         const position = candidate.sceneObject.position;
-        if (horizontalDistance(origin, position) > maxRange) continue;
+        if (horizontalDistanceSquared(origin, position) > maxRangeSquared) continue;
 
         const gap = (signedAngleTo(origin, facing, position) - currentAngle) * step;
         if (gap > 0 && gap < chosenGap) {

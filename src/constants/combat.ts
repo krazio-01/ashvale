@@ -25,6 +25,8 @@ export const COMBAT_TIMING = {
     deathFade: 0.1,
 };
 
+export const PLANAR_REJECT_MARGIN = 1 + 1e-9;
+
 export const COMBAT_MOVEMENT = {
     gapCloseMaxSpeed: metresToUnits(8),
     ledgeSnapDistance: metresToUnits(0.4),
