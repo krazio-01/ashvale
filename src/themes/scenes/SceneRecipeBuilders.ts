@@ -71,7 +71,6 @@ export const NO_SCENES: IThemeScenes = {
     cliff: [],
     slope: [],
     edgeBlocker: [],
-    borderWall: [],
     edgeGuard: [],
     blockerBand: [],
     puzzleGate: [],
@@ -778,33 +777,6 @@ export const WOODLAND_EDGE_KIT: IEdgeKit = {
     floor: ["/models/scans/BoulderJagged.gltf"],
     dressing: [...FERNS, ...modelsOf(GRASS_TUFTS)],
 };
-
-const BORDER_WALL_MIDDLE: readonly SceneModel[] = [
-    "/models/scans/OutcropLayered.gltf",
-    "/models/scans/OutcropStepped.gltf",
-];
-
-const BORDER_WALL_CAP: readonly SceneModel[] = [
-    "/models/scans/BoulderJagged.gltf",
-    "/models/scans/BoulderSlab.gltf",
-];
-
-export const borderWallScenes = ({ rubble, dressing }: IEdgeKit): ISceneRecipe[] => [
-    scene(
-        "border-wall",
-        [
-            {
-                piece: "boulderFace",
-                models: BORDER_WALL_MIDDLE,
-                crestShare: null,
-                wall: { base: BAND_BOULDERS, cap: BORDER_WALL_CAP },
-            },
-            clutter(rubble, 5, [2, 9], { collides: false }),
-            ...(dressing ? [clutter(dressing, 8, [2, 10], { collides: false })] : []),
-        ],
-        EDGE_FOOTING
-    ),
-];
 
 export const gapRimScenes = (kit: IEdgeKit): ISceneRecipe[] =>
     GAP_CROSSING.rimSlabs.map((slab, index) => {
