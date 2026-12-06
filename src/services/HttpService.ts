@@ -1,6 +1,6 @@
 import "server-only";
 import axios from "axios";
-import { HttpStatus } from "@/constants/strings";
+import { ERRORS, HttpStatus } from "@/constants/strings";
 import { HttpError } from "@/lib/ResponseWrapper";
 
 const DEFAULT_TIMEOUT_MS = 15000;
@@ -10,33 +10,27 @@ const axiosInstance = axios.create({
     validateStatus: () => true,
 });
 
-export function httpGet<T>(
-    url: string,
-    requestHeaders?: Record<string, string>,
-    timeoutMs?: number
-): Promise<IHttpResponse<T>> {
-    return dispatchRequest<T>("get", url, undefined, requestHeaders, timeoutMs);
+interface IHttpResponse<T> {
+    status: number;
+    isSuccess: boolean;
+    data: T;
+    headers: Record<string, string>;
 }
 
-async function dispatchRequest<T>(
-    method: HttpMethod,
+export async function httpGet<T>(
     url: string,
-    body: unknown,
     requestHeaders?: Record<string, string>,
     timeoutMs?: number
 ): Promise<IHttpResponse<T>> {
     try {
-        const response = await axiosInstance.request<T>({
-            method,
-            url,
-            data: body,
+        const response = await axiosInstance.get<T>(url, {
             headers: requestHeaders,
             timeout: timeoutMs,
         });
 
         const responseHeaders: Record<string, string> = {};
 
-        for (const [name, value] of Object.entries(response.headers as Record<string, unknown>)) {
+        for (const [name, value] of Object.entries(response.headers)) {
             if (value === undefined || value === null) continue;
             responseHeaders[name.toLowerCase()] = Array.isArray(value)
                 ? value.join(", ")
@@ -54,21 +48,9 @@ async function dispatchRequest<T>(
 
         const isTimeout = error.code === "ECONNABORTED" || error.code === "ETIMEDOUT";
         const failureReason = isTimeout
-            ? `timed out after ${timeoutMs ?? DEFAULT_TIMEOUT_MS}ms`
+            ? ERRORS.httpTimedOut(timeoutMs ?? DEFAULT_TIMEOUT_MS)
             : (error.code ?? error.message);
 
-        throw new HttpError(
-            `${method.toUpperCase()} ${url} failed: ${failureReason}`,
-            HttpStatus.BAD_GATEWAY
-        );
+        throw new HttpError(ERRORS.httpFailed(url, failureReason), HttpStatus.BAD_GATEWAY);
     }
-}
-
-type HttpMethod = "get" | "post" | "put" | "patch" | "delete";
-
-interface IHttpResponse<T> {
-    status: number;
-    isSuccess: boolean;
-    data: T;
-    headers: Record<string, string>;
 }
