@@ -343,6 +343,7 @@ export const PLAN_CHECK_TEXT = {
     levels: "a level step is outside the allowed steps",
     noClearSpot: "no clear spot after every repair step",
     built: "no scene that serves this feature stands in its room",
+    guards: "a perch guard post is missing or not free",
     sceneInOpening: "a scene stands in the cut of an edge opening",
     noOpenCircle: "no open circle of the contract radius is free of solids",
     enemyAtEntrance: "an enemy stands in an entrance",
