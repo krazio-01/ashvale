@@ -15,7 +15,7 @@ const EDGE_NOISE_SPREAD = 0.55;
 
 const EDGE_OCTAVES = 2;
 
-const EDGE_GAIN = 0.5;
+const DEFAULT_GAIN = 0.5;
 
 interface ITileableNoise {
     size: number;
@@ -40,16 +40,16 @@ export class FractalNoise {
         }
     }
 
-    sample(x: number, z: number, octaves: number, gain: number): number {
+    sample(x: number, z: number, octaves: number, gain = DEFAULT_GAIN): number {
         return this.sumOctaves(x, z, octaves, gain, null);
     }
 
-    sampleSigned(x: number, z: number, octaves: number, gain: number): number {
+    sampleSigned(x: number, z: number, octaves: number, gain = DEFAULT_GAIN): number {
         return (this.sample(x, z, octaves, gain) - 0.5) * 2;
     }
 
     sampleEdge(x: number, z: number, scale: number): number {
-        return this.sampleSigned(x * scale, z * scale, EDGE_OCTAVES, EDGE_GAIN);
+        return this.sampleSigned(x * scale, z * scale, EDGE_OCTAVES);
     }
 
     sampleTileable(

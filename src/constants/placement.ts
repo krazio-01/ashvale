@@ -417,6 +417,7 @@ export const PROP_SCATTER = {
     crownSpawnShare: 0.7,
     placementAttempts: 8,
     densityScaleRange: range(0.5, 2),
+    noiseOctaves: 2,
 
     smallProps: {
         layer: PropLayer.Rock,
@@ -460,6 +461,7 @@ export const PROP_SCATTER = {
         clumpWavelength: 26,
         clumpFloor: 0.25,
         crestScale: 0.7,
+        crestRatio: 0.8,
     },
 
     canopy: {
@@ -499,7 +501,6 @@ export const PROP_SCATTER = {
     groundcoverPatch: {
         maskWavelength: 86,
         maskOctaves: 3,
-        maskGain: 0.5,
         radiusRange: range(2.4, 5.0),
         countRange: range(16, 38),
         coreBias: 0.8,
@@ -512,6 +513,8 @@ export const PROP_SCATTER = {
         density: 0.0014,
         trailShoulderRatio: 0.45,
         shoulderOffsetRatio: 0.25,
+        shoulderExtraClearance: 0.8,
+        shoulderSpread: 2.5,
         centreBias: 0.5,
         spacingGap: 0,
         slopeLimit: 1.2,
