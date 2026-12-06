@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { BackSide, Color, Mesh, ShaderMaterial, Vector2, Vector3 } from "three";
 import type { CanvasTexture } from "three";
-import { sunDirectionFromSky } from "@/themes/Environment";
+import { rangeShadeOf, sunDirectionFromSky } from "@/themes/Environment";
 import type { ISkyGradient, IThemeEnvironment } from "@/types/themes";
 import { ATMOSPHERE } from "@/constants/world";
 import { SkyColors, WorldEnvironment } from "@/world/assets/MaterialLibrary";
@@ -54,17 +54,13 @@ class SkyMaterial extends ShaderMaterial {
 
     applySky(sky: ISkyGradient): void {
         const { uniforms } = this;
-        const { silhouettes } = ATMOSPHERE;
         this.skyColors.apply(sky);
         uniforms.abyssColor.value.set(sky.belowHorizonColor);
         uniforms.glowColor.value.set(sky.glow);
         uniforms.sunColor.value.set(sky.sun);
         uniforms.sunDirection.value.copy(sunDirectionFromSky(sky));
         uniforms.sunDiscEdges.value.set(Math.cos(sky.sunSize * 2), Math.cos(sky.sunSize));
-        uniforms.rangeShade.value
-            .copy(this.skyColors.uniforms.skyHorizonColor.value)
-            .lerp(this.skyColors.uniforms.skyMiddleColor.value, silhouettes.middleShare)
-            .multiplyScalar(silhouettes.shadeOfSky);
+        rangeShadeOf(sky, uniforms.rangeShade.value);
         uniforms.glowFalloff.value = sky.glowFalloff;
         uniforms.hazeStrength.value = sky.hazeStrength;
         uniforms.cloudLitColor.value.set(sky.cloudLit);
