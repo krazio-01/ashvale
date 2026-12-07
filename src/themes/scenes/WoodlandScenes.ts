@@ -60,7 +60,6 @@ import {
     OUTCROP_COVER,
     NO_SCENES,
     waterEdgeScenes,
-    MASSIF_FACES,
     blockerBandScene,
     WOODLAND_EDGE_KIT,
     gapRimScenes,
@@ -428,9 +427,8 @@ const TEMPLE_FOOTING: Partial<ISceneRecipe> = {
     seeksBackdrop: true,
 };
 
-const templeWalls = (halfSpan: number, depth: number) => [
-    ...pair(`${TEMPLE_KIT}#wall`, [halfSpan, depth], { yaw: QUARTER_TURN }),
-];
+const templeWalls = (halfSpan: number, depth: number) =>
+    pair(`${TEMPLE_KIT}#wall`, [halfSpan, depth], { yaw: QUARTER_TURN });
 
 export const FOX_TEMPLE_SHRINE = scene(
     "fox-temple-shrine",
@@ -524,7 +522,7 @@ export const HUNTERS_DRYING_YARD = scene(
     { wornGroundMargin: metresToUnits(0.5) }
 );
 
-const logYard = (spots: readonly [number, number][]) => [
+const LOG_YARD_PROPS = [
     structureProp(LOG_CART, [0, -2], 0.3),
     structureProp(`${CAMP_KIT}#firewoodPile`, [-3, 0]),
     structureProp(`${CAMP_KIT}#firewoodPile`, [-3.4, 1.6], 0.4),
@@ -533,7 +531,6 @@ const logYard = (spots: readonly [number, number][]) => [
     structureProp(`${BUILDINGS_KIT}#crateStack`, [2.6, -1], 0.2),
     structureProp(`${BUILDINGS_KIT}#chopBlock`, [0.8, 2.4]),
     structureProp(`${OUTPOST_KIT}#sawhorse`, [-0.6, 1.8], 0.3),
-    ...enemySpots(spots),
 ];
 
 export const WOODCUTTER_HUT = scene(
@@ -550,7 +547,7 @@ export const WOODCUTTER_HUT = scene(
     HOUSE_FOOTING
 );
 
-export const WOODCUTTER_LOG_YARD = scene("woodcutter-log-yard", logYard([]), {
+export const WOODCUTTER_LOG_YARD = scene("woodcutter-log-yard", LOG_YARD_PROPS, {
     wornGroundMargin: metresToUnits(1),
 });
 
@@ -626,7 +623,6 @@ export const WOODLAND_SCENES: IThemeScenes = {
     side: [WOODLAND_LORE_GLADE],
     waterfall: [WOODLAND_FALLS_GLADE],
     bossArena: [WOODLAND_BOSS_ARENA],
-    massifFace: MASSIF_FACES,
     ...WOODLAND_STAIRS,
     slope: WOODLAND_OUTCROPS,
     edgeBlocker: WOODLAND_EDGE_SCREE,
