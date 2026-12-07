@@ -132,13 +132,20 @@ export function templateBoxCollider(
 }
 
 function templateHullCollider(
-    template: Pick<IModelTemplate, "parts">,
+    template: Pick<IModelTemplate, "parts" | "halfExtents">,
     at: Vector3Tuple,
     yaw: number,
     scale: Vector3Tuple,
     wallRunnable: boolean,
     tilt: Quaternion | null
 ): StaticCollider | null {
+    const { halfExtents } = template;
+    const largestHalfExtent = Math.max(
+        halfExtents.x * scale[0],
+        halfExtents.y * scale[1],
+        halfExtents.z * scale[2]
+    );
+    if (!(largestHalfExtent >= PHYSICS.solver.floorClearance)) return null;
     const hull = templateHullPoints(template);
     if (hull.length === 0) return null;
     return { kind: "hull", points: placedPoints(hull, at, yaw, scale, tilt), wallRunnable };
