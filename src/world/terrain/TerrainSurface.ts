@@ -37,7 +37,6 @@ import {
     GROUND_DEPTH_SHADE,
     GROUND_SURFACE,
     GROUND_SURFACES,
-    SCALE,
     TERRAIN,
     STYLE,
     TERRAIN_DETAIL,
@@ -45,20 +44,14 @@ import {
     WATER_CHANNEL,
 } from "@/constants/world";
 import { SURFACE_FIELD, SURFACE_KINDS } from "@/constants/placement";
-import { clamp, requireAbove, smoothstep } from "@/lib/helpers";
+import { clamp, keysOf, requireAbove, smoothstep } from "@/lib/helpers";
 import { STEEPEST_WALKABLE_ANGLE } from "@/constants/player";
 import { freezeTransform, gridQuadIndices } from "@/lib/meshes";
 import { groundMaterialUniforms, pitLightUniforms } from "@/world/terrain/TerrainMaterials";
 import { TERRAIN_BLEND_STAGES } from "@/shaders/terrain";
 
 const VERTEX_FIELD = { surface: 0, trailDistance: 1, carveStrength: 2, waterDepth: 3, forest: 4 };
-const VERTEX_FIELDS: SmoothTerrainField[] = [
-    "surface",
-    "trailDistance",
-    "carveStrength",
-    "waterDepth",
-    "forest",
-];
+const VERTEX_FIELDS: SmoothTerrainField[] = keysOf(VERTEX_FIELD);
 const STRATA_HASH_SCALE = 127.1;
 const STRATA_HASH_GAIN = 43758.5453;
 
@@ -169,12 +162,15 @@ export class TerrainSurface implements IWorldEntity {
         const fineSide = cellsPerSide * factor + 1;
         const stitchedCells = new Uint8Array(cellsPerSide * cellsPerSide);
         const stitched: number[] = [];
+        const neighborOffsets = [-1, 1, -cellsPerSide, cellsPerSide];
         for (const cell of cells)
-            for (const neighbor of [cell - 1, cell + 1, cell - cellsPerSide, cell + cellsPerSide])
+            for (const offset of neighborOffsets) {
+                const neighbor = cell + offset;
                 if (slotOfCell[neighbor] < 0 && stitchedCells[neighbor] === 0) {
                     stitchedCells[neighbor] = 1;
                     stitched.push(neighbor);
                 }
+            }
 
         const edgeVertices = factor - 1;
         const vertexLimit =
@@ -614,7 +610,7 @@ export class TerrainSurface implements IWorldEntity {
     }
 
     private static tileScale({ tileMetres }: { tileMetres: number }): number {
-        return 1 / (tileMetres * SCALE.unitsPerMetre);
+        return 1 / metresToUnits(tileMetres);
     }
 
     private static groundSurfaceUniforms(assetLibrary: AssetLibrary): Record<string, IUniform> {
