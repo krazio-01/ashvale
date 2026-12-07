@@ -60,7 +60,7 @@ export function closestPointOnSegment(
     return target;
 }
 
-export function distanceToSegmentSquared(
+function distanceToSegmentSquared(
     pointX: number,
     pointZ: number,
     fromX: number,
