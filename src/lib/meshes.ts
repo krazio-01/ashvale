@@ -115,10 +115,12 @@ export class LeanAccumulator {
 
 export function templateTriangleCount({ parts }: IModelTemplate): number {
     let triangles = 0;
-    for (const { geometry } of parts)
-        triangles +=
-            (geometry.index ? geometry.index.count : geometry.getAttribute("position").count) / 3;
+    for (const { geometry } of parts) triangles += triangleCountOf(geometry);
     return triangles;
+}
+
+export function triangleCountOf({ index, attributes }: BufferGeometry): number {
+    return (index ? index.count : attributes.position.count) / 3;
 }
 
 export function vec3(x: number, y: number, z: number): Vector3Tuple {
@@ -130,7 +132,7 @@ function triangleOrderOf(geometry: BufferGeometry): ITriangleOrder {
     if (cached) return cached;
     const positions = geometry.getAttribute("position");
     const indices = geometry.getIndex()?.array ?? null;
-    const triangleCount = (indices ? indices.length : positions.count) / 3;
+    const triangleCount = triangleCountOf(geometry);
     const referenced = new Uint8Array(positions.count);
     const lowest = new Float64Array(triangleCount);
     for (let triangle = 0; triangle < triangleCount; triangle += 1) {
@@ -256,7 +258,6 @@ export function measureUnderside(
     let lowest = Infinity;
     let highest = -Infinity;
     let ceiling = Infinity;
-    let isCeilingStale = false;
     if (isOrdered) {
         for (let offset = 0; offset < write; offset += 3) {
             const cell = cellOf(
@@ -277,10 +278,10 @@ export function measureUnderside(
     for (const { geometry } of parts) {
         const positionCount = geometry.getAttribute("position").count;
         const indices = geometry.getIndex()?.array ?? null;
-        const triangleCount = (indices ? indices.length : positionCount) / 3;
-        const { order } = triangleOrderOf(geometry);
+        const triangleCount = triangleCountOf(geometry);
+        const order = isOrdered ? triangleOrderOf(geometry).order : null;
         for (let rank = 0; rank < triangleCount; rank += 1) {
-            const corner = (isOrdered ? order[rank] : rank) * 3;
+            const corner = (order ? order[rank] : rank) * 3;
             const first = (base + (indices ? indices[corner] : corner)) * 3;
             const second = (base + (indices ? indices[corner + 1] : corner + 1)) * 3;
             const third = (base + (indices ? indices[corner + 2] : corner + 2)) * 3;
@@ -297,12 +298,7 @@ export function measureUnderside(
             const triangleLowest = Math.min(firstY, secondY, thirdY);
             const floorY = triangleLowest - floorSlack;
             if (isOrdered) {
-                if (floorY > ceiling) {
-                    if (!isCeilingStale) break;
-                    ceiling = ceilingOf(heights, cellCount);
-                    isCeilingStale = false;
-                    if (floorY > ceiling) break;
-                }
+                if (floorY > ceiling) break;
             } else {
                 lowest = Math.min(lowest, triangleLowest);
                 highest = Math.max(highest, firstY, secondY, thirdY);
@@ -349,7 +345,6 @@ export function measureUnderside(
                         firstY * firstWeight + secondY * secondWeight + thirdY * thirdWeight;
                     if (height < heights[cell]) {
                         heights[cell] = height;
-                        isCeilingStale = true;
                     }
                 }
             }

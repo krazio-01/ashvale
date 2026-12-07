@@ -28,7 +28,7 @@ import { MODEL_LEAN, STANDABLE } from "@/constants/placement";
 import { STYLE, metresToUnits } from "@/constants/world";
 import { isCanopy } from "@/shaders/materialPatches";
 import { asArray } from "@/lib/helpers";
-import { LeanAccumulator } from "@/lib/meshes";
+import { LeanAccumulator, triangleCountOf } from "@/lib/meshes";
 
 const TRUNK_SAMPLE_BAND: readonly [number, number] = [0.15, 0.5];
 
@@ -412,7 +412,7 @@ function rasteriseTopSeats({ parts, halfExtents, centerOffset }: IModelTemplate)
     for (const { geometry } of parts) {
         const positions = geometry.getAttribute("position");
         const { index } = geometry;
-        const triangleCount = (index ? index.count : positions.count) / 3;
+        const triangleCount = triangleCountOf(geometry);
         for (let triangle = 0; triangle < triangleCount; triangle += 1) {
             const corner = triangle * 3;
             const first = index ? index.getX(corner) : corner;
