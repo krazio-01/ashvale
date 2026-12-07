@@ -1,10 +1,10 @@
 import { ERRORS } from "@/constants/strings";
 import { OCCUPANCY_BLOCKERS } from "@/constants/world";
-import { boxReach, distanceOutsideOrientedBox } from "@/lib/groundBoxes";
+import { boxFrameGap, boxReach, distanceOutsideOrientedBox } from "@/lib/groundBoxes";
 import { clamp, grownArray } from "@/lib/helpers";
 import { UniformGrid } from "@/lib/spatialGrid";
 import type { ICellBox } from "@/lib/spatialGrid";
-import type { IRegionBox, OccupancyKind, OccupantKind } from "@/types/world";
+import type { IBoxFrame, IRegionBox, OccupancyKind, OccupantKind } from "@/types/world";
 import type { Vector2Tuple } from "three";
 
 export class Occupancy {
@@ -60,13 +60,38 @@ export class Occupancy {
 
     private queryStamp = 0;
     private pendingLinkItem = Occupancy.EMPTY_CELL;
-    private readonly query = { centerX: 0, centerZ: 0, radius: 0, blockingMask: 0 };
+    private readonly query: {
+        centerX: number;
+        centerZ: number;
+        radius: number;
+        blockingMask: number;
+        box: IBoxFrame | null;
+    } = { centerX: 0, centerZ: 0, radius: 0, blockingMask: 0, box: null };
+    private readonly boxQueryFrame: IBoxFrame = {
+        centerX: 0,
+        centerZ: 0,
+        halfWidth: 0,
+        halfDepth: 0,
+        cosine: 1,
+        sine: 0,
+    };
+    private readonly itemFrame: IBoxFrame = {
+        centerX: 0,
+        centerZ: 0,
+        halfWidth: 0,
+        halfDepth: 0,
+        cosine: 1,
+        sine: 0,
+    };
 
     private readonly linkPendingItemToCell = (cell: number): void => {
         this.linkIntoCell(this.pendingLinkItem, cell);
     };
 
     private readonly cellBlocksQuery = (cell: number): boolean => {
+        const firstLink = this.cellHead[cell];
+        if (firstLink === Occupancy.EMPTY_CELL) return false;
+
         const query = this.query;
         const centerX = query.centerX;
         const centerZ = query.centerZ;
@@ -80,7 +105,7 @@ export class Occupancy {
         const visited = this.itemVisitedInQuery;
         const stamp = this.queryStamp;
 
-        for (let link = this.cellHead[cell]; link !== Occupancy.EMPTY_CELL;) {
+        for (let link = firstLink; link !== Occupancy.EMPTY_CELL;) {
             const item = this.linkItem[link];
             link = this.linkNextInCell[link];
 
@@ -94,8 +119,10 @@ export class Occupancy {
 
             if (dx * dx + dz * dz >= combinedReach * combinedReach) continue;
 
-            if (this.distanceOutsideItem(item, centerX, centerZ) < radius + itemRadius[item])
-                return true;
+            if (query.box === null) {
+                if (this.distanceOutsideItem(item, centerX, centerZ) < radius + itemRadius[item])
+                    return true;
+            } else if (this.boxTouchesItem(query.box, item)) return true;
         }
 
         return false;
@@ -180,43 +207,59 @@ export class Occupancy {
         query.centerZ = centerZ;
         query.radius = radius;
         query.blockingMask = Occupancy.blockingMaskOf(occupant);
+        query.box = null;
 
         if (query.blockingMask === 0) return true;
 
+        this.advanceQueryStamp();
+
+        return !this.grid.someCell(this.reachBox(centerX, centerZ, radius), this.cellBlocksQuery);
+    }
+
+    private advanceQueryStamp(): void {
         if (this.queryStamp === 0x7fffffff) {
             this.itemVisitedInQuery.fill(0, 0, this.itemCount);
             this.queryStamp = 1;
         } else {
             this.queryStamp += 1;
         }
+    }
 
-        return !this.grid.someCell(this.reachBox(centerX, centerZ, radius), this.cellBlocksQuery);
+    private boxTouchesItem(box: IBoxFrame, item: number): boolean {
+        const frame = this.itemFrame;
+        frame.centerX = this.itemCenterX[item];
+        frame.centerZ = this.itemCenterZ[item];
+        frame.halfWidth = this.itemHalfWidth[item];
+        frame.halfDepth = this.itemHalfDepth[item];
+        frame.cosine = this.itemYawCosine[item];
+        frame.sine = this.itemYawSine[item];
+        const gap = boxFrameGap(box, frame);
+        return gap <= 0 || gap < this.itemRadius[item];
     }
 
     isBoxClear(box: IRegionBox, yaw: number, occupant: OccupantKind): boolean {
-        const crossHalf = Math.min(box.halfWidth, box.halfDepth);
-        const alongHalf = Math.max(box.halfWidth, box.halfDepth) - crossHalf;
-        const isAlongWidth = box.halfWidth >= box.halfDepth;
-        const cosine = Math.cos(yaw);
-        const sine = Math.sin(yaw);
-        const alongX = isAlongWidth ? cosine : sine;
-        const alongZ = isAlongWidth ? -sine : cosine;
-        const stepCount = Math.ceil((alongHalf * 2) / Math.max(crossHalf, 1));
+        const query = this.query;
+        query.centerX = box.centerX;
+        query.centerZ = box.centerZ;
+        query.radius = boxReach(box.halfWidth, box.halfDepth);
+        query.blockingMask = Occupancy.blockingMaskOf(occupant);
+        const frame = this.boxQueryFrame;
+        frame.centerX = box.centerX;
+        frame.centerZ = box.centerZ;
+        frame.halfWidth = box.halfWidth;
+        frame.halfDepth = box.halfDepth;
+        frame.cosine = Math.cos(yaw);
+        frame.sine = Math.sin(yaw);
+        query.box = frame;
 
-        for (let step = 0; step <= stepCount; step += 1) {
-            const offset = stepCount === 0 ? 0 : -alongHalf + (alongHalf * 2 * step) / stepCount;
-            if (
-                !this.isClear(
-                    box.centerX + alongX * offset,
-                    box.centerZ + alongZ * offset,
-                    crossHalf,
-                    occupant
-                )
-            )
-                return false;
-        }
+        if (query.blockingMask === 0) return true;
 
-        return true;
+        this.advanceQueryStamp();
+
+        return !this.grid.someCell(
+            this.reachBox(box.centerX, box.centerZ, query.radius),
+            this.cellBlocksQuery
+        );
     }
 
     rasterize(
