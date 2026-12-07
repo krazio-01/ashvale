@@ -1,9 +1,9 @@
 import type { Vector2Tuple } from "three";
 import { PLAYER_REACH } from "@/constants/player";
-import type { IFeatureRules, ILinkPath, IOpening, IRegionBox, StampRole } from "@/types/world";
+import type { IFeatureRules, IOpening, IRegionBox } from "@/types/world";
 import type { StaticCollider } from "@/types/physics";
 import type { IPlanEntrance } from "@/types/realm";
-import { groupByKey } from "@/lib/helpers";
+import { boxCorners } from "@/lib/groundBoxes";
 import type { LandMap } from "@/world/terrain/LandMap";
 import type { ISceneLayout } from "@/world/composition/SceneLayout";
 
@@ -31,7 +31,6 @@ export interface ITraversalLane {
 
 export interface ILaneReachability {
     linkIndex: number;
-    role: StampRole | null;
     isReachable: boolean;
     hasBypass: boolean;
     route: Vector2Tuple[];
@@ -112,15 +111,6 @@ export class ReachabilityChecker {
         return checker;
     }
 
-    static *corridorsOf(
-        landMap: LandMap,
-        openings: readonly IOpening[],
-        linkPaths: readonly ILinkPath[]
-    ): Generator<void, ILaneReachability[]> {
-        const checker = yield* ReachabilityChecker.create(landMap, [], []);
-        return yield* checker.checkCorridors(openings, linkPaths);
-    }
-
     private constructor(private readonly landMap: LandMap) {
         this.side = landMap.pointsPerSide;
         this.heights = landMap.walkableElevations(PLAYER_REACH.wadeDepth, PLAYER_REACH.slope);
@@ -166,79 +156,6 @@ export class ReachabilityChecker {
                     );
     }
 
-    *checkCorridors(
-        openings: readonly IOpening[],
-        linkPaths: readonly ILinkPath[]
-    ): Generator<void, ILaneReachability[]> {
-        const reachabilities: ILaneReachability[] = [];
-        const openingsByCorridor = groupByKey(openings, (opening) => opening.linkIndex);
-
-        for (const [linkIndex, corridorOpenings] of openingsByCorridor) {
-            const corridor = linkPaths[linkIndex];
-            const nearRegionId =
-                corridor.routeDirection === -1 ? corridor.toRegionId : corridor.fromRegionId;
-            const nearOpenings = corridorOpenings.filter(
-                (opening) => opening.regionId === nearRegionId
-            );
-            const farOpenings = corridorOpenings.filter(
-                (opening) => opening.regionId !== nearRegionId
-            );
-            const nearEndOpening = nearOpenings.find((opening) => opening.kind === "end");
-            const farEndOpening = farOpenings.find((opening) => opening.kind === "end");
-            if (!nearEndOpening || !farEndOpening) continue;
-
-            const nearMouth = this.floodStartCellOf(
-                nearOpenings.find((opening) => opening.kind === "mouth")
-            );
-            const nearEnd = this.floodStartCellOf(nearEndOpening);
-            const farMouth = this.floodStartCellOf(
-                farOpenings.find((opening) => opening.kind === "mouth")
-            );
-            const farEnd = this.floodStartCellOf(farEndOpening);
-            this.blocked.fill(0);
-            this.landMap.stampLane(
-                nearEndOpening.x,
-                nearEndOpening.z,
-                farEndOpening.x,
-                farEndOpening.z,
-                nearEndOpening.laneHalfWidth,
-                this.blocked,
-                LANE
-            );
-
-            let isReachable = false;
-            let hasBypass = false;
-            let route: Vector2Tuple[] = [];
-            if (Math.min(nearMouth, nearEnd, farMouth, farEnd) >= 0) {
-                const nearStart = this.blocked[nearMouth] === 0 ? nearMouth : nearEnd;
-                const farStart = this.blocked[farMouth] === 0 ? farMouth : farEnd;
-                yield* this.flood(nearStart);
-                const isNearEndLinked = this.seen[nearEnd] === REACHED;
-                const bypassCell =
-                    this.seen[farEnd] === REACHED
-                        ? farEnd
-                        : this.seen[farMouth] === REACHED
-                          ? farMouth
-                          : -1;
-                hasBypass = bypassCell >= 0;
-                route = hasBypass ? this.pathTo(bypassCell) : [];
-                if (isNearEndLinked && farStart !== farEnd) {
-                    yield* this.flood(farEnd, farStart);
-                    isReachable = this.seen[farStart] === REACHED;
-                } else isReachable = isNearEndLinked;
-            }
-            reachabilities.push({
-                linkIndex,
-                role: nearEndOpening.role,
-                isReachable,
-                hasBypass,
-                route,
-                crossedSolids: NO_SOLIDS,
-            });
-        }
-        return reachabilities;
-    }
-
     *checkLanes(lanes: readonly ITraversalLane[]): Generator<void, Map<string, ILaneReachability>> {
         const reachabilities = new Map<string, ILaneReachability>();
         for (const { featureId, linkIndex, entrances, laneHalfWidth } of lanes) {
@@ -269,13 +186,15 @@ export class ReachabilityChecker {
                 hasBypass = this.seen[farSeed] === REACHED;
                 route = hasBypass ? this.pathTo(farSeed) : [];
                 crossedSolids = hasBypass ? this.solidsAlong(farSeed) : NO_SOLIDS;
-                this.blocked.fill(0);
-                yield* this.flood(nearSeed, farSeed);
-                isReachable = this.seen[farSeed] === REACHED;
+                isReachable = hasBypass;
+                if (!hasBypass) {
+                    this.blocked.fill(0);
+                    yield* this.flood(nearSeed, farSeed);
+                    isReachable = this.seen[farSeed] === REACHED;
+                }
             }
             reachabilities.set(featureId, {
                 linkIndex,
-                role: null,
                 isReachable,
                 hasBypass,
                 route,
@@ -555,14 +474,9 @@ export function* solidTopsOf(
     return tops;
 }
 
-function cornersOf({ centerX, centerZ, halfWidth, halfDepth }: IRegionBox, yaw: number): number[] {
-    const cosine = Math.cos(yaw);
-    const sine = Math.sin(yaw);
-    return [-1, 1, 1, -1].flatMap((signX, corner) => {
-        const x = signX * halfWidth;
-        const z = (corner < 2 ? -1 : 1) * halfDepth;
-        return [centerX + x * cosine + z * sine, centerZ - x * sine + z * cosine];
-    });
+function cornersOf(box: IRegionBox, yaw: number): number[] {
+    const [first, second, third, fourth] = boxCorners(box, yaw);
+    return [first, third, fourth, second].flatMap(([x, z]) => [x, z]);
 }
 
 function forEachCellInside(
