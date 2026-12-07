@@ -1,12 +1,4 @@
-import {
-    BufferAttribute,
-    BufferGeometry,
-    Color,
-    DoubleSide,
-    Float32BufferAttribute,
-    Mesh,
-    ShaderMaterial,
-} from "three";
+import { BufferAttribute, BufferGeometry, Color, DoubleSide, Mesh, ShaderMaterial } from "three";
 import type { Vector3Tuple } from "three";
 import { CLEAR_VIEW_DISTANCE, PLAYER } from "@/constants/player";
 import { ATMOSPHERE, FAR_HILLS } from "@/constants/world";
@@ -154,8 +146,8 @@ export class FarHills implements IWorldEntity {
         }
 
         const geometry = new BufferGeometry();
-        geometry.setAttribute("position", new Float32BufferAttribute(arrays.position, 3));
-        geometry.setAttribute("heightShare", new Float32BufferAttribute(arrays.heightShare, 1));
+        geometry.setAttribute("position", new BufferAttribute(arrays.position, 3));
+        geometry.setAttribute("heightShare", new BufferAttribute(arrays.heightShare, 1));
         geometry.setIndex(new BufferAttribute(indices, 1));
         geometry.computeVertexNormals();
         return geometry;
@@ -178,15 +170,21 @@ export class FarHills implements IWorldEntity {
         const [smoothStart, smoothEnd] = FAR_HILLS.smoothEdges;
         const rows = FAR_HILLS.rows;
         const span = baseDrop + peakHeight;
+        const azimuthCosines = new Float64Array(columns);
+        const azimuthSines = new Float64Array(columns);
+        for (let column = 0; column < columns; column += 1) {
+            const azimuth = (column / columns) * FULL_TURN;
+            azimuthCosines[column] = Math.cos(azimuth);
+            azimuthSines[column] = Math.sin(azimuth);
+        }
         let cursor = firstVertex;
         for (let row = 0; row <= rows; row += 1) {
             const depthShare = row / rows;
             const radius = terrainRadius + distance + depthShare * depth;
             const window = Math.sin(Math.PI * depthShare);
             for (let column = 0; column < columns; column += 1) {
-                const azimuth = (column / columns) * FULL_TURN;
-                const x = Math.cos(azimuth) * radius;
-                const z = -Math.sin(azimuth) * radius;
+                const x = azimuthCosines[column] * radius;
+                const z = -azimuthSines[column] * radius;
                 const raw = noise.sample(
                     x / wavelength + noiseOffset,
                     z / wavelength + noiseOffset,
