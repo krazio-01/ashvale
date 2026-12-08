@@ -5,7 +5,6 @@ import { GROUND_COVER_KINDS, GroundCoverField } from "@/world/vegetation/GroundC
 import type { IGroundCoverKind } from "@/world/vegetation/GroundCoverField";
 import { Player } from "@/entities/characters/player/Player";
 import { buildBossFromChapter } from "@/entities/characters/bosses/BossComposer";
-import { CombatDiagnostics } from "@/systems/combat/CombatDiagnostics";
 import { AlertMarkerTracker, DamageNumberTracker } from "@/world/HudTrackers";
 import { CombatNoiseEmitter } from "@/systems/enemyBehaviour/perception/CombatNoiseEmitter";
 import { Enemy } from "@/entities/characters/enemies/Enemy";
@@ -221,8 +220,6 @@ export async function spawnChapterWorld(
     if (player) terrain.waterSurface?.follow(player.sceneObject, PLAYER.height / 2);
     world.addEntity(new CombatNoiseEmitter(world.context.events));
     world.addEntity(new DamageNumberTracker(world.context.events, camera));
-    if (process.env.NODE_ENV !== "production")
-        world.addEntity(new CombatDiagnostics(world.context, player));
 
     const alertMarkers = new AlertMarkerTracker(camera);
     world.addEntity(alertMarkers);
