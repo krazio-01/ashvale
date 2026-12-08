@@ -285,8 +285,7 @@ function buildIslandScene(environment: IThemeEnvironment): IIslandScene {
         noise.sample(
             x * LANDING_ISLAND.surfaceNoiseScale,
             z * LANDING_ISLAND.surfaceNoiseScale,
-            3,
-            0.5
+            3
         ) *
             LANDING_ISLAND.surfaceNoiseAmplitude -
         LANDING_ISLAND.surfaceNoiseAmplitude / 2;
@@ -408,7 +407,7 @@ function jitteredRadius(
 ): number {
     const noiseX = cosAngle * LANDING_ISLAND.edgeNoiseScale + ringIndex * 11.7;
     const noiseZ = sinAngle * LANDING_ISLAND.edgeNoiseScale + ringIndex * 5.3;
-    const noiseValue = noise.sample(noiseX, noiseZ, 2, 0.5);
+    const noiseValue = noise.sample(noiseX, noiseZ, 2);
     const jitterStrength =
         LANDING_ISLAND.edgeJitterRatio + ringIndex * LANDING_ISLAND.craggingGrowthPerRing;
 

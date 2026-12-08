@@ -39,8 +39,7 @@ function buildLayerGeometry(layer: IMountainLayer): BufferGeometry {
         const noiseValue = noise.sample(
             Math.cos(angle) * layer.noiseScale,
             Math.sin(angle) * layer.noiseScale,
-            3,
-            0.5
+            3
         );
 
         return {
