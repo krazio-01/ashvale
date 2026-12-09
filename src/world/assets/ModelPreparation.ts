@@ -1,5 +1,6 @@
 import {
     AnimationClip,
+    AnimationMixer,
     Bone,
     Box3,
     BufferAttribute,
@@ -8,9 +9,11 @@ import {
     MeshStandardMaterial,
     Object3D,
     SkinnedMesh,
+    Sphere,
     Vector3,
     VectorKeyframeTrack,
 } from "three";
+import { clone as cloneSkinnedModel } from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { BufferGeometry, KeyframeTrack, Matrix4, Vector3Tuple } from "three";
 import type { MaterialLibrary } from "@/world/assets/MaterialLibrary";
@@ -46,6 +49,8 @@ const POSITION_VARIANCE_EPSILON = 1e-4;
 
 const PERCH_TRIANGLE_EPSILON = 1e-9;
 
+const SKIN_COMPONENTS = ["getX", "getY", "getZ", "getW"] as const;
+
 const perchSeatsByTemplate = new WeakMap<IModelTemplate, Float32Array>();
 
 interface IFootprintMeasure {
@@ -76,7 +81,6 @@ export function prepareSkinnedModel(
         );
         object.castShadow = true;
         object.receiveShadow = true;
-        object.frustumCulled = false;
     });
 
     const height = measureHeight(gltf.scene);
@@ -117,17 +121,86 @@ export function prepareSkinnedModel(
         );
     });
 
-    return {
-        scene: gltf.scene,
-        animations: retargetClips(
-            clipsWithoutRoot,
-            gltf.scene,
-            clipsAreForeign,
-            foreignScaleFactor
-        ),
-        height,
-        rootMotion,
+    const animations = retargetClips(
+        clipsWithoutRoot,
+        gltf.scene,
+        clipsAreForeign,
+        foreignScaleFactor
+    );
+    fitSkinnedBounds(gltf.scene, animations);
+    return { scene: gltf.scene, animations, height, rootMotion };
+}
+
+function fitSkinnedBounds(scene: Object3D, clips: readonly AnimationClip[]): void {
+    const originals: SkinnedMesh[] = [];
+    scene.traverse((object) => {
+        if (object instanceof SkinnedMesh) originals.push(object);
+    });
+    if (originals.length === 0) return;
+
+    const sampled = cloneSkinnedModel(scene);
+    sampled.updateMatrixWorld(true);
+    const meshes: SkinnedMesh[] = [];
+    sampled.traverse((object) => {
+        if (object instanceof SkinnedMesh) meshes.push(object);
+    });
+
+    const point = new Vector3();
+    const toLocal = meshes.map((mesh) => mesh.matrixWorld.clone().invert());
+    const centres = meshes.map((mesh) => {
+        mesh.geometry.computeBoundingSphere();
+        return mesh.geometry.boundingSphere!.center.clone();
+    });
+    const radii = meshes.map((mesh) => mesh.geometry.boundingSphere!.radius);
+    const reaches = meshes.map((mesh, meshIndex) => {
+        const bones = mesh.skeleton.bones;
+        const rest = bones.map((bone) =>
+            bone.getWorldPosition(new Vector3()).applyMatrix4(toLocal[meshIndex])
+        );
+        const reach = new Float32Array(bones.length);
+        const { position, skinIndex, skinWeight } = mesh.geometry.attributes;
+        for (let vertex = 0; vertex < position.count; vertex += 1) {
+            point.fromBufferAttribute(position, vertex);
+            for (const component of SKIN_COMPONENTS) {
+                if (skinWeight[component](vertex) <= 0) continue;
+                const bone = skinIndex[component](vertex);
+                reach[bone] = Math.max(reach[bone], point.distanceTo(rest[bone]));
+            }
+        }
+        return reach;
+    });
+
+    const measure = (): void => {
+        sampled.updateMatrixWorld(true);
+        for (let meshIndex = 0; meshIndex < meshes.length; meshIndex += 1) {
+            const bones = meshes[meshIndex].skeleton.bones;
+            for (let boneIndex = 0; boneIndex < bones.length; boneIndex += 1) {
+                if (reaches[meshIndex][boneIndex] === 0) continue;
+                bones[boneIndex].getWorldPosition(point).applyMatrix4(toLocal[meshIndex]);
+                radii[meshIndex] = Math.max(
+                    radii[meshIndex],
+                    point.distanceTo(centres[meshIndex]) + reaches[meshIndex][boneIndex]
+                );
+            }
+        }
     };
+
+    measure();
+    const mixer = new AnimationMixer(sampled);
+    for (const clip of clips) {
+        const action = mixer.clipAction(clip).play();
+        let longest: ArrayLike<number> = [];
+        for (const track of clip.tracks)
+            if (track.times.length > longest.length) longest = track.times;
+        for (let index = 0; index < longest.length; index += 1) {
+            mixer.setTime(longest[index]);
+            measure();
+        }
+        action.stop();
+    }
+
+    for (let meshIndex = 0; meshIndex < originals.length; meshIndex += 1)
+        originals[meshIndex].boundingSphere = new Sphere(centres[meshIndex], radii[meshIndex]);
 }
 
 function scalePelvisMotion(clip: AnimationClip, ratio: number): AnimationClip {
