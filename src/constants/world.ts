@@ -732,6 +732,7 @@ export const STYLE = {
     rock: {
         hex: { cellScale: 3, weightPower: 7, minWeight: 0.01 },
         tone: { spanMetres: 61, strength: 0.2 },
+        detailFade: range(8, 24),
         patchWavelength: 3,
         patchStrength: 0.6,
         mossFacing: range(0.35, 0.8),

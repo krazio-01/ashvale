@@ -24,7 +24,9 @@ import {
     Material,
     MeshBasicMaterial,
     MeshStandardMaterial,
+    MathUtils,
     NormalBlending,
+    PerspectiveCamera,
     Texture,
     Vector2,
     Vector3,
@@ -67,6 +69,7 @@ export interface IStyleUniforms extends ISkyColorUniforms {
     styleRockDetail: IUniform<Texture | null>;
     styleRockTone: IUniform<Texture | null>;
     styleRockDetailScale: IUniform<Vector3>;
+    styleRockRepeatPixels: IUniform<number>;
     styleGroundField: IUniform<Texture | null>;
     styleGroundFieldFrame: IUniform<Vector4>;
     styleRockFootFade: IUniform<number>;
@@ -175,6 +178,7 @@ export class MaterialLibrary {
         SHARED_MATERIAL_SET.has(value);
 
     private static readonly scratchColor = new Color();
+    private static readonly drawingSize = new Vector2();
     private readonly unlitColor = new Color();
 
     private static setColorAmount(target: Vector4, hex: string, amount: number): void {
@@ -206,6 +210,7 @@ export class MaterialLibrary {
         styleRockDetail: { value: null },
         styleRockTone: { value: null },
         styleRockDetailScale: { value: new Vector3() },
+        styleRockRepeatPixels: { value: 0 },
         styleGroundField: { value: null },
         styleGroundFieldFrame: { value: new Vector4(0, 0, 1, 1) },
         styleRockFootFade: { value: 0 },
@@ -278,8 +283,17 @@ export class MaterialLibrary {
         const previous = scene.onBeforeRender;
         const beforeRender: Scene["onBeforeRender"] = (...renderArguments) => {
             previous?.apply(scene, renderArguments);
-            const camera = renderArguments[2];
+            const [renderer, , camera] = renderArguments;
             const uniforms = this.styleUniforms;
+            const detailRepeats = uniforms.styleRockDetailScale.value.x;
+            if (camera instanceof PerspectiveCamera && detailRepeats > 0) {
+                const pixelHeight =
+                    renderer.getRenderTarget()?.height ??
+                    renderer.getDrawingBufferSize(MaterialLibrary.drawingSize).y;
+                uniforms.styleRockRepeatPixels.value =
+                    pixelHeight /
+                    (2 * Math.tan(MathUtils.degToRad(camera.fov) / 2) * detailRepeats);
+            }
             uniforms.styleFogCameraTerm.value = Math.exp(
                 -clamp(
                     (camera.matrixWorld.elements[13] - uniforms.styleFogBase.value) *
