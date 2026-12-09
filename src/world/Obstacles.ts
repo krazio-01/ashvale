@@ -343,6 +343,8 @@ class PlacedPieces {
     private static readonly scratchOrigin = new Vector3();
     private static readonly scratchScale = new Vector3();
     private static readonly scratchColor = new Color();
+    private static readonly fallReach =
+        (Math.abs(WORLD.gravity) * GAP_CROSSING.fallSeconds ** 2) / 2;
 
     private matricesDirty = false;
     readonly meshes: InstancedMesh[];
@@ -355,13 +357,13 @@ class PlacedPieces {
         private readonly placements: readonly IPiecePlacement[],
         private readonly colliderShape: PropColliderShape | null
     ) {
+        const isTinted = placements.some(({ tint }) => tint !== undefined);
         this.meshes = template.parts.map((part) => {
             const mesh = new InstancedMesh(part.geometry, part.material, placements.length);
             mesh.castShadow = true;
             mesh.receiveShadow = true;
-            mesh.frustumCulled = false;
             freezeTransform(mesh);
-            if (placements.some(({ tint }) => tint !== undefined))
+            if (isTinted)
                 for (const [index, { tint = 1 }] of placements.entries())
                     mesh.setColorAt(index, PlacedPieces.scratchColor.setScalar(tint));
             return mesh;
@@ -369,6 +371,10 @@ class PlacedPieces {
         this.bodies = placements.map(() => null);
         for (const index of placements.keys()) this.restore(index);
         this.flushMatrices();
+        for (const mesh of this.meshes) {
+            mesh.computeBoundingSphere();
+            if (mesh.boundingSphere) mesh.boundingSphere.radius += PlacedPieces.fallReach;
+        }
     }
 
     static measure(template: IModelTemplate, scale: number, lengthwise: boolean) {
