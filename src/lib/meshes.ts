@@ -16,6 +16,8 @@ const BLADE_AXES: readonly Axis[] = ["x", "y", "z"];
 
 const UNDERSIDE_VERTICES = { values: new Float64Array(0) };
 
+const MODEL_POSITIONS = new WeakMap<BufferGeometry, Float64Array>();
+
 const UNDERSIDE: IUnderside = {
     heights: new Float64Array(0),
     firstColumn: 0,
@@ -127,6 +129,20 @@ export function vec3(x: number, y: number, z: number): Vector3Tuple {
     return [x, y, z];
 }
 
+function modelPositionsOf(geometry: BufferGeometry): Float64Array {
+    const cached = MODEL_POSITIONS.get(geometry);
+    if (cached) return cached;
+    const positions = geometry.getAttribute("position");
+    const values = new Float64Array(positions.count * 3);
+    for (let vertex = 0; vertex < positions.count; vertex += 1) {
+        values[vertex * 3] = positions.getX(vertex);
+        values[vertex * 3 + 1] = positions.getY(vertex);
+        values[vertex * 3 + 2] = positions.getZ(vertex);
+    }
+    MODEL_POSITIONS.set(geometry, values);
+    return values;
+}
+
 function triangleOrderOf(geometry: BufferGeometry): ITriangleOrder {
     const cached = TRIANGLE_ORDERS.get(geometry);
     if (cached) return cached;
@@ -208,11 +224,11 @@ export function measureUnderside(
     let previousColumn = NaN;
     let previousRow = NaN;
     for (const { geometry } of parts) {
-        const positions = geometry.getAttribute("position");
-        for (let vertex = 0; vertex < positions.count; vertex += 1) {
-            const x = positions.getX(vertex);
-            const y = positions.getY(vertex);
-            const z = positions.getZ(vertex);
+        const source = modelPositionsOf(geometry);
+        for (let offset = 0; offset < source.length; offset += 3) {
+            const x = source[offset];
+            const y = source[offset + 1];
+            const z = source[offset + 2];
             const perspectiveScale =
                 1 / (matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15]);
             const worldX =
