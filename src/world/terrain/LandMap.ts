@@ -868,7 +868,7 @@ export class LandMap {
             (index, pointX, pointZ) => {
                 const distance =
                     Math.hypot(pointX - localX, pointZ - localZ) +
-                    edge.sampleSigned(pointX / edgeWavelength, pointZ / edgeWavelength, 2, 0.5) *
+                    edge.sampleSigned(pointX / edgeWavelength, pointZ / edgeWavelength, 2) *
                         radius *
                         edgeShare;
                 trailDistance[index] = Math.min(
