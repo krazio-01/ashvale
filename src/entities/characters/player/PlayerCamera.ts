@@ -1,11 +1,6 @@
 import RAPIER from "@dimforge/rapier3d-compat";
-import type {
-    Collider,
-    Ray,
-    RayColliderHit,
-    World as PhysicsWorld,
-} from "@dimforge/rapier3d-compat";
-import { Vector3 } from "three";
+import type { Collider, Ray, World as PhysicsWorld } from "@dimforge/rapier3d-compat";
+import { Matrix4, Vector3 } from "three";
 import type { Camera, PerspectiveCamera } from "three";
 import { CAMERA, CAMERA_SHAKE, KILL_CAMERA, LOCK_CAMERA } from "@/constants/player";
 import {
@@ -19,6 +14,9 @@ import {
     yawFromDirection,
 } from "@/lib/helpers";
 import { store } from "@/store/store";
+import { COLLISION_GROUPS, WORLD } from "@/constants/world";
+import { castSurfaceRay } from "@/systems/physics/RapierWorld";
+import type { ISurfaceHit, IVector3 } from "@/types/physics";
 
 interface IKillCamShot {
     yaw: number;
@@ -38,12 +36,26 @@ export class PlayerCamera {
 
     private static readonly targetPivot = new Vector3();
 
+    private static readonly head = new Vector3();
+
+    private static readonly headToCamera = new Vector3();
+
+    private static readonly lookTarget = new Vector3();
+
+    private static readonly lookRotation = new Matrix4();
+
     private static readonly MAXIMUM_KILL_CAM_BLEND_STEP_SECONDS = 1 / 30;
 
     private readonly camera: PerspectiveCamera;
     private readonly physicsWorld: PhysicsWorld;
     private readonly ignoredCollider: Collider;
     private readonly cameraRay: Ray;
+    private readonly cameraHit: ISurfaceHit = {
+        distance: 0,
+        point: { x: 0, y: 0, z: 0 },
+        normal: { x: 0, y: 0, z: 0 },
+        groups: 0,
+    };
     private readonly smoothedPivot = new Vector3();
     private readonly blendedPivot = new Vector3();
     private readonly killCamFocus = new Vector3();
@@ -52,6 +64,7 @@ export class PlayerCamera {
     private orbitPitch = CAMERA.startPitch;
     private followDistance = CAMERA.targetFollowDistance;
     private sprintBlend = 0;
+    private ceilingPitch = CAMERA.pitchRange[1];
     private hasPivot = false;
     private fovPunchAmount = 0;
     private isLocked = false;
@@ -135,47 +148,42 @@ export class PlayerCamera {
 
         const shoulderRightX = Math.cos(this.orbitYaw);
         const shoulderRightZ = -Math.sin(this.orbitYaw);
+        const head = PlayerCamera.head.set(targetX, targetY + CAMERA.headHeight, targetZ);
+        const pivotRise = CAMERA.pivotHeight - CAMERA.headHeight;
+        const ceiling = this.castCameraRay(head, WORLD.up, pivotRise + CAMERA.collisionPadding);
         this.trackPivot(
             deltaSeconds,
             targetX + shoulderRightX * CAMERA.shoulderOffset,
-            targetY + CAMERA.pivotHeight,
+            head.y +
+                (ceiling ? Math.max(ceiling.distance - CAMERA.collisionPadding, 0) : pivotRise),
             targetZ + shoulderRightZ * CAMERA.shoulderOffset
         );
 
-        const blendStepSeconds = Math.min(
-            deltaSeconds,
-            PlayerCamera.MAXIMUM_KILL_CAM_BLEND_STEP_SECONDS
-        );
-        const blendStep = this.isKillCamActive
-            ? blendStepSeconds / KILL_CAMERA.blendInSeconds
-            : blendStepSeconds / KILL_CAMERA.blendOutSeconds;
-        this.killCamBlend = moveTowards(this.killCamBlend, this.isKillCamActive ? 1 : 0, blendStep);
-
-        const shot = this.killCamShot;
+        const blendStepSeconds = this.advanceKillCamBlend(deltaSeconds);
         const weight = smoothstep(0, 1, this.killCamBlend);
-        const yaw = lerpAngle(this.orbitYaw, shot.yaw, weight);
-        const pitch = lerp(this.orbitPitch, shot.pitch, weight);
-        this.blendedPivot.lerpVectors(this.smoothedPivot, this.killCamFocus, weight);
-        PlayerCamera.setOrbitDirection(PlayerCamera.orbitDirection, yaw, pitch);
-
         const speedBlendFactor = smoothingFactor(CAMERA.sprintBlendSmoothing, deltaSeconds);
         this.sprintBlend = lerp(this.sprintBlend, isSprinting ? 1 : 0, speedBlendFactor);
-        const relaxedDistance = lerp(
+        let desiredDistance = lerp(
             CAMERA.targetFollowDistance,
             CAMERA.sprintFollowDistance,
             this.sprintBlend
         );
-        this.fovPunchAmount *= Math.exp(-CAMERA.hitPunchDecay * deltaSeconds);
-        const fov =
-            store.getState().settings.values.fov +
-            CAMERA.sprintFovBoost * this.sprintBlend +
-            CAMERA.hitPunchFov * this.fovPunchAmount;
-        if (fov !== this.camera.fov) {
-            this.camera.fov = fov;
-            this.camera.updateProjectionMatrix();
+        let yaw = this.orbitYaw;
+        let pitch = this.orbitPitch;
+        if (weight === 0) {
+            this.blendedPivot.copy(this.smoothedPivot);
+        } else {
+            const shot = this.killCamShot;
+            desiredDistance = lerp(desiredDistance, shot.distance, weight);
+            yaw = lerpAngle(yaw, shot.yaw, weight);
+            pitch = lerp(pitch, shot.pitch, weight);
+            this.blendedPivot.lerpVectors(this.smoothedPivot, this.killCamFocus, weight);
         }
+        pitch = Math.min(pitch, this.easeCeilingPitch(deltaSeconds, desiredDistance));
+        PlayerCamera.setOrbitDirection(PlayerCamera.orbitDirection, yaw, pitch);
 
-        const desiredDistance = lerp(relaxedDistance, shot.distance, weight);
+        this.updateFieldOfView(deltaSeconds);
+
         this.easeToUnobstructedDistance(
             weight > 0 ? blendStepSeconds : deltaSeconds,
             desiredDistance,
@@ -185,8 +193,43 @@ export class PlayerCamera {
         this.camera.position
             .copy(this.blendedPivot)
             .addScaledVector(PlayerCamera.orbitDirection, this.followDistance);
-        this.camera.lookAt(this.blendedPivot);
+        const closeness = clamp(1 - this.followDistance / desiredDistance, 0, 1) * (1 - weight);
+        this.camera.quaternion.setFromRotationMatrix(
+            PlayerCamera.lookRotation.lookAt(
+                this.camera.position,
+                PlayerCamera.lookTarget.lerpVectors(this.blendedPivot, head, closeness),
+                this.camera.up
+            )
+        );
         this.applyShake(deltaSeconds);
+        this.camera.updateMatrixWorld();
+    }
+
+    private advanceKillCamBlend(deltaSeconds: number): number {
+        const blendStepSeconds = Math.min(
+            deltaSeconds,
+            PlayerCamera.MAXIMUM_KILL_CAM_BLEND_STEP_SECONDS
+        );
+        const blendSeconds = this.isKillCamActive
+            ? KILL_CAMERA.blendInSeconds
+            : KILL_CAMERA.blendOutSeconds;
+        this.killCamBlend = moveTowards(
+            this.killCamBlend,
+            this.isKillCamActive ? 1 : 0,
+            blendStepSeconds / blendSeconds
+        );
+        return blendStepSeconds;
+    }
+
+    private updateFieldOfView(deltaSeconds: number): void {
+        this.fovPunchAmount *= Math.exp(-CAMERA.hitPunchDecay * deltaSeconds);
+        const fov =
+            store.getState().settings.values.fov +
+            CAMERA.sprintFovBoost * this.sprintBlend +
+            CAMERA.hitPunchFov * this.fovPunchAmount;
+        if (fov === this.camera.fov) return;
+        this.camera.fov = fov;
+        this.camera.updateProjectionMatrix();
     }
 
     private orbitTowardsLockTarget(deltaSeconds: number, targetX: number, targetZ: number): void {
@@ -228,25 +271,50 @@ export class PlayerCamera {
     }
 
     private castCameraRay(
-        origin: Vector3,
-        direction: Vector3,
+        origin: IVector3,
+        direction: IVector3,
         distance: number
-    ): RayColliderHit | null {
-        this.cameraRay.origin.x = origin.x;
-        this.cameraRay.origin.y = origin.y;
-        this.cameraRay.origin.z = origin.z;
-        this.cameraRay.dir.x = direction.x;
-        this.cameraRay.dir.y = direction.y;
-        this.cameraRay.dir.z = direction.z;
-
-        return this.physicsWorld.castRay(
+    ): ISurfaceHit | null {
+        return castSurfaceRay(
+            this.physicsWorld,
             this.cameraRay,
+            origin,
+            direction,
             distance,
-            true,
-            undefined,
-            undefined,
-            this.ignoredCollider
+            COLLISION_GROUPS.obstacleProbe,
+            this.cameraHit,
+            this.ignoredCollider,
+            false
         );
+    }
+
+    private easeCeilingPitch(deltaSeconds: number, distance: number): number {
+        const ceiling = this.castCameraRay(this.blendedPivot, WORLD.up, distance);
+        const limit = ceiling
+            ? Math.asin(clamp((ceiling.distance - CAMERA.collisionPadding) / distance, -1, 1))
+            : CAMERA.pitchRange[1];
+        this.ceilingPitch = lerp(
+            this.ceilingPitch,
+            limit,
+            smoothingFactor(CAMERA.ceilingSmoothing, deltaSeconds)
+        );
+        return Math.max(this.ceilingPitch, CAMERA.pitchRange[0]);
+    }
+
+    private distanceKeepingHeadInView(distance: number): number {
+        const head = PlayerCamera.head;
+        const towardsCamera = PlayerCamera.headToCamera;
+        for (let step = 0; step < CAMERA.headViewSteps; step += 1) {
+            const candidate = distance * (1 - step / CAMERA.headViewSteps);
+            towardsCamera
+                .copy(this.blendedPivot)
+                .addScaledVector(PlayerCamera.orbitDirection, candidate)
+                .sub(head);
+            const length = towardsCamera.length();
+            towardsCamera.divideScalar(length);
+            if (this.castCameraRay(head, towardsCamera, length) === null) return candidate;
+        }
+        return 0;
     }
 
     private easeToUnobstructedDistance(
@@ -259,9 +327,9 @@ export class PlayerCamera {
             PlayerCamera.orbitDirection,
             desiredDistance
         );
-        const unobstructedDistance = hit
-            ? Math.max(hit.timeOfImpact - CAMERA.collisionPadding, CAMERA.minimumFollowDistance)
-            : desiredDistance;
+        const unobstructedDistance = this.distanceKeepingHeadInView(
+            hit ? Math.max(hit.distance - CAMERA.collisionPadding, 0) : desiredDistance
+        );
         const isPullingIn = unobstructedDistance <= this.followDistance;
 
         if (isPullingIn && !easesInward) {
@@ -270,7 +338,7 @@ export class PlayerCamera {
         }
 
         const smoothing =
-            hit !== null && unobstructedDistance < desiredDistance
+            unobstructedDistance < desiredDistance
                 ? KILL_CAMERA.occlusionPullInSmoothing
                 : CAMERA.pullOutSmoothing;
         const easeFactor = smoothingFactor(smoothing, deltaSeconds);
