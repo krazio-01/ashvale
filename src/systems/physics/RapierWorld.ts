@@ -6,9 +6,11 @@ import type {
     RigidBody,
     World as PhysicsWorld,
 } from "@dimforge/rapier3d-compat";
-import type { Quaternion, Vector3, Vector3Tuple } from "three";
+import { Vector3 } from "three";
+import type { Quaternion, Vector3Tuple } from "three";
 import type { IModelTemplate, PropColliderShape } from "@/types/world";
 import type {
+    IHullMesh,
     IQuaternion,
     ISurfaceHit,
     ITriangleMesh,
@@ -20,9 +22,10 @@ import { COLLISION_GROUPS, WORLD } from "@/constants/world";
 import { COMBAT_MOVEMENT } from "@/constants/combat";
 import { PHYSICS } from "@/constants/physics";
 import { COLLIDER_SHAPE, STANDABLE } from "@/constants/placement";
+import { ConvexHull } from "three/examples/jsm/math/ConvexHull.js";
 import { FULL_TURN, GOLDEN_ANGLE, ascending, drain } from "@/lib/helpers";
 
-const HULL_POINTS = new WeakMap<Pick<IModelTemplate, "parts">, Float32Array>();
+const HULLS = new WeakMap<Pick<IModelTemplate, "parts">, IHullMesh>();
 
 const TRIANGLE_MESHES = new WeakMap<Pick<IModelTemplate, "parts">, ITriangleMesh>();
 
@@ -146,9 +149,14 @@ function templateHullCollider(
         halfExtents.z * scale[2]
     );
     if (!(largestHalfExtent >= PHYSICS.solver.floorClearance)) return null;
-    const hull = templateHullPoints(template);
-    if (hull.length === 0) return null;
-    return { kind: "hull", points: placedPoints(hull, at, yaw, scale, tilt), wallRunnable };
+    const hull = templateHull(template);
+    if (hull.points.length === 0) return null;
+    return {
+        kind: "hull",
+        points: placedPoints(hull.points, at, yaw, scale, tilt),
+        indices: hull.indices,
+        wallRunnable,
+    };
 }
 
 function templateMeshCollider(
@@ -256,8 +264,8 @@ function templateTriangles(template: Pick<IModelTemplate, "parts">): ITriangleMe
     return mesh;
 }
 
-function templateHullPoints(template: Pick<IModelTemplate, "parts">): Float32Array {
-    const cached = HULL_POINTS.get(template);
+function templateHull(template: Pick<IModelTemplate, "parts">): IHullMesh {
+    const cached = HULLS.get(template);
     if (cached) return cached;
 
     const directions = PHYSICS.hullSupportDirections;
@@ -294,9 +302,41 @@ function templateHullPoints(template: Pick<IModelTemplate, "parts">): Float32Arr
             }
         }
     }
-    const points = reach[0] === -Infinity ? new Float32Array(0) : supports;
-    HULL_POINTS.set(template, points);
-    return points;
+    const hull =
+        reach[0] === -Infinity
+            ? { points: new Float32Array(0), indices: new Uint32Array(0) }
+            : hullFacesOf(supports);
+    HULLS.set(template, hull);
+    return hull;
+}
+
+function hullFacesOf(supports: Float32Array): IHullMesh {
+    const candidates: Vector3[] = [];
+    for (let index = 0; index < supports.length; index += 3)
+        candidates.push(new Vector3(supports[index], supports[index + 1], supports[index + 2]));
+    const { faces } = new ConvexHull().setFromPoints(candidates);
+    const compactIndexByPoint = new Map<Vector3, number>();
+    const compactPoints: number[] = [];
+    const indices: number[] = [];
+    for (const { edge: firstEdge } of faces) {
+        const faceCorners: number[] = [];
+        let edge = firstEdge;
+        do {
+            const { point } = edge.head();
+            let compactIndex = compactIndexByPoint.get(point);
+            if (compactIndex === undefined) {
+                compactIndex = compactIndexByPoint.size;
+                compactIndexByPoint.set(point, compactIndex);
+                compactPoints.push(point.x, point.y, point.z);
+            }
+            faceCorners.push(compactIndex);
+            edge = edge.next;
+        } while (edge !== firstEdge);
+        for (let corner = 1; corner < faceCorners.length - 1; corner += 1)
+            indices.push(faceCorners[0], faceCorners[corner], faceCorners[corner + 1]);
+    }
+    if (indices.length === 0) return { points: supports, indices: new Uint32Array(0) };
+    return { points: new Float32Array(compactPoints), indices: new Uint32Array(indices) };
 }
 
 function collisionTriangles(template: Pick<IModelTemplate, "parts">): ITriangleMesh {
@@ -656,7 +696,10 @@ function describeStaticShape(shape: StaticColliderShape): ColliderDesc | null {
                 ...shape.at
             );
         case "hull":
-            return RAPIER.ColliderDesc.convexHull(shape.points);
+            return (
+                RAPIER.ColliderDesc.convexMesh(shape.points, shape.indices) ??
+                RAPIER.ColliderDesc.convexHull(shape.points)
+            );
     }
 }
 

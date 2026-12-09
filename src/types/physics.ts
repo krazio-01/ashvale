@@ -7,11 +7,16 @@ export interface ITriangleMesh {
     indices: Uint32Array;
 }
 
+export interface IHullMesh {
+    points: Float32Array;
+    indices: Uint32Array;
+}
+
 export type StaticColliderShape =
     | ({ kind: "trimesh"; fixesInternalEdges: boolean } & ITriangleMesh)
     | { kind: "cuboid"; halfExtents: Vector3Tuple; at: Vector3Tuple; yaw: number }
     | { kind: "cylinder"; halfHeight: number; radius: number; at: Vector3Tuple }
-    | { kind: "hull"; points: Float32Array };
+    | ({ kind: "hull" } & IHullMesh);
 
 export type StaticCollider = StaticColliderShape & {
     wallRunnable: boolean;
