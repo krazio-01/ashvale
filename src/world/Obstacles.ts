@@ -422,7 +422,6 @@ class PlacedPieces {
 
     restore(index: number): void {
         const placement = this.placements[index];
-        if (!placement) return;
         this.show(index, placement.matrix);
         if (this.bodies[index] || !this.colliderShape) return;
         const collider = templateShapeCollider(
@@ -460,7 +459,7 @@ class PlacedPieces {
         this.show(index, PlacedPieces.hidden);
     }
 
-    placementOf(index: number): IPiecePlacement | undefined {
+    placementOf(index: number): IPiecePlacement {
         return this.placements[index];
     }
 
@@ -1118,11 +1117,11 @@ class CollapsingBridge extends GapCrossing {
     }
 
     private dropPlank(footholds: PlacedPieces, index: number, seconds: number): void {
-        const placement = footholds.placementOf(index);
-        if (!placement || seconds >= GAP_CROSSING.fallSeconds) {
+        if (seconds >= GAP_CROSSING.fallSeconds) {
             footholds.hide(index);
             return;
         }
+        const placement = footholds.placementOf(index);
         const fallen = (Math.abs(WORLD.gravity) * seconds * seconds) / 2;
         CollapsingBridge.drop.makeTranslation(0, -fallen, 0).multiply(placement.matrix);
         CollapsingBridge.spin.makeRotationX(seconds * GAP_CROSSING.plankSpinRadians);
@@ -1155,7 +1154,6 @@ class CollapsingBridge extends GapCrossing {
 
     private tremblePlank(footholds: PlacedPieces, index: number, share: number): void {
         const placement = footholds.placementOf(index);
-        if (!placement) return;
         CollapsingBridge.spin.makeRotationX(
             GAP_CROSSING.tellTipRadians *
                 share *
@@ -1168,13 +1166,11 @@ class CollapsingBridge extends GapCrossing {
     }
 
     private emitPlankCue(footholds: PlacedPieces, index: number, cue: EffectCueId): void {
-        const placement = footholds.placementOf(index);
-        if (placement)
-            emitEffectCue(
-                this.context.events,
-                cue,
-                this.cuePoint.setFromMatrixPosition(placement.matrix)
-            );
+        emitEffectCue(
+            this.context.events,
+            cue,
+            this.cuePoint.setFromMatrixPosition(footholds.placementOf(index).matrix)
+        );
     }
 }
 
