@@ -74,12 +74,14 @@ export function* addStaticColliderSteps(
     for (const collider of colliders) {
         const description = describeStaticShape(collider);
         if (!description) continue;
-        physicsWorld.createCollider(
-            description.setCollisionGroups(
-                collider.wallRunnable ? COLLISION_GROUPS.wallRunnable : COLLISION_GROUPS.world
-            ),
-            body
-        );
+        physicsWorld
+            .createCollider(
+                description.setCollisionGroups(
+                    collider.wallRunnable ? COLLISION_GROUPS.wallRunnable : COLLISION_GROUPS.world
+                ),
+                body
+            )
+            .clearShapeCache();
         yield;
     }
 }
