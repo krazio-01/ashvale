@@ -246,7 +246,7 @@ export class SkeletonBinding implements IPhysicsBinding {
 
     private blendSkin(body: IBodyBinding, group: number): void {
         const elements = body.groupSkin[group].elements;
-        elements.fill(0);
+        for (let element = 0; element < 16; element++) elements[element] = 0;
         for (const { matrix, weight } of body.groupInfluences[group]) {
             const source = matrix.elements;
             for (let element = 0; element < 16; element++)
