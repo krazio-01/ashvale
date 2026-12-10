@@ -608,7 +608,6 @@ export class LandMap {
                 }
             yield;
         }
-        this.fixedPointFlags = null;
         this.refinementData = {
             factor,
             slotOfCell,
