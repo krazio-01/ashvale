@@ -756,7 +756,9 @@ export class ParticleSolver {
 
     private collide(environment: ISolverEnvironment): void {
         const floor =
-            environment.floorY === null ? null : environment.floorY + PHYSICS.solver.floorClearance;
+            environment.floorY === null
+                ? -Infinity
+                : environment.floorY + PHYSICS.solver.floorClearance;
         for (let particle = 0; particle < this.particleCount; particle++) {
             if (this.inverseMass[particle] === 0) continue;
             const offset = particle * 3;
@@ -797,7 +799,7 @@ export class ParticleSolver {
                     this.contactNormal[offset + 2] = nz;
                     touched = 1;
                 }
-            if (floor !== null && y < floor) {
+            if (y < floor) {
                 y = floor;
                 this.contactNormal[offset] = 0;
                 this.contactNormal[offset + 1] = 1;
