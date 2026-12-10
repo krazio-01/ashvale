@@ -1,8 +1,8 @@
 import {
     Box3,
     CatmullRomCurve3,
+    InstancedBufferAttribute,
     LineCurve3,
-    Color,
     Euler,
     Group,
     InstancedMesh,
@@ -26,7 +26,7 @@ import {
     randomOffset,
     type RandomSource,
 } from "@/lib/helpers";
-import { freezeTransform, worldPointOf } from "@/lib/meshes";
+import { COLOR_SIZE, freezeTransform, worldPointOf } from "@/lib/meshes";
 import { yawFrame, type ISegmentFrame } from "@/lib/lineGeometry";
 import { metresToUnits, GATE_RULES, GAP_CROSSING, TERRAIN, WORLD } from "@/constants/world";
 import { HITSTOP } from "@/constants/combat";
@@ -342,7 +342,6 @@ class PlacedPieces {
     private static readonly scratchOffset = new Vector3();
     private static readonly scratchOrigin = new Vector3();
     private static readonly scratchScale = new Vector3();
-    private static readonly scratchColor = new Color();
     private static readonly fallReach =
         (Math.abs(WORLD.gravity) * GAP_CROSSING.fallSeconds ** 2) / 2;
 
@@ -357,15 +356,16 @@ class PlacedPieces {
         private readonly placements: readonly IPiecePlacement[],
         private readonly colliderShape: PropColliderShape | null
     ) {
-        const isTinted = placements.some(({ tint }) => tint !== undefined);
+        const tints = new Float32Array(placements.length * COLOR_SIZE);
+        for (const [index, { tint = 1 }] of placements.entries())
+            tints.fill(tint, index * COLOR_SIZE, (index + 1) * COLOR_SIZE);
+        const instanceColor = new InstancedBufferAttribute(tints, COLOR_SIZE);
         this.meshes = template.parts.map((part) => {
             const mesh = new InstancedMesh(part.geometry, part.material, placements.length);
+            mesh.instanceColor = instanceColor;
             mesh.castShadow = true;
             mesh.receiveShadow = true;
             freezeTransform(mesh);
-            if (isTinted)
-                for (const [index, { tint = 1 }] of placements.entries())
-                    mesh.setColorAt(index, PlacedPieces.scratchColor.setScalar(tint));
             return mesh;
         });
         this.bodies = placements.map(() => null);

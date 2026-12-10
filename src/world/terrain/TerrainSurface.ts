@@ -46,7 +46,7 @@ import {
 import { SURFACE_FIELD, SURFACE_KINDS } from "@/constants/placement";
 import { clamp, keysOf, requireAbove, smoothstep } from "@/lib/helpers";
 import { STEEPEST_WALKABLE_ANGLE } from "@/constants/player";
-import { freezeTransform, gridQuadIndices } from "@/lib/meshes";
+import { freezeTransform, gridQuadIndices, releaseCpuCopyOnUpload } from "@/lib/meshes";
 import { groundMaterialUniforms, pitLightUniforms } from "@/world/terrain/TerrainMaterials";
 import { TERRAIN_BLEND_STAGES } from "@/shaders/terrain";
 
@@ -745,6 +745,7 @@ export class TerrainSurface implements IWorldEntity {
         });
 
         this.sceneObject = new Mesh(this.geometry, this.material);
+        releaseCpuCopyOnUpload(this.geometry);
         this.sceneObject.position.set(center[0], 0, center[2]);
         this.sceneObject.receiveShadow = true;
         freezeTransform(this.sceneObject);

@@ -1,6 +1,8 @@
 import type { IVector3 } from "@/types/physics";
 import {
+    BufferAttribute,
     Color,
+    CompressedTexture,
     Vector3,
     type Vector3Tuple,
     type Matrix4,
@@ -11,6 +13,8 @@ import {
 import type { IModelPart, IModelTemplate, ILocalPoint } from "@/types/world";
 import { triangleArea } from "@/lib/lineGeometry";
 import { QUARTER_TURN } from "@/lib/helpers";
+
+export const COLOR_SIZE = 3;
 
 const BLADE_AXES: readonly Axis[] = ["x", "y", "z"];
 
@@ -447,6 +451,25 @@ export function freezeTransform(object: Object3D): void {
     object.updateMatrix();
     object.updateMatrixWorld(true);
     object.matrixWorldAutoUpdate = false;
+}
+
+export function releaseCpuCopyOnUpload(target: BufferGeometry | CompressedTexture): void {
+    if (target instanceof CompressedTexture) {
+        target.onUpdate = () => {
+            for (const mipmap of target.mipmaps) mipmap.data = mipmap.data.slice(0, 0);
+        };
+        return;
+    }
+    const index = target.getIndex();
+    const attributes = index
+        ? [index, ...Object.values(target.attributes)]
+        : Object.values(target.attributes);
+    for (const attribute of attributes) {
+        if (attribute instanceof BufferAttribute)
+            attribute.onUpload(() => {
+                attribute.array = attribute.array.slice(0, 0);
+            });
+    }
 }
 
 export function worldPointOf(
