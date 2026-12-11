@@ -118,6 +118,10 @@ export function valueInRange([minimum, maximum]: readonly [number, number], rati
     return minimum + ratio * (maximum - minimum);
 }
 
+export function focalPixelsOf(pixelHeight: number, fovDegrees: number): number {
+    return pixelHeight / (2 * Math.tan(degreesToRadians(fovDegrees) / 2));
+}
+
 export function degreesToRadians(value: number): number {
     return (value * Math.PI) / 180;
 }
