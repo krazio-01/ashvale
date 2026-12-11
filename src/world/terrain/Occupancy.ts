@@ -1,6 +1,6 @@
 import { ERRORS } from "@/constants/strings";
 import { OCCUPANCY_BLOCKERS } from "@/constants/world";
-import { boxFrameGap, boxReach, distanceOutsideOrientedBox } from "@/lib/groundBoxes";
+import { boxFrameGap, boxFrameOf, boxReach, distanceOutsideOrientedBox } from "@/lib/groundBoxes";
 import { clamp, grownArray } from "@/lib/helpers";
 import { UniformGrid } from "@/lib/spatialGrid";
 import type { ICellBox } from "@/lib/spatialGrid";
@@ -9,6 +9,12 @@ import type { Vector2Tuple } from "three";
 
 export class Occupancy {
     private static readonly EMPTY_CELL = -1;
+    private static readonly ORIGIN_BOX: IRegionBox = {
+        centerX: 0,
+        centerZ: 0,
+        halfWidth: 0,
+        halfDepth: 0,
+    };
     private static readonly INITIAL_CAPACITY = 512;
 
     private static readonly KIND_BITS: Record<OccupancyKind, number> = {
@@ -67,22 +73,8 @@ export class Occupancy {
         blockingMask: number;
         box: IBoxFrame | null;
     } = { centerX: 0, centerZ: 0, radius: 0, blockingMask: 0, box: null };
-    private readonly boxQueryFrame: IBoxFrame = {
-        centerX: 0,
-        centerZ: 0,
-        halfWidth: 0,
-        halfDepth: 0,
-        cosine: 1,
-        sine: 0,
-    };
-    private readonly itemFrame: IBoxFrame = {
-        centerX: 0,
-        centerZ: 0,
-        halfWidth: 0,
-        halfDepth: 0,
-        cosine: 1,
-        sine: 0,
-    };
+    private readonly boxQueryFrame = boxFrameOf(Occupancy.ORIGIN_BOX, 0);
+    private readonly itemFrame = boxFrameOf(Occupancy.ORIGIN_BOX, 0);
 
     private readonly linkPendingItemToCell = (cell: number): void => {
         this.linkIntoCell(this.pendingLinkItem, cell);
