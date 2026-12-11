@@ -133,10 +133,17 @@ export function vec3(x: number, y: number, z: number): Vector3Tuple {
     return [x, y, z];
 }
 
-function modelPositionsOf(geometry: BufferGeometry): Float64Array {
+function modelPositionsOf(geometry: BufferGeometry): Float32Array | Float64Array {
+    const positions = geometry.getAttribute("position");
+    if (
+        positions instanceof BufferAttribute &&
+        !positions.normalized &&
+        positions.itemSize === 3 &&
+        positions.array instanceof Float32Array
+    )
+        return positions.array;
     const cached = MODEL_POSITIONS.get(geometry);
     if (cached) return cached;
-    const positions = geometry.getAttribute("position");
     const values = new Float64Array(positions.count * 3);
     for (let vertex = 0; vertex < positions.count; vertex += 1) {
         values[vertex * 3] = positions.getX(vertex);
