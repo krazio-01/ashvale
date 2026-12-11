@@ -120,7 +120,6 @@ uniform vec3 styleRockColor;
 uniform sampler2D styleRockDetail;
 uniform sampler2D styleRockTone;
 uniform vec3 styleRockDetailScale;
-uniform float styleRockRepeatPixels;
 uniform vec4 styleRockMoss;
 uniform vec4 styleRockDust;
 uniform vec4 styleRockSnow;
@@ -160,11 +159,6 @@ vec4 styleRockSampleAt(vec2 plane, vec2 planeDx, vec2 planeDy) {
 }
 
 vec4 styleRockDetailAt(vec3 worldPosition, vec3 worldNormal, vec3 worldDx, vec3 worldDy) {
-    float rockRepeatPixels = styleRockRepeatPixels / max(distance(cameraPosition, worldPosition), 1e-3);
-    float rockDetailShare = smoothstep(${glslFloat(STYLE.rock.detailFade[0])}, ${glslFloat(STYLE.rock.detailFade[1])}, rockRepeatPixels);
-    vec4 rockMean = textureLod(styleRockDetail, vec2(0.5), 20.0);
-    vec4 meanDetail = vec4(mix(vec3(1.0), rockMean.rgb * 2.0, styleRockDetailScale.y), rockMean.a);
-    if (rockDetailShare <= 0.0) return meanDetail;
     vec3 facing = abs(worldNormal);
     int firstAxis = styleRockAxisOf(facing);
     vec4 sampled = styleRockSampleAt(
@@ -189,7 +183,7 @@ vec4 styleRockDetailAt(vec3 worldPosition, vec3 worldNormal, vec3 worldDx, vec3 
             );
         }
     }
-    return mix(meanDetail, vec4(mix(vec3(1.0), sampled.rgb * 2.0, styleRockDetailScale.y), sampled.a), rockDetailShare);
+    return vec4(mix(vec3(1.0), sampled.rgb * 2.0, styleRockDetailScale.y), sampled.a);
 }
 
 vec3 styleRockWeather(vec3 color, vec3 worldNormal, vec2 worldGround, float snowShare) {
