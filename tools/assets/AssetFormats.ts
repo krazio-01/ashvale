@@ -74,6 +74,8 @@ interface ITextureSlot {
 
 interface ITextureReference {
     index: number;
+    texCoord?: number;
+    extensions?: { KHR_texture_transform?: unknown };
 }
 
 type TextureHolder = Partial<Record<string, ITextureReference>>;
@@ -97,6 +99,7 @@ interface IBasisuTexture {
 
 interface IGltfJson {
     images?: { uri?: string }[];
+    samplers?: { magFilter?: number; minFilter?: number; wrapS?: number; wrapT?: number }[];
     textures?: {
         source?: number;
         sampler?: number;
