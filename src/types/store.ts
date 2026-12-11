@@ -5,7 +5,7 @@ export type SetState<State> = StoreApi<State>["setState"];
 
 export type GetState<State> = StoreApi<State>["getState"];
 
-export type SessionPhase = "loading" | "probing" | "ready" | "playing" | "ended";
+export type SessionPhase = "loading" | "probing" | "ready" | "playing" | "ended" | "failed";
 
 export interface ISessionSlice {
     phase: SessionPhase;

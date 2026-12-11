@@ -7,6 +7,7 @@ import "./interlude.scss";
 const HINT_BY_PHASE: Partial<Record<SessionPhase, string>> = {
     ready: INTERLUDE_TEXT.continueHint,
     ended: INTERLUDE_TEXT.returnHint,
+    failed: INTERLUDE_TEXT.returnHint,
 };
 
 interface IInterludeProps {
