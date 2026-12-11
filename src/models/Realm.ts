@@ -12,6 +12,7 @@ const realmSchema = new Schema<IRealm>(
         repositoryName: { type: String, required: true, lowercase: true, trim: true },
         repositoryFullName: { type: String, required: true, trim: true },
         headCommitSha: { type: String, required: true, match: COMMIT_SHA_PATTERN },
+        headCheckedAt: { type: Date },
         cacheBustCounter: { type: Number, required: true, min: 1 },
         generationSeed: { type: Number, required: true, min: 0 },
         starCount: { type: Number, required: true, min: 0 },
@@ -32,6 +33,7 @@ export default Realm;
 
 interface IRealm extends IResolvedRealm, IFeaturedRealm {
     cacheBustCounter: number;
+    headCheckedAt?: Date;
     isFeatured: boolean;
     createdAt: Date;
     updatedAt: Date;
