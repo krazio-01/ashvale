@@ -11,6 +11,8 @@ export const GOLDEN_ANGLE = FULL_TURN * 0.618034;
 
 export const QUARTER_TURN = Math.PI / 2;
 
+export const TEXT_ORDER = new Intl.Collator("en-US");
+
 const COUNTDOWN = { elapsedSeconds: 0 };
 
 export type RandomSource = () => number;
@@ -284,7 +286,7 @@ export function rankShares<Item>(
         .sort(
             (first, second) =>
                 valueOf(items[first]) - valueOf(items[second]) ||
-                idOf(items[first]).localeCompare(idOf(items[second]))
+                TEXT_ORDER.compare(idOf(items[first]), idOf(items[second]))
         );
     const shares = new Array<number>(items.length).fill(0);
     const lastRank = Math.max(1, items.length - 1);
