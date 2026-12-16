@@ -1,6 +1,7 @@
 import { Line3, Vector3 } from "three";
 import type { CombatRegistry } from "@/systems/combat/CombatRegistry";
 import type { ICombatant, Team } from "@/types/combat";
+import { emptyArray } from "@/lib/helpers";
 
 export class SweptHitDetector {
     private static readonly SUBSTEPS = 3;
@@ -57,7 +58,7 @@ export class SweptHitDetector {
         registry: CombatRegistry,
         out: ICombatant[]
     ): number {
-        out.length = 0;
+        emptyArray(out);
 
         if (!this.hasPrevious) {
             this.previousStart.copy(start);

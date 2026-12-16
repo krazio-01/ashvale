@@ -25,6 +25,24 @@ export interface IPlanarPoint {
 type GrowableArray =
     Float32Array<ArrayBuffer> | Float64Array<ArrayBuffer> | Int32Array<ArrayBuffer>;
 
+class EventLoopYield {
+    private static channel: MessageChannel | null = null;
+    private static readonly waiting: (() => void)[] = [];
+
+    static next(): Promise<void> {
+        return new Promise<void>((resolve) => {
+            EventLoopYield.waiting.push(resolve);
+            (EventLoopYield.channel ??= EventLoopYield.open()).port2.postMessage(null);
+        });
+    }
+
+    private static open(): MessageChannel {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => EventLoopYield.waiting.shift()?.();
+        return channel;
+    }
+}
+
 export class TimeSlice {
     private startedAt = performance.now();
 
@@ -54,6 +72,10 @@ export function clamp(value: number, minimum: number, maximum: number): number {
     return Math.min(maximum, Math.max(minimum, value));
 }
 
+export function emptyArray(values: unknown[]): void {
+    while (values.length > 0) values.pop();
+}
+
 export function median(values: readonly number[]): number {
     return values.slice().sort(ascending)[Math.floor(values.length / 2)];
 }
@@ -64,16 +86,16 @@ export function drain<Result>(steps: Generator<unknown, Result>): Result {
     return step.value;
 }
 
-function yieldToEventLoop(signal: AbortSignal): Promise<void> {
+export function yieldToEventLoop(signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
-    return new Promise<void>((resolve) => {
-        const { port1, port2 } = new MessageChannel();
-        port1.onmessage = () => {
-            port1.close();
-            resolve();
-        };
-        port2.postMessage(null);
-    }).then(() => signal.throwIfAborted());
+    return EventLoopYield.next().then(() => signal.throwIfAborted());
+}
+
+export function waitMs(milliseconds: number, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    return new Promise<void>((resolve) => setTimeout(resolve, milliseconds)).then(() =>
+        signal.throwIfAborted()
+    );
 }
 
 export async function runSliced<Result>(

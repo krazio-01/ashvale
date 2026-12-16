@@ -1,4 +1,4 @@
-import { Vector3 } from "three";
+import type { Vector3 } from "three";
 import type { CombatRegistry } from "@/systems/combat/CombatRegistry";
 import { ENEMY_STEERING, OBSTACLE_PROBE } from "@/constants/enemies";
 import { COMBAT_MOVEMENT, PLANAR_REJECT_MARGIN } from "@/constants/combat";
@@ -10,6 +10,11 @@ import {
 } from "@/lib/helpers";
 import type { ICombatant } from "@/types/combat";
 
+const OBSTACLE_TURNS = Array.from({ length: ENEMY_STEERING.avoidanceAttempts }, (_, index) => {
+    const angle = (index + 1) * ENEMY_STEERING.avoidanceTurnStep;
+    return { angle, cosine: Math.cos(angle), sine: Math.sin(angle) };
+});
+
 interface ISteeringBody extends ICombatant {
     readonly bodyRadius: number;
     readonly position: Vector3;
@@ -17,8 +22,6 @@ interface ISteeringBody extends ICombatant {
 }
 
 export class EnemySteering {
-    private static readonly scratchSeparation = new Vector3();
-
     private static readonly scratchTeammates: ICombatant[] = [];
 
     private readonly body: ISteeringBody;
@@ -39,20 +42,21 @@ export class EnemySteering {
     }
 
     steer(direction: Vector3, speed: number, clearDistance: number): void {
-        direction.add(this.separationFromTeammates());
+        this.addTeammateSeparation(direction);
         const length = horizontalLength(direction);
         if (length < COMBAT_MOVEMENT.minimumPlanarLength) {
             direction.set(0, 0, 0);
             return;
         }
 
-        direction.divideScalar(Math.max(1, length));
+        if (!(length <= 1)) direction.divideScalar(length);
         this.steerAroundObstacles(direction, speed, clearDistance);
         direction.multiplyScalar(speed);
     }
 
-    private separationFromTeammates(): Vector3 {
-        const separation = EnemySteering.scratchSeparation.set(0, 0, 0);
+    private addTeammateSeparation(direction: Vector3): void {
+        let separationX = 0;
+        let separationZ = 0;
         const body = this.body;
         const position = body.position;
         const ownRadius = body.bodyRadius;
@@ -72,13 +76,10 @@ export class EnemySteering {
             const offsetX = position.x - teammatePosition.x;
             const offsetZ = position.z - teammatePosition.z;
             const comfortable = ownRadius + teammate.bodyRadius + separationMargin;
-            if (
-                offsetX * offsetX + offsetZ * offsetZ >
-                comfortable * comfortable * PLANAR_REJECT_MARGIN
-            )
-                continue;
+            const offsetSquared = offsetX * offsetX + offsetZ * offsetZ;
+            if (offsetSquared > comfortable * comfortable * PLANAR_REJECT_MARGIN) continue;
 
-            const distance = Math.hypot(offsetX, offsetZ);
+            const distance = Math.sqrt(offsetSquared);
             if (distance >= comfortable || distance < minimumLength) continue;
 
             const intrusion = Math.min(
@@ -86,11 +87,12 @@ export class EnemySteering {
                 (comfortable - distance) / separationMargin
             );
             const push = intrusion * separationStrength;
-            separation.x += (offsetX / distance) * push;
-            separation.z += (offsetZ / distance) * push;
+            separationX += (offsetX / distance) * push;
+            separationZ += (offsetZ / distance) * push;
         }
 
-        return separation;
+        direction.x += separationX;
+        direction.z += separationZ;
     }
 
     private steerAroundObstacles(direction: Vector3, speed: number, clearDistance: number): void {
@@ -104,7 +106,6 @@ export class EnemySteering {
             return;
         }
 
-        const length = horizontalLength(direction);
         const heading = yawFromDirection(direction.x, direction.z);
         const isProbeStale =
             this.probeAgeSeconds >= OBSTACLE_PROBE.cacheSeconds ||
@@ -112,6 +113,7 @@ export class EnemySteering {
             Math.abs(shortestAngleBetween(this.probedHeading, heading)) >
                 OBSTACLE_PROBE.reprobeHeadingChange;
         if (isProbeStale) {
+            const length = horizontalLength(direction);
             this.avoidanceTurn = this.probeAvoidanceTurn(
                 direction.x / length,
                 direction.z / length,
@@ -120,12 +122,12 @@ export class EnemySteering {
             this.probeAgeSeconds = 0;
             this.probedHeading = heading;
             this.probedLookahead = lookahead;
+            if (this.avoidanceTurn) forwardFromYaw(heading + this.avoidanceTurn, direction, length);
+            return;
         }
 
         const turn = this.avoidanceTurn;
-        if (turn === null || turn === 0) return;
-        const steeredHeading = heading + turn;
-        forwardFromYaw(steeredHeading, direction, length);
+        if (turn) forwardFromYaw(heading + turn, direction, horizontalLength(direction));
     }
 
     private probeAvoidanceTurn(
@@ -140,18 +142,16 @@ export class EnemySteering {
 
         const firstSide = this.avoidanceSide === 0 ? 1 : this.avoidanceSide;
 
-        for (let attempt = 1; attempt <= ENEMY_STEERING.avoidanceAttempts; attempt += 1) {
+        for (const { angle, cosine, sine } of OBSTACLE_TURNS) {
             for (let sideIndex = 0; sideIndex < 2; sideIndex += 1) {
                 const side = sideIndex === 0 ? firstSide : -firstSide;
-                const angle = side * attempt * ENEMY_STEERING.avoidanceTurnStep;
-                const cosine = Math.cos(angle);
-                const sine = Math.sin(angle);
-                const steeredX = forwardX * cosine + forwardZ * sine;
-                const steeredZ = -forwardX * sine + forwardZ * cosine;
+                const signedSine = sine * side;
+                const steeredX = forwardX * cosine + forwardZ * signedSine;
+                const steeredZ = -forwardX * signedSine + forwardZ * cosine;
                 if (this.body.isObstacleAhead(steeredX, steeredZ, lookahead)) continue;
 
                 this.avoidanceSide = side;
-                return angle;
+                return angle * side;
             }
         }
         return null;
