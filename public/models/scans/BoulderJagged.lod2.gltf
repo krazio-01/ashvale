@@ -159,9 +159,9 @@
     {
       "name": "baked",
       "extras": {
-        "sharedMaterial": "rock"
+        "sharedMaterial": "rock",
+        "closedHull": true
       },
-      "doubleSided": true,
       "pbrMetallicRoughness": {
         "baseColorFactor": [
           0.1736440360546112,

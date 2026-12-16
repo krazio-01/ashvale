@@ -1,10 +1,8 @@
 import fs from "node:fs";
 import ts from "typescript";
-import { PipelineCommand, listFilesRecursively } from "../pipeline";
+import { PipelineCommand } from "../pipeline";
+import { SOURCE_ROOT, listSourceFiles, parseSourceFile } from "./SourceFiles";
 
-const SOURCE_ROOT = "src";
-const SOURCE_FILE_PATTERN = /\.tsx?$/;
-const DECLARATION_FILE_PATTERN = /\.d\.ts$/;
 const COMPONENT_NAME_PATTERN = /^[A-Z]/;
 const REGISTRY_NAME_PATTERN = /registry|REGISTRY|[a-z]Factory|FACTORIES/;
 
@@ -55,6 +53,25 @@ const isArrowConstant = (statement: ts.Statement): boolean => {
         !!initializer && (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))
     );
 };
+
+const constructsInstance = (node: ts.Node): boolean =>
+    ts.isNewExpression(node) || ts.forEachChild(node, constructsInstance) === true;
+
+const isFactoryTable = (statement: ts.Statement): boolean =>
+    ts.isVariableStatement(statement) &&
+    statement.declarationList.declarations.some(({ initializer }) => {
+        if (!initializer || !ts.isObjectLiteralExpression(initializer)) return false;
+        const { properties } = initializer;
+        return (
+            properties.length > 0 &&
+            properties.every(
+                (property) =>
+                    ts.isPropertyAssignment(property) &&
+                    ts.isFunctionLike(property.initializer) &&
+                    constructsInstance(property.initializer)
+            )
+        );
+    });
 
 const isStaticMember = (member: ts.ClassElement): boolean =>
     ts.canHaveModifiers(member) &&
@@ -143,6 +160,7 @@ const entriesOf = (sourceFile: ts.SourceFile): IStatementEntry[] => {
             if (
                 section === Section.Constants &&
                 (REGISTRY_NAME_PATTERN.test(name) ||
+                    isFactoryTable(statement) ||
                     eagerReferencesOf(statement, classNames).size > 0)
             )
                 section = Section.Registries;
@@ -181,13 +199,7 @@ const orderViolationOf = (
 
 const reportOf = (file: string): IFileReport | null => {
     const text = fs.readFileSync(file, "utf8");
-    const sourceFile = ts.createSourceFile(
-        file,
-        text,
-        ts.ScriptTarget.Latest,
-        true,
-        file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-    );
+    const sourceFile = parseSourceFile(file, text);
     const entries = entriesOf(sourceFile);
     const ordered = [...entries].sort((a, b) => a.section - b.section || a.index - b.index);
     const firstMisplaced = entries.findIndex((entry, slot) => entry !== ordered[slot]);
@@ -216,12 +228,7 @@ export class SourceOrderChecker extends PipelineCommand {
 
     async run(args: readonly string[]): Promise<void> {
         const shouldFix = args.includes("--fix");
-        const reports = listFilesRecursively(SOURCE_ROOT)
-            .filter(
-                (file) => SOURCE_FILE_PATTERN.test(file) && !DECLARATION_FILE_PATTERN.test(file)
-            )
-            .sort()
-            .flatMap((file) => reportOf(file) ?? []);
+        const reports = listSourceFiles([SOURCE_ROOT]).flatMap((file) => reportOf(file) ?? []);
 
         for (const report of reports) {
             const note = report.blockedBy ? ` (cannot reorder: ${report.blockedBy})` : "";
