@@ -151,8 +151,13 @@ export class ClothSimulation {
         for (const body of this.bodies) body.updateHomeTargets(this.solver, this.binding);
         this.updateColliders();
         this.binding.referenceWorld(this.nextPosition, this.nextRotation);
-        if (!this.hasReference || this.isTeleport(seconds)) this.restart(wasFrozen);
-        else this.carryClothWithCharacter(seconds, simulatedSeconds);
+        const move = ClothSimulation.scratchMove.subVectors(
+            this.nextPosition,
+            this.referencePosition
+        );
+        const distance = move.length();
+        if (!this.hasReference || this.isTeleport(seconds, distance)) this.restart(wasFrozen);
+        else this.carryClothWithCharacter(move, distance, seconds, simulatedSeconds);
         this.rememberReference();
         const { dampingSeconds, dampingScale } = PHYSICS.restart;
         this.solver.dampingScale = lerp(
@@ -213,53 +218,39 @@ export class ClothSimulation {
     }
 
     private updateColliders(): void {
-        for (let collider = 0; collider < this.colliderCount; collider++) {
-            const radius = this.binding.colliderWorld(
-                collider,
-                ClothSimulation.scratchStart,
-                ClothSimulation.scratchEnd
-            );
-            this.solver.setCollider(
-                collider,
-                ClothSimulation.scratchStart,
-                ClothSimulation.scratchEnd,
-                radius
-            );
+        const start = ClothSimulation.scratchStart;
+        const end = ClothSimulation.scratchEnd;
+        for (let index = 0; index < this.colliderCount; index++) {
+            const radius = this.binding.colliderWorld(index, start, end);
+            this.solver.setCollider(index, start, end, radius);
         }
         for (let slot = 0; slot < this.capsuleSources.length; slot++) {
             const source = this.capsuleSources[slot];
-            const radius = source
-                ? source.worldCapsule(ClothSimulation.scratchStart, ClothSimulation.scratchEnd)
-                : null;
-            if (radius === null) this.solver.disableCollider(this.colliderCount + slot);
-            else
-                this.solver.setCollider(
-                    this.colliderCount + slot,
-                    ClothSimulation.scratchStart,
-                    ClothSimulation.scratchEnd,
-                    radius
-                );
+            const index = this.colliderCount + slot;
+            const radius = source ? source.worldCapsule(start, end) : null;
+            if (radius === null) this.solver.disableCollider(index);
+            else this.solver.setCollider(index, start, end, radius);
         }
     }
 
-    private isTeleport(seconds: number): boolean {
+    private isTeleport(seconds: number, distance: number): boolean {
         const { maxLagMoveSpeed, maxLagTurnSpeed, teleportDistance, teleportAngle } =
             PHYSICS.reference;
         return (
-            this.nextPosition.distanceTo(this.referencePosition) - maxLagMoveSpeed * seconds >
-                teleportDistance ||
+            distance - maxLagMoveSpeed * seconds > teleportDistance ||
             this.nextRotation.angleTo(this.referenceRotation) - maxLagTurnSpeed * seconds >
                 teleportAngle
         );
     }
 
-    private carryClothWithCharacter(seconds: number, simulatedSeconds: number): void {
+    private carryClothWithCharacter(
+        move: Vector3,
+        distance: number,
+        seconds: number,
+        simulatedSeconds: number
+    ): void {
         const { moveLag, turnLag, turnFlingScale, maxLagMoveSpeed, maxLagTurnSpeed } =
             PHYSICS.reference;
-        const move = ClothSimulation.scratchMove.subVectors(
-            this.nextPosition,
-            this.referencePosition
-        );
         const turn = ClothSimulation.scratchTurn
             .copy(this.referenceRotation)
             .invert()
@@ -274,7 +265,6 @@ export class ClothSimulation {
         this.motion.referenceMoveX = move.x;
         this.motion.referenceMoveY = move.y;
         this.motion.referenceMoveZ = move.z;
-        const distance = move.length();
         const cappedDistance = Math.min(distance, maxLagMoveSpeed * simulatedSeconds);
         const cappedAngle = Math.min(angle, maxLagTurnSpeed * simulatedSeconds);
         const carriedDistance = distance - cappedDistance + (1 - moveLag) * cappedDistance;

@@ -134,7 +134,9 @@ export class ClothSheet {
 
     private addParticles(solver: ParticleSolver, binding: IPhysicsBinding, body: number): void {
         const { pinned, geodesicDistance } = this.definition;
-        const longest = Math.max(...geodesicDistance);
+        let longest = -Infinity;
+        for (let index = 0; index < geodesicDistance.length; index++)
+            longest = Math.max(longest, geodesicDistance[index]);
         for (let node = 0; node < this.counts.particles; node++) {
             binding.homeWorld(this.index, node, ClothSheet.scratchHome, ClothSheet.scratchNormal);
             solver.addParticle({

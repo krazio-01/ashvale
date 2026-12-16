@@ -90,10 +90,15 @@ export class ParticleSolver {
     private tetherCount = 0;
     private colliderCount = 0;
     private settledSeconds = 0;
+    private previousFloorY: number | null = null;
     private closestX = 0;
     private closestY = 0;
     private closestZ = 0;
     private carried: ICarriedMotion | null = null;
+    private activeParticleCount = -1;
+    private activeColliderCount = -1;
+    private activeHomeTargets: Float64Array = new Float64Array(0);
+    private activeColliderTargets: Float64Array = new Float64Array(0);
     private readonly carryRotation = new Float64Array(9);
     private readonly tuningByBody: IClothTuning[] = [];
     private readonly dampingDecay: number[] = [];
@@ -123,7 +128,8 @@ export class ParticleSolver {
     private readonly tetherLength: Float64Array;
     private readonly colliderFrom: Float64Array;
     private readonly colliderTo: Float64Array;
-    private readonly colliderNow: Float64Array;
+    private readonly capsuleScratch: Float64Array;
+    private readonly axisLengthSquared: Float64Array;
     private readonly colliderBound: Float64Array;
     private readonly colliderEnabled: Uint8Array;
     private readonly candidates: Uint8Array;
@@ -160,7 +166,8 @@ export class ParticleSolver {
         this.tetherLength = new Float64Array(tethers);
         this.colliderFrom = new Float64Array(colliders * ParticleSolver.COLLIDER_STRIDE);
         this.colliderTo = new Float64Array(colliders * ParticleSolver.COLLIDER_STRIDE);
-        this.colliderNow = new Float64Array(colliders * ParticleSolver.COLLIDER_STRIDE);
+        this.capsuleScratch = new Float64Array(colliders * ParticleSolver.COLLIDER_STRIDE);
+        this.axisLengthSquared = new Float64Array(colliders);
         this.colliderBound = new Float64Array(colliders * ParticleSolver.BOUND_STRIDE);
         this.colliderEnabled = new Uint8Array(colliders);
         this.candidates = new Uint8Array(particles * colliders);
@@ -229,8 +236,7 @@ export class ParticleSolver {
         if (this.colliderEnabled[index]) return;
         this.colliderEnabled[index] = 1;
         for (let field = 0; field < ParticleSolver.COLLIDER_STRIDE; field++)
-            this.colliderFrom[offset + field] = this.colliderNow[offset + field] =
-                this.colliderTo[offset + field];
+            this.colliderFrom[offset + field] = this.colliderTo[offset + field];
         this.wake();
     }
 
@@ -255,10 +261,8 @@ export class ParticleSolver {
     }
 
     syncPreviousFrame(): void {
-        this.homeFrom.set(this.homeTo);
-        this.homeNow.set(this.homeTo);
-        this.colliderFrom.set(this.colliderTo);
-        this.colliderNow.set(this.colliderTo);
+        this.endFrame();
+        this.homeNow.set(this.activeHomeTargets);
     }
 
     carry(motion: ICarriedMotion): void {
@@ -304,7 +308,10 @@ export class ParticleSolver {
         const carried = this.carried;
         this.carried = null;
         if (!(seconds > 0)) return false;
-        if (this.settledSeconds > 0 && this.movedEnoughToWake(seconds)) this.wake();
+        const floorChanged = environment.floorY !== this.previousFloorY;
+        this.previousFloorY = environment.floorY;
+        if (this.settledSeconds > 0 && (floorChanged || this.movedEnoughToWake(seconds)))
+            this.wake();
         if (this.isSettled()) {
             this.shiftByHomeMovement();
             this.endFrame();
@@ -312,9 +319,12 @@ export class ParticleSolver {
         }
         const substeps = ParticleSolver.substepCount(seconds, reduced, frameCount);
         const stepSeconds = seconds / substeps;
-        if (this.colliderCount > 0) this.pushDriftCentresOutOfColliders();
         this.beginFrame(seconds, stepSeconds, carried);
-        if (carried) this.prepareCarry(carried, substeps);
+        if (carried && carried.angle !== 0) this.prepareCarry(carried, substeps);
+        const floor =
+            environment.floorY === null
+                ? -Infinity
+                : environment.floorY + PHYSICS.solver.floorClearance;
         for (let substep = 1; substep <= substeps; substep++) {
             if (carried) this.carryParticles(carried, substep - 1, substeps);
             this.interpolate(substep / substeps);
@@ -324,7 +334,8 @@ export class ParticleSolver {
             this.limitDrift();
             this.keepOutsideBody();
             this.solveTethers();
-            this.collide(environment);
+            if (this.colliderCount > 0) this.collide(floor);
+            else if (floor !== -Infinity) this.collideWithFloor(floor);
             this.updateVelocities(stepSeconds);
         }
         this.updateSleep(seconds);
@@ -360,20 +371,24 @@ export class ParticleSolver {
     }
 
     private pushDriftCentresOutOfColliders(): void {
-        this.driftCentreFrom.set(this.homeFrom);
-        this.driftCentreTo.set(this.homeTo);
-        for (let particle = 0; particle < this.particleCount; particle++) {
-            if (this.inverseMass[particle] === 0) continue;
-            this.deflectOutOfColliders(particle, this.colliderFrom, this.driftCentreFrom);
-            this.deflectOutOfColliders(particle, this.colliderTo, this.driftCentreTo);
-        }
+        this.projectHomes(this.homeFrom, this.colliderFrom, this.driftCentreFrom);
+        this.projectHomes(this.homeTo, this.colliderTo, this.driftCentreTo);
     }
 
-    private deflectOutOfColliders(
-        particle: number,
+    private projectHomes(
+        homes: Float64Array,
         colliders: Float64Array,
         centres: Float64Array
     ): void {
+        centres.set(homes);
+        this.capsuleScratch.set(colliders);
+        this.prepareCapsuleAxes();
+        for (let particle = 0; particle < this.particleCount; particle++) {
+            if (this.inverseMass[particle] !== 0) this.deflectOutOfColliders(particle, centres);
+        }
+    }
+
+    private deflectOutOfColliders(particle: number, centres: Float64Array): void {
         const offset = particle * 3;
         const tuning = this.tuningByBody[this.bodyOf[particle]];
         const clearanceBlend = tuning.targetClearanceBlend;
@@ -384,9 +399,9 @@ export class ParticleSolver {
             if (!this.colliderEnabled[collider]) continue;
             const start = collider * ParticleSolver.COLLIDER_STRIDE;
             const surface =
-                colliders[start + 6] + tuning.collisionThickness + tuning.targetClearance;
+                this.capsuleScratch[start + 6] + tuning.collisionThickness + tuning.targetClearance;
             const reach = surface + clearanceBlend;
-            const distanceSquared = this.capsuleDistanceSquared(colliders, start, x, y, z);
+            const distanceSquared = this.capsuleDistanceSquared(collider, x, y, z);
             if (distanceSquared >= reach * reach) continue;
             const distance = Math.sqrt(distanceSquared);
             const blend =
@@ -448,8 +463,11 @@ export class ParticleSolver {
         if (this.driftLimitsDirty) this.refreshDriftLimits();
         if (this.tetherLimitsDirty) this.refreshTetherLengths();
         if (this.colliderCount > 0) {
+            this.pushDriftCentresOutOfColliders();
             this.boundColliders();
             this.gatherCandidates(PHYSICS.solver.maxSpeed * seconds, carried);
+        } else {
+            this.inContact.fill(0, 0, this.particleCount);
         }
     }
 
@@ -529,7 +547,8 @@ export class ParticleSolver {
                 const z = this.position[offset + 2];
                 const firstCandidate = particle * this.colliderCapacity;
                 let margin = travel + this.tuningByBody[this.bodyOf[particle]].collisionThickness;
-                if (motion)
+                if (motion && motion.angle === 0) margin += moveLength;
+                else if (motion)
                     margin +=
                         moveLength +
                         motion.angle *
@@ -580,6 +599,16 @@ export class ParticleSolver {
         const moveX = motion.moveX / substeps;
         const moveY = motion.moveY / substeps;
         const moveZ = motion.moveZ / substeps;
+        if (motion.angle === 0) {
+            for (let particle = 0; particle < this.particleCount; particle++) {
+                if (this.inverseMass[particle] === 0) continue;
+                const offset = particle * 3;
+                this.position[offset] = originX + (this.position[offset] - originX) + moveX;
+                this.position[offset + 1] = originY + (this.position[offset + 1] - originY) + moveY;
+                this.position[offset + 2] = originZ + (this.position[offset + 2] - originZ) + moveZ;
+            }
+            return;
+        }
         for (let particle = 0; particle < this.particleCount; particle++) {
             if (this.inverseMass[particle] === 0) continue;
             const offset = particle * 3;
@@ -621,12 +650,27 @@ export class ParticleSolver {
             blend
         );
         ParticleSolver.lerpInto(
-            this.colliderNow,
+            this.capsuleScratch,
             this.colliderFrom,
             this.colliderTo,
             this.colliderCount * ParticleSolver.COLLIDER_STRIDE,
             blend
         );
+        this.prepareCapsuleAxes();
+    }
+
+    private prepareCapsuleAxes(): void {
+        const data = this.capsuleScratch;
+        for (let index = 0; index < this.colliderCount; index++) {
+            const start = index * ParticleSolver.COLLIDER_STRIDE;
+            const dx = data[start + 3] - data[start];
+            const dy = data[start + 4] - data[start + 1];
+            const dz = data[start + 5] - data[start + 2];
+            data[start + 3] = dx;
+            data[start + 4] = dy;
+            data[start + 5] = dz;
+            this.axisLengthSquared[index] = dx * dx + dy * dy + dz * dz;
+        }
     }
 
     private predict(stepSeconds: number, environment: ISolverEnvironment): void {
@@ -640,8 +684,9 @@ export class ParticleSolver {
                 this.predicted[offset + 2] = this.homeNow[offset + 2];
                 continue;
             }
-            const tuning = this.tuningByBody[this.bodyOf[particle]];
-            const decay = this.dampingDecay[this.bodyOf[particle]];
+            const body = this.bodyOf[particle];
+            const tuning = this.tuningByBody[body];
+            const decay = this.dampingDecay[body];
             const exposure = tuning.windExposure * this.hemShare[particle];
             const rx = this.position[offset] - environment.originX;
             const ry = this.position[offset + 1] - environment.originY;
@@ -754,11 +799,26 @@ export class ParticleSolver {
         }
     }
 
-    private collide(environment: ISolverEnvironment): void {
-        const floor =
-            environment.floorY === null
-                ? -Infinity
-                : environment.floorY + PHYSICS.solver.floorClearance;
+    private setFloorNormal(offset: number): void {
+        this.contactNormal[offset] = 0;
+        this.contactNormal[offset + 1] = 1;
+        this.contactNormal[offset + 2] = 0;
+    }
+
+    private collideWithFloor(floor: number): void {
+        for (let particle = 0; particle < this.particleCount; particle++) {
+            const offset = particle * 3;
+            if (this.inverseMass[particle] === 0 || !(this.predicted[offset + 1] < floor)) {
+                this.inContact[particle] = 0;
+                continue;
+            }
+            this.predicted[offset + 1] = floor;
+            this.setFloorNormal(offset);
+            this.inContact[particle] = 1;
+        }
+    }
+
+    private collide(floor: number): void {
         for (let particle = 0; particle < this.particleCount; particle++) {
             if (this.inverseMass[particle] === 0) continue;
             const offset = particle * 3;
@@ -768,19 +828,14 @@ export class ParticleSolver {
             let z = this.predicted[offset + 2];
             let touched = 0;
             const first = particle * this.colliderCapacity;
-            const last = this.colliderCount > 0 ? first + this.candidateCount[particle] : first;
-            for (let pass = 0; first < last && pass < PHYSICS.solver.collisionPasses; pass++)
+            const last = first + this.candidateCount[particle];
+            for (let pass = 0; first < last && pass < PHYSICS.solver.collisionPasses; pass++) {
+                let corrected = false;
                 for (let slot = first; slot < last; slot++) {
                     const colliderIndex = this.candidates[slot];
                     const collider = colliderIndex * ParticleSolver.COLLIDER_STRIDE;
-                    const surface = this.colliderNow[collider + 6] + thickness;
-                    const distanceSquared = this.capsuleDistanceSquared(
-                        this.colliderNow,
-                        collider,
-                        x,
-                        y,
-                        z
-                    );
+                    const surface = this.capsuleScratch[collider + 6] + thickness;
+                    const distanceSquared = this.capsuleDistanceSquared(colliderIndex, x, y, z);
                     if (distanceSquared >= surface * surface) continue;
                     const distance = Math.sqrt(distanceSquared);
                     let nx = 0;
@@ -798,12 +853,13 @@ export class ParticleSolver {
                     this.contactNormal[offset + 1] = ny;
                     this.contactNormal[offset + 2] = nz;
                     touched = 1;
+                    corrected = true;
                 }
+                if (!corrected) break;
+            }
             if (y < floor) {
                 y = floor;
-                this.contactNormal[offset] = 0;
-                this.contactNormal[offset + 1] = 1;
-                this.contactNormal[offset + 2] = 0;
+                this.setFloorNormal(offset);
                 touched = 1;
             }
             this.predicted[offset] = x;
@@ -813,20 +869,16 @@ export class ParticleSolver {
         }
     }
 
-    private capsuleDistanceSquared(
-        colliders: Float64Array,
-        collider: number,
-        x: number,
-        y: number,
-        z: number
-    ): number {
-        const ax = colliders[collider];
-        const ay = colliders[collider + 1];
-        const az = colliders[collider + 2];
-        const abx = colliders[collider + 3] - ax;
-        const aby = colliders[collider + 4] - ay;
-        const abz = colliders[collider + 5] - az;
-        const lengthSquared = abx * abx + aby * aby + abz * abz;
+    private capsuleDistanceSquared(index: number, x: number, y: number, z: number): number {
+        const collider = index * ParticleSolver.COLLIDER_STRIDE;
+        const data = this.capsuleScratch;
+        const ax = data[collider];
+        const ay = data[collider + 1];
+        const az = data[collider + 2];
+        const abx = data[collider + 3];
+        const aby = data[collider + 4];
+        const abz = data[collider + 5];
+        const lengthSquared = this.axisLengthSquared[index];
         let along =
             lengthSquared > ParticleSolver.DEGENERATE
                 ? ((x - ax) * abx + (y - ay) * aby + (z - az) * abz) / lengthSquared
@@ -843,6 +895,7 @@ export class ParticleSolver {
 
     private updateVelocities(stepSeconds: number): void {
         const maxSpeed = PHYSICS.solver.maxSpeed;
+        const maxSpeedSquared = maxSpeed * maxSpeed;
         for (let particle = 0; particle < this.particleCount; particle++) {
             const offset = particle * 3;
             if (this.inverseMass[particle] === 0) {
@@ -866,8 +919,7 @@ export class ParticleSolver {
                 vz = nz * separatingSpeed + (vz - nz * normalSpeed) * keep;
             }
             const speedSquared = vx * vx + vy * vy + vz * vz;
-            const scale =
-                speedSquared > maxSpeed * maxSpeed ? maxSpeed / Math.sqrt(speedSquared) : 1;
+            const scale = speedSquared > maxSpeedSquared ? maxSpeed / Math.sqrt(speedSquared) : 1;
             this.velocity[offset] = vx * scale;
             this.velocity[offset + 1] = vy * scale;
             this.velocity[offset + 2] = vz * scale;
@@ -893,7 +945,22 @@ export class ParticleSolver {
     }
 
     private endFrame(): void {
-        this.homeFrom.set(this.homeTo);
-        this.colliderFrom.set(this.colliderTo);
+        this.refreshActiveViews();
+        this.homeFrom.set(this.activeHomeTargets);
+        this.colliderFrom.set(this.activeColliderTargets);
+    }
+
+    private refreshActiveViews(): void {
+        if (this.activeParticleCount !== this.particleCount) {
+            this.activeParticleCount = this.particleCount;
+            this.activeHomeTargets = this.homeTo.subarray(0, this.particleCount * 3);
+        }
+        if (this.activeColliderCount !== this.colliderCount) {
+            this.activeColliderCount = this.colliderCount;
+            this.activeColliderTargets = this.colliderTo.subarray(
+                0,
+                this.colliderCount * ParticleSolver.COLLIDER_STRIDE
+            );
+        }
     }
 }
