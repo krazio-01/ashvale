@@ -151,7 +151,7 @@ function ParticleField<T>({
     useEffect(() => () => geometry.dispose(), [geometry]);
     useEffect(() => () => material.dispose(), [material]);
 
-    useFrame(() => advanceParticles(updateFrame, particles, animated));
+    useFrame(({ clock }) => advanceParticles(updateFrame, particles, animated, clock.elapsedTime));
 
     return <points geometry={geometry} material={material} frustumCulled={false} />;
 }
@@ -159,9 +159,10 @@ function ParticleField<T>({
 function advanceParticles<T>(
     updateFrame: UpdateParticles<T>,
     particles: readonly T[],
-    attribute: BufferAttribute
+    attribute: BufferAttribute,
+    elapsedSeconds: number
 ): void {
-    updateFrame(particles, attribute, performance.now() * 0.001);
+    updateFrame(particles, attribute, elapsedSeconds);
     attribute.needsUpdate = true;
 }
 

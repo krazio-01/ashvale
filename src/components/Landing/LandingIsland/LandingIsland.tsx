@@ -10,9 +10,10 @@ import {
     Group,
     LoopOnce,
     LoopRepeat,
+    Mesh,
     Vector3,
 } from "three";
-import type { AnimationAction, Vector3Tuple } from "three";
+import type { AnimationAction, Object3D, Vector3Tuple } from "three";
 import { useFrame, useThree } from "@react-three/fiber";
 import type { ThreeEvent } from "@react-three/fiber";
 import {
@@ -20,8 +21,13 @@ import {
     disposeModelTemplate,
     disposeSkinnedModel,
 } from "@/world/assets/AssetLibrary";
-import { flattenForInstancing, prepareSkinnedModel } from "@/world/assets/ModelPreparation";
+import {
+    flattenForInstancing,
+    prepareSkinnedModel,
+    toClipLibrary,
+} from "@/world/assets/ModelPreparation";
 import { MaterialLibrary } from "@/world/assets/MaterialLibrary";
+import { ShaderWarmer } from "@/world/ShaderWarmer";
 import { store } from "@/store/store";
 import { worldTierOf } from "@/store/settingsSlice";
 import { FractalNoise } from "@/lib/noise";
@@ -31,12 +37,14 @@ import {
     FULL_TURN,
     pickRandom,
     randomPointInDisc,
+    runSliced,
     valueInRange,
 } from "@/lib/helpers";
 import { stitchRings } from "@/lib/meshes";
 import { LANDING_ISLAND, LANDING_CHARACTER, LANDING_PROPS } from "@/constants/ui";
 import { PLAYER_ASSETS, CLIP } from "@/constants/characters";
 import { PLAYER } from "@/constants/player";
+import { WORLD_BUILD } from "@/constants/world";
 import type { IModelTemplate, ISkinnedModel } from "@/types/world";
 import type { IThemeEnvironment } from "@/types/themes";
 import type { IVector3 } from "@/types/physics";
@@ -64,6 +72,7 @@ interface ILandingModels {
 const LandingIsland = ({ environment }: { environment: IThemeEnvironment }) => {
     const renderer = useThree((state) => state.gl);
     const scene = useThree((state) => state.scene);
+    const camera = useThree((state) => state.camera);
     const islandScene = useMemo(() => buildIslandScene(environment), [environment]);
     const materialLibrary = useMemo(() => new MaterialLibrary(), []);
     const [{ propTemplates, character }, setModels] = useState<ILandingModels>({
@@ -83,19 +92,44 @@ const LandingIsland = ({ environment }: { environment: IThemeEnvironment }) => {
 
     useEffect(() => {
         const loader = createGltfLoader(renderer);
-        let isCancelled = false;
+        const controller = new AbortController();
         const templates = new Map<string, IModelTemplate>();
         let loadedModel: ISkinnedModel | null = null;
+
+        const warmShaders = (root: Object3D) =>
+            ShaderWarmer.warm(
+                renderer,
+                root,
+                camera,
+                scene,
+                controller.signal,
+                ShaderWarmer.shadowVariantsFor(store.getState().settings.values)
+            );
 
         const loadProps = async () => {
             await Promise.all(
                 [...new Set(LANDING_PROPS.modelPaths)].map(async (modelPath) => {
                     const gltf = await loader.loadAsync(modelPath);
-                    if (!isCancelled)
-                        templates.set(modelPath, flattenForInstancing(gltf.scene, materialLibrary));
+                    if (controller.signal.aborted) {
+                        loader.discard(modelPath, gltf);
+                        return loader.sweep();
+                    }
+                    loader.hold(modelPath, gltf);
+                    templates.set(modelPath, flattenForInstancing(gltf.scene, materialLibrary));
                 })
             );
-            if (!isCancelled) setModels((current) => ({ ...current, propTemplates: templates }));
+            if (controller.signal.aborted) return;
+            const warmRoot = new Group();
+            for (const template of templates.values())
+                for (const part of template.parts) {
+                    const mesh = new Mesh(part.geometry, part.material);
+                    mesh.castShadow = true;
+                    mesh.receiveShadow = true;
+                    warmRoot.add(mesh);
+                }
+            await warmShaders(warmRoot);
+            controller.signal.throwIfAborted();
+            setModels((current) => ({ ...current, propTemplates: templates }));
         };
 
         const loadCharacter = async () => {
@@ -103,20 +137,34 @@ const LandingIsland = ({ environment }: { environment: IThemeEnvironment }) => {
                 loader.loadAsync(PLAYER_ASSETS.modelPath),
                 Promise.all(PLAYER_ASSETS.clipLibraryPaths.map((path) => loader.loadAsync(path))),
             ]);
-            if (isCancelled) return;
-            loadedModel = prepareSkinnedModel(gltf, clipLibraries, materialLibrary);
+            if (controller.signal.aborted) {
+                loader.discard(PLAYER_ASSETS.modelPath, gltf);
+                return loader.sweep();
+            }
+            loader.hold(PLAYER_ASSETS.modelPath, gltf);
+            loadedModel = await runSliced(
+                prepareSkinnedModel(gltf, clipLibraries.map(toClipLibrary), materialLibrary),
+                WORLD_BUILD.sliceMs,
+                controller.signal
+            );
+            await warmShaders(loadedModel.scene);
+            controller.signal.throwIfAborted();
             setModels((current) => ({ ...current, character: loadedModel }));
         };
 
-        void loadProps();
-        void loadCharacter();
+        const rethrowUnlessAborted = (error: unknown) => {
+            if (!controller.signal.aborted) throw error;
+        };
+        void loadProps().catch(rethrowUnlessAborted);
+        void loadCharacter().catch(rethrowUnlessAborted);
 
         return () => {
-            isCancelled = true;
+            controller.abort();
             templates.forEach(disposeModelTemplate);
             if (loadedModel) disposeSkinnedModel(loadedModel);
+            loader.releaseAll();
         };
-    }, [materialLibrary, renderer]);
+    }, [materialLibrary, renderer, camera, scene]);
 
     useEffect(() => () => materialLibrary.dispose(), [materialLibrary]);
     useEffect(() => () => islandScene.geometry.dispose(), [islandScene]);
@@ -246,7 +294,7 @@ const LandingCharacterMesh = ({
 
     const handlePointerOut = () => showHover(false);
 
-    useFrame((_, deltaSeconds) => {
+    useFrame(({ clock }, deltaSeconds) => {
         mixerRef.current?.update(deltaSeconds);
 
         const bounceGroup = bounceGroupRef.current;
@@ -255,7 +303,7 @@ const LandingCharacterMesh = ({
         if (!isHovered.current && bounceGroup.scale.x === 1) return;
         const bounce = isHovered.current
             ? 1 +
-              Math.sin(performance.now() * 0.001 * LANDING_CHARACTER.hoverBounceSpeed) *
+              Math.sin(clock.elapsedTime * LANDING_CHARACTER.hoverBounceSpeed) *
                   LANDING_CHARACTER.hoverBounceAmplitude
             : 1;
         bounceGroup.scale.setScalar(bounce);

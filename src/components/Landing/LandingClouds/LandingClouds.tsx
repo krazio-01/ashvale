@@ -118,18 +118,34 @@ function reorderPuffs(
         const { x, y, z } = puffs[index];
         field.depths[index] = x * depthPerX + y * forward.y + z * depthPerZ;
     }
-    field.order.sort(field.byDepth);
-    let changed = false;
-    for (let slot = 0; slot < field.order.length; slot += 1) {
-        if (field.shown[slot] === field.order[slot]) continue;
-        field.shown[slot] = field.order[slot];
-        field.mesh.instanceMatrix.array.set(
-            field.matrices.subarray(field.order[slot] * 16, field.order[slot] * 16 + 16),
-            slot * 16
-        );
-        changed = true;
+    const { order, shown, matrices } = field;
+    order.sort(field.byDepth);
+    const instanceArray = field.mesh.instanceMatrix.array;
+    let firstChange = order.length;
+    let lastChange = -1;
+    for (let slot = 0; slot < order.length; slot += 1) {
+        const puffIndex = order[slot];
+        if (shown[slot] === puffIndex) continue;
+        shown[slot] = puffIndex;
+        const source = puffIndex * 16;
+        const target = slot * 16;
+        for (let element = 0; element < 16; element += 1) {
+            instanceArray[target + element] = matrices[source + element];
+        }
+        if (firstChange > slot) firstChange = slot;
+        lastChange = slot;
     }
-    if (changed) field.mesh.instanceMatrix.needsUpdate = true;
+    if (lastChange < 0) return;
+    const attribute = field.mesh.instanceMatrix;
+    const start = firstChange * 16;
+    const end = (lastChange + 1) * 16;
+    const pending = attribute.updateRanges[0];
+    if (pending) {
+        const last = Math.max(end, pending.start + pending.count);
+        pending.start = Math.min(start, pending.start);
+        pending.count = last - pending.start;
+    } else attribute.addUpdateRange(start, end - start);
+    attribute.needsUpdate = true;
 }
 
 function buildCloudField(puffs: readonly ICloudPuff[]): ICloudField {
@@ -142,6 +158,7 @@ function buildCloudField(puffs: readonly ICloudPuff[]): ICloudField {
         }),
         puffs.length
     );
+    mesh.instanceMatrix.onUpload(() => mesh.instanceMatrix.clearUpdateRanges());
     const matrices = new Float32Array(puffs.length * 16);
     const matrix = new Matrix4();
     for (const [index, puff] of puffs.entries()) {
