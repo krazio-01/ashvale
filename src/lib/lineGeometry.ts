@@ -1,8 +1,6 @@
 import type { Vector2Tuple } from "three";
 import { clamp, smoothCurveValue, horizontalDistance, type IPlanarPoint } from "@/lib/helpers";
 
-const SEGMENT_POINT: Vector2Tuple = [0, 0];
-
 export interface ISegmentFrame {
     alongX: number;
     alongZ: number;
@@ -37,12 +35,12 @@ export function segmentProjectionRatio(
     toX: number,
     toZ: number
 ): number {
-    const spanX = toX - fromX;
-    const spanZ = toZ - fromZ;
-    const spanLengthSquared = spanX * spanX + spanZ * spanZ;
-    return spanLengthSquared > 0
-        ? clamp(((pointX - fromX) * spanX + (pointZ - fromZ) * spanZ) / spanLengthSquared, 0, 1)
-        : 0;
+    return projectionRatio(pointX - fromX, pointZ - fromZ, toX - fromX, toZ - fromZ);
+}
+
+function projectionRatio(offsetX: number, offsetZ: number, spanX: number, spanZ: number): number {
+    const lengthSquared = spanX * spanX + spanZ * spanZ;
+    return lengthSquared > 0 ? clamp((offsetX * spanX + offsetZ * spanZ) / lengthSquared, 0, 1) : 0;
 }
 
 export function closestPointOnSegment(
@@ -54,9 +52,11 @@ export function closestPointOnSegment(
     toZ: number,
     target: Vector2Tuple
 ): Vector2Tuple {
-    const along = segmentProjectionRatio(pointX, pointZ, fromX, fromZ, toX, toZ);
-    target[0] = fromX + along * (toX - fromX);
-    target[1] = fromZ + along * (toZ - fromZ);
+    const spanX = toX - fromX;
+    const spanZ = toZ - fromZ;
+    const along = projectionRatio(pointX - fromX, pointZ - fromZ, spanX, spanZ);
+    target[0] = fromX + along * spanX;
+    target[1] = fromZ + along * spanZ;
     return target;
 }
 
@@ -68,9 +68,11 @@ function distanceToSegmentSquared(
     toX: number,
     toZ: number
 ): number {
-    closestPointOnSegment(pointX, pointZ, fromX, fromZ, toX, toZ, SEGMENT_POINT);
-    const gapX = pointX - SEGMENT_POINT[0];
-    const gapZ = pointZ - SEGMENT_POINT[1];
+    const spanX = toX - fromX;
+    const spanZ = toZ - fromZ;
+    const along = projectionRatio(pointX - fromX, pointZ - fromZ, spanX, spanZ);
+    const gapX = pointX - (fromX + along * spanX);
+    const gapZ = pointZ - (fromZ + along * spanZ);
 
     return gapX * gapX + gapZ * gapZ;
 }
@@ -99,14 +101,18 @@ export function distanceToPolylineSquared(
     pointZ: number,
     points: readonly Vector2Tuple[]
 ): number {
+    if (points.length < 2) return Infinity;
     let nearest = Infinity;
+    let [fromX, fromZ] = points[0];
     for (let index = 1; index < points.length; index += 1) {
-        const [fromX, fromZ] = points[index - 1];
         const [toX, toZ] = points[index];
         nearest = Math.min(
             nearest,
             distanceToSegmentSquared(pointX, pointZ, fromX, fromZ, toX, toZ)
         );
+        if (nearest === 0) return 0;
+        fromX = toX;
+        fromZ = toZ;
     }
     return nearest;
 }
@@ -153,7 +159,6 @@ export function resampleSmoothPath<Point extends IPlanarPoint, Output>(
 
     const last = points[points.length - 1];
     if (last) resampled.push(copyLastPoint(last));
-
     return resampled;
 }
 
@@ -206,15 +211,19 @@ export function segmentFrame(
 }
 
 export function nearestPointIndexOf(points: readonly IPlanarPoint[], x: number, z: number): number {
-    let nearest = -1;
+    let nearestIndex = -1;
     let nearestDistance = Infinity;
     for (let index = 0; index < points.length; index += 1) {
-        const distance = (points[index].x - x) ** 2 + (points[index].z - z) ** 2;
+        const point = points[index];
+        const gapX = point.x - x;
+        const gapZ = point.z - z;
+        const distance = gapX * gapX + gapZ * gapZ;
         if (distance >= nearestDistance) continue;
-        nearest = index;
+        if (distance === 0) return index;
+        nearestIndex = index;
         nearestDistance = distance;
     }
-    return nearest;
+    return nearestIndex;
 }
 
 export function segmentCrossingShare(
@@ -236,8 +245,9 @@ export function segmentCrossingShare(
     const gapX = otherFromX - fromX;
     const gapZ = otherFromZ - fromZ;
     const share = (gapX * otherZ - gapZ * otherX) / denominator;
+    if (!(share >= 0 && share <= 1)) return null;
     const otherShare = (gapX * spanZ - gapZ * spanX) / denominator;
-    return share >= 0 && share <= 1 && otherShare >= 0 && otherShare <= 1 ? share : null;
+    return otherShare >= 0 && otherShare <= 1 ? share : null;
 }
 
 export function yawFrame(yaw: number): ISegmentFrame {

@@ -30,6 +30,7 @@ export class BoneMath {
         swing: new Quaternion(),
         endRotation: new Quaternion(),
     };
+    private static readonly chain: Object3D[] = [];
 
     static findBones(model: Object3D, names: readonly string[]): Object3D[] {
         const bones: Object3D[] = [];
@@ -80,7 +81,6 @@ export class BoneMath {
         if (bone.parent) BoneMath.worldRotation(bone.parent, parent).invert();
         else parent.identity();
         bone.quaternion.multiplyQuaternions(parent, world);
-        bone.updateMatrixWorld(true);
     }
 
     private static rotateInWorld(bone: Object3D, rotation: Quaternion): void {
@@ -90,12 +90,31 @@ export class BoneMath {
         );
     }
 
+    private static updateChain(from: Object3D, to: Object3D | null): void {
+        const { chain } = BoneMath;
+        for (let bone = to; bone && bone !== from; bone = bone.parent) chain.push(bone);
+        from.updateWorldMatrix(false, false);
+        for (let bone = chain.pop(); bone; bone = chain.pop()) bone.updateWorldMatrix(false, false);
+    }
+
+    private static updateBranches(from: Object3D, to: Object3D): void {
+        to.updateMatrixWorld(true);
+        for (
+            let bone = to, parent = to.parent;
+            parent && bone !== from;
+            bone = parent, parent = parent.parent
+        )
+            for (const sibling of parent.children)
+                if (sibling !== bone) sibling.updateMatrixWorld(true);
+    }
+
     static rotateByRotationVector(bone: Object3D, turn: Vector3): void {
         const angle = turn.length();
         if (angle < PROCEDURAL_EPSILON.turnRadians) return;
         const { turn: turnRotation, turnAxis } = BoneMath.rotation;
         turnRotation.setFromAxisAngle(turnAxis.copy(turn).divideScalar(angle), angle);
         BoneMath.rotateInWorld(bone, turnRotation);
+        bone.updateMatrixWorld(true);
     }
 
     static solveLimbIk(
@@ -142,6 +161,7 @@ export class BoneMath {
         from.normalize();
         swing.setFromUnitVectors(from, bent);
         BoneMath.rotateInWorld(upper, swing);
+        BoneMath.updateChain(upper, end);
 
         BoneMath.worldPosition(lower, joint);
         BoneMath.worldPosition(end, tip);
@@ -149,7 +169,9 @@ export class BoneMath {
         to.copy(root).addScaledVector(reach, distance).sub(joint).normalize();
         swing.setFromUnitVectors(from, to);
         BoneMath.rotateInWorld(lower, swing);
+        BoneMath.updateChain(lower, end.parent);
 
         BoneMath.setWorldRotation(end, BoneMath.limb.endRotation);
+        BoneMath.updateBranches(upper, end);
     }
 }

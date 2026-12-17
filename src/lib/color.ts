@@ -55,33 +55,44 @@ export function blendColors(fromHex: string, toHex: string, ratio: number): stri
     return `#${blended.getHexString()}`;
 }
 
-export function shiftColorPerceptual(
-    hex: string,
-    { hueShift, saturationScale, lightnessShift }: IColorShift
-): string {
-    const [lightness, greenRed, blueYellow] = oklabOf(hex);
-    const hue = Math.atan2(blueYellow, greenRed) + hueShift * FULL_TURN;
-    const chroma = Math.hypot(greenRed, blueYellow) * saturationScale;
-
-    return oklabToHex(
-        clamp(lightness + lightnessShift, 0, 1),
-        chroma * Math.cos(hue),
-        chroma * Math.sin(hue)
-    );
+export function shiftColorPerceptual(hex: string, shift: IColorShift): string {
+    return `#${perceptuallyShiftedColor(hex, shift).getHexString()}`;
 }
 
 export function shiftedColor(hex: string, shift: IColorShift): Color {
-    return new Color(shiftColorPerceptual(hex, shift));
+    const color = perceptuallyShiftedColor(hex, shift);
+    return color.setHex(color.getHex());
+}
+
+function perceptuallyShiftedColor(
+    hex: string,
+    { hueShift, saturationScale, lightnessShift }: IColorShift
+): Color {
+    const lab = toOklab(hex);
+    const { x: lightness, y: greenRed, z: blueYellow } = lab;
+    const hue = Math.atan2(blueYellow, greenRed) + hueShift * FULL_TURN;
+    const chroma = Math.hypot(greenRed, blueYellow) * saturationScale;
+
+    return colorFromOklab(
+        lab.set(
+            clamp(lightness + lightnessShift, 0, 1),
+            chroma * Math.cos(hue),
+            chroma * Math.sin(hue)
+        )
+    );
 }
 
 export function oklabOf(hex: string): [number, number, number] {
+    const { x, y, z } = toOklab(hex);
+    return [x, y, z];
+}
+
+function toOklab(hex: string): Vector3 {
     const { r, g, b } = new Color(hex);
     const cone = new Vector3(r, g, b).applyMatrix3(OKLAB_MATRICES.linearToCone);
-    const { x, y, z } = cone
+    return cone
         .set(Math.cbrt(cone.x), Math.cbrt(cone.y), Math.cbrt(cone.z))
         .applyMatrix3(OKLAB_MATRICES.coneToLab);
-
-    return [x, y, z];
 }
 
 export function tintKeepingLightness(
@@ -90,24 +101,23 @@ export function tintKeepingLightness(
     strength: number,
     lightnessShift: number
 ): string {
-    const [lightness, greenRed, blueYellow] = oklabOf(hex);
-    const [, tintGreenRed, tintBlueYellow] = oklabOf(tintHex);
+    const lab = toOklab(hex);
+    const tint = toOklab(tintHex);
     const blend = clamp(strength, 0, 1);
 
-    return oklabToHex(
-        clamp(lightness + lightnessShift, 0, 1),
-        lerp(greenRed, tintGreenRed, blend),
-        lerp(blueYellow, tintBlueYellow, blend)
+    lab.set(
+        clamp(lab.x + lightnessShift, 0, 1),
+        lerp(lab.y, tint.y, blend),
+        lerp(lab.z, tint.z, blend)
     );
+    return `#${colorFromOklab(lab).getHexString()}`;
 }
 
-function oklabToHex(lightness: number, greenRed: number, blueYellow: number): string {
-    const cone = new Vector3(lightness, greenRed, blueYellow).applyMatrix3(
-        OKLAB_MATRICES.labToCone
-    );
+function colorFromOklab(lab: Vector3): Color {
+    const cone = lab.applyMatrix3(OKLAB_MATRICES.labToCone);
     const { x, y, z } = cone
         .set(cone.x ** 3, cone.y ** 3, cone.z ** 3)
         .applyMatrix3(OKLAB_MATRICES.coneToLinear);
 
-    return `#${new Color(clamp(x, 0, 1), clamp(y, 0, 1), clamp(z, 0, 1)).getHexString()}`;
+    return new Color(clamp(x, 0, 1), clamp(y, 0, 1), clamp(z, 0, 1));
 }
