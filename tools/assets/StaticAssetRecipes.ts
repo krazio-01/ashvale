@@ -6,7 +6,7 @@ import type {
     ISculptRecipe,
     IScanRecipe,
     IImportedRecipe,
-} from "./AssetManifest";
+} from "./manifest/AssetManifest";
 
 export const ALL_MESHES = "*";
 

@@ -22,7 +22,7 @@ import type {
     IResolvedImportedRecipe,
     IResolvedKitRecipe,
     IResolvedScanRecipe,
-} from "./AssetManifest";
+} from "./manifest/AssetManifest";
 import type { ISharedTuning } from "./PipelineTuning";
 import { VALIDATION_LIMITS, type BuildValidator } from "./AssetValidation";
 

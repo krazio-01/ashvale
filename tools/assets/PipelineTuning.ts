@@ -1,4 +1,4 @@
-import type { CharacterRole } from "./AssetManifest";
+import type { CharacterRole } from "./manifest/AssetManifest";
 
 const SHARED_TUNING = {
     unwrap: { padding: 6, iterations: 2 },
