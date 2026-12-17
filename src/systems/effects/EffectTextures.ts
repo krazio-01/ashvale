@@ -36,14 +36,20 @@ type ShapeTexel = (across: number, along: number, texel: IShapeTexel) => void;
 
 export function createShapeTexture(size: number, texelAt: ShapeTexel): DataTexture {
     const pixels = new Uint8Array(size * size * 4);
+    const columns = Float64Array.from({ length: size }, (_, x) => Math.abs((x + 0.5) / size - 0.5));
     const texel: IShapeTexel = { shade: 0, alpha: 0 };
-    for (let y = 0; y < size; y += 1)
+    for (let y = 0; y < size; y += 1) {
+        const along = (y + 0.5) / size;
         for (let x = 0; x < size; x += 1) {
-            texelAt(Math.abs((x + 0.5) / size - 0.5), (y + 0.5) / size, texel);
+            texelAt(columns[x], along, texel);
+            const shade = Math.round(texel.shade * 255);
             const offset = (y * size + x) * 4;
-            pixels.fill(Math.round(texel.shade * 255), offset, offset + 3);
+            pixels[offset] = shade;
+            pixels[offset + 1] = shade;
+            pixels[offset + 2] = shade;
             pixels[offset + 3] = Math.round(texel.alpha * 255);
         }
+    }
     const texture = new DataTexture(pixels, size, size, RGBAFormat);
     texture.colorSpace = SRGBColorSpace;
     texture.magFilter = LinearFilter;
