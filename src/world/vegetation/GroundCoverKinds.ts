@@ -144,6 +144,7 @@ export abstract class GroundCoverKind {
                 coverFloorShare: { value: thinning.floorShare },
                 coverFadeStart: { value: thinning.fadeStart },
                 coverRankFadeWidth: { value: thinning.rankFadeWidth },
+                coverNearReach: { value: thinning.detail.reach },
             },
         };
     }
@@ -194,8 +195,6 @@ export abstract class GroundCoverKind {
 class GrassKind extends GroundCoverKind {
     private static readonly BLADE_SEED = 99;
 
-    private static readonly RANDOMS_PER_BLADE = 8;
-
     readonly id = "grass-field";
     readonly cellSpacing = GRASS.shape.patchSpan;
     readonly paintsFloor = true;
@@ -205,7 +204,6 @@ class GrassKind extends GroundCoverKind {
     protected readonly shaders = GRASS_SHADERS;
 
     buildCluster({ detail: segments, drawnShare }: ICoverBand): IGroundCoverCluster {
-        const { RANDOMS_PER_BLADE } = GrassKind;
         const patchArea = (GRASS.shape.patchSpan / SCALE.unitsPerMetre) ** 2;
         const fullBladeCount = Math.round(GRASS.shape.bladesPerSquareMetre * patchArea);
         const bladeCount = Math.ceil(fullBladeCount * drawnShare);
@@ -223,30 +221,44 @@ class GrassKind extends GroundCoverKind {
                 ? new Uint32Array(bladeCount * indicesPerBlade)
                 : new Uint16Array(bladeCount * indicesPerBlade);
         const nextRandom = createSeededRandom(GrassKind.BLADE_SEED);
-        const bladeRandoms = new Float32Array(RANDOMS_PER_BLADE);
-        const bladeDataRandoms = bladeRandoms.subarray(0, 4);
-        const bladeTraitRandoms = bladeRandoms.subarray(4);
         const halfWidth = 0.5;
+        for (let row = 0; row < segments; row += 1) {
+            const left = row * 6;
+            positions[left] = -halfWidth;
+            positions[left + 3] = halfWidth;
+            positions[left + 1] = positions[left + 4] = row / segments;
+            normals[left + 1] = normals[left + 4] = 1;
+        }
+        const tip = segments * 6 + 1;
+        positions[tip] = normals[tip] = 1;
+        for (let filled = verticesPerBlade * 3; filled < positions.length; filled *= 2) {
+            positions.copyWithin(filled, 0, filled);
+            normals.copyWithin(filled, 0, filled);
+        }
 
         for (let bladeNumber = 0; bladeNumber < bladeCount; bladeNumber += 1) {
             const firstVertex = bladeNumber * verticesPerBlade;
-            for (let draw = 0; draw < RANDOMS_PER_BLADE; draw += 1)
-                bladeRandoms[draw] = nextRandom();
-            bladeRanks.fill(
-                (bladeNumber + 0.5) / fullBladeCount,
-                firstVertex,
-                firstVertex + verticesPerBlade
-            );
-
-            for (let vertex = 0; vertex < verticesPerBlade; vertex += 1) {
-                const row = Math.floor(vertex / 2);
-                const isTip = vertex === verticesPerBlade - 1;
-                const position = (firstVertex + vertex) * 3;
-                positions[position] = isTip ? 0 : vertex % 2 === 0 ? -halfWidth : halfWidth;
-                positions[position + 1] = isTip ? 1 : row / segments;
-                normals[position + 1] = 1;
-                bladeData.set(bladeDataRandoms, (firstVertex + vertex) * 4);
-                bladeTraits.set(bladeTraitRandoms, (firstVertex + vertex) * 4);
+            const endVertex = firstVertex + verticesPerBlade;
+            const rank = (bladeNumber + 0.5) / fullBladeCount;
+            const dataX = nextRandom();
+            const dataY = nextRandom();
+            const dataZ = nextRandom();
+            const dataW = nextRandom();
+            const traitX = nextRandom();
+            const traitY = nextRandom();
+            const traitZ = nextRandom();
+            const traitW = nextRandom();
+            for (let vertex = firstVertex; vertex < endVertex; vertex += 1) {
+                const offset = vertex * 4;
+                bladeData[offset] = dataX;
+                bladeData[offset + 1] = dataY;
+                bladeData[offset + 2] = dataZ;
+                bladeData[offset + 3] = dataW;
+                bladeTraits[offset] = traitX;
+                bladeTraits[offset + 1] = traitY;
+                bladeTraits[offset + 2] = traitZ;
+                bladeTraits[offset + 3] = traitW;
+                bladeRanks[vertex] = rank;
             }
 
             const firstIndex = bladeNumber * indicesPerBlade;

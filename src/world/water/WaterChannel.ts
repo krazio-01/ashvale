@@ -119,7 +119,7 @@ export class WaterChannel {
 
         const cellEnd = cells.endOf(cell);
 
-        let nearestDistance = Infinity;
+        let nearestDistanceSquared = Infinity;
         let nearestSegment = -1;
         let nearestTravelRatio = 0;
 
@@ -136,20 +136,20 @@ export class WaterChannel {
                 0,
                 1
             );
-            const distance = Math.hypot(
-                localX - startX - reachX * travelRatio,
-                localZ - startZ - reachZ * travelRatio
-            );
+            const offsetX = localX - startX - reachX * travelRatio;
+            const offsetZ = localZ - startZ - reachZ * travelRatio;
+            const distanceSquared = offsetX * offsetX + offsetZ * offsetZ;
 
-            if (distance >= nearestDistance) continue;
+            if (distanceSquared >= nearestDistanceSquared) continue;
 
-            nearestDistance = distance;
+            nearestDistanceSquared = distanceSquared;
             nearestSegment = segment;
             nearestTravelRatio = travelRatio;
         }
 
         if (nearestSegment < 0) return reading;
 
+        const nearestDistance = Math.sqrt(nearestDistanceSquared);
         const halfWidth = lerp(
             this.fromHalfWidth[nearestSegment],
             this.toHalfWidth[nearestSegment],

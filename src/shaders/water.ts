@@ -1,5 +1,6 @@
 import { SHARED_GLSL, glslFloat } from "@/shaders/sharedGlsl";
 import { WATER_SURFACE } from "@/constants/world";
+import { FULL_TURN } from "@/lib/helpers";
 
 const WATER_FLOW_PHASES_GLSL = `
     vec3 flowPhasesAt(vec2 streamCoord) {
@@ -123,7 +124,7 @@ export const WATER_FRAGMENT_SHADER = `
             for (int i = -1; i <= 1; i++) {
                 vec2 g = vec2(float(i), float(j));
                 vec2 o = hashPair(n + g);
-                o = 0.5 + 0.35 * sin(time * 1.5 + 6.2831 * o);
+                o = 0.5 + 0.35 * sin(time * 1.5 + ${glslFloat(FULL_TURN)} * o);
                 vec2 r = g + o - f;
                 float d = dot(r, r);
                 if (d < md) md = d;
