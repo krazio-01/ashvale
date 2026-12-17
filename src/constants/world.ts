@@ -1,6 +1,5 @@
 import { range } from "@/lib/helpers";
 import {
-    CorridorClimbStyle,
     type DangerCrossingKind,
     type ILookBudget,
     type IGroundSurfaceRow,
@@ -12,7 +11,6 @@ import {
     type OccupantKind,
     type StampRole,
 } from "@/types/world";
-import type { RegionPurpose } from "@/types/realm";
 export const VIEW_DISTANCE = 700;
 
 export const SCALE = {
@@ -21,8 +19,10 @@ export const SCALE = {
     humanHeightMetres: 1.78,
 };
 
+const WIND_HEADING = 0.95;
+
 export const WIND = {
-    heading: 0.95,
+    direction: { x: Math.sin(WIND_HEADING), z: Math.cos(WIND_HEADING) },
     gust: { speed: 3.2, wavelengths: range(metresToUnits(4.5), metresToUnits(17)), seed: 41 },
     sway: 0.45,
     flutter: 0.15,
@@ -47,7 +47,6 @@ export const GATE_RULES = {
     openSeconds: 1.5,
     switchSocket: "light",
     apronMetres: 10,
-    extraWallRises: 2,
     strikesToBreak: 3,
     strikeReachMetres: 1,
 };
@@ -61,7 +60,6 @@ export const WALL_RUN = {
 export const GAP_CROSSING = {
     kinds: ["gorgeLedge", "collapsingBridge"] satisfies DangerCrossingKind[],
     spanOfSprintJump: 1.4,
-    flankOfSprintJump: 1.2,
     apronMetres: 6,
     laneMetres: 4,
     supportReachMarginUnits: 4,
@@ -138,9 +136,10 @@ export const WORLD = {
     up: { x: 0, y: 1, z: 0 },
 };
 
+export const GRAVITY_MAGNITUDE = Math.abs(WORLD.gravity);
+
 export const WORLD_BUILD = {
     sliceMs: 8,
-    usesWorldPlan: true,
 };
 
 export const MAX_SMALL_INDEX_VERTEX_COUNT = 65535;
@@ -160,12 +159,6 @@ export const COLLISION_GROUPS = {
     obstacleProbe: (COLLISION_LAYERS.all << 16) | COLLISION_LAYERS.all,
     sightLine: (COLLISION_LAYERS.all << 16) | COLLISION_LAYERS.world,
 };
-
-const SEAL_CROWN_METRES = 0.9;
-
-const SEAL_GROWTH_METRES = 2;
-
-const SEAL_GROWTH_WAVELENGTH_METRES = 20;
 
 const WALL_RUN_GROWTH_METRES = 0.75;
 
@@ -221,9 +214,6 @@ const PIT_RELIEF: IStampRelief = {
 const PLAIN_STAMP_STYLE: IStampStyle = {
     profile: "ramp",
     opensTraversal: false,
-    onlyRaises: false,
-    isMassif: false,
-    isShapeless: false,
     growthMetres: 0,
     growthWavelengthMetres: 0,
     cornerMetres: 0,
@@ -240,7 +230,6 @@ export const STAMP_STYLE: Record<StampRole, IStampStyle> = {
         growthWavelengthMetres: WALL_RUN_GROWTH_WAVELENGTH_METRES,
         cornerMetres: WALL_RUN_CORNER_METRES,
     },
-    linkGrade: PLAIN_STAMP_STYLE,
     wallRunFace: {
         ...PLAIN_STAMP_STYLE,
         profile: "wall",
@@ -249,29 +238,6 @@ export const STAMP_STYLE: Record<StampRole, IStampStyle> = {
         cornerMetres: WALL_RUN_CORNER_METRES,
         crownMetres: WALL_RUN_CROWN_METRES,
     },
-    corridorBank: {
-        ...PLAIN_STAMP_STYLE,
-        profile: "wall",
-        opensTraversal: true,
-        onlyRaises: true,
-    },
-    sealRing: {
-        ...PLAIN_STAMP_STYLE,
-        profile: "wall",
-        onlyRaises: true,
-        isMassif: true,
-        crownMetres: SEAL_CROWN_METRES,
-    },
-    sealTier: {
-        ...PLAIN_STAMP_STYLE,
-        profile: "wall",
-        onlyRaises: true,
-        isMassif: true,
-        growthMetres: SEAL_GROWTH_METRES,
-        growthWavelengthMetres: SEAL_GROWTH_WAVELENGTH_METRES,
-        crownMetres: SEAL_CROWN_METRES,
-    },
-    gateOpening: { ...PLAIN_STAMP_STYLE, opensTraversal: true, isShapeless: true },
     crossingGap: {
         ...PLAIN_STAMP_STYLE,
         profile: "wall",
@@ -281,7 +247,6 @@ export const STAMP_STYLE: Record<StampRole, IStampStyle> = {
         cornerMetres: PIT_CORNER_METRES,
         relief: PIT_RELIEF,
     },
-    crossingFlank: { ...PLAIN_STAMP_STYLE, profile: "wall" },
 };
 
 export const EYE_SPOTS = {
@@ -295,11 +260,6 @@ const LOOK_BUDGET_HEADROOM = 1.2;
 export const LOOK_BUDGETS: Record<LookKind, ILookBudget> = {
     crossingGap: withLookHeadroom({ nearTriangles: 43_884, farTriangles: 26_124, instances: 72 }),
     stairs: withLookHeadroom({ nearTriangles: 87_300, farTriangles: 72_180, instances: 259 }),
-};
-
-export const SEALED_ROOM_STYLES: Partial<Record<RegionPurpose, CorridorClimbStyle>> = {
-    secretPath: CorridorClimbStyle.Hidden,
-    puzzle: CorridorClimbStyle.Gated,
 };
 
 export const FLOOR_RELIEF_HEIGHTS = { standIn: 0.5, woodland: 0.6 };
@@ -322,7 +282,6 @@ export const TERRAIN = {
     wallRunSteepNormalY: 0.5,
     wallRunEdgeSlope: 0.25,
     wallRunClearance: metresToUnits(2),
-    reliefWidthSteps: 4,
     stampRefinement: {
         maximumFactor: 8,
         marginCells: 1,
@@ -332,32 +291,19 @@ export const TERRAIN = {
         cellMetres: { low: 1, medium: 0.7, high: 0.25 },
     },
     stampNoise: { crownWavelengthMetres: 7, laneBlendPerGrowth: 0.25 },
-    sealTiers: [{ widthMetres: 7 }, { widthMetres: 8 }],
-    arenaCoreRatio: 0.6,
-    passageShare: 0.4,
     passageSlopeShare: 0.45,
     reliefWidthSpread: 0.25,
-    corridorBankWidthRatio: 3,
     passagePathMetres: 3,
     grandPassagePathMetres: 7,
     macroSlopeGrainWavelengths: 4,
     borderProfileSampleCount: 256,
     peakColorSharpness: 0.7,
     propGroupCellSize: 140,
-    lipDrop: metresToUnits(0.75),
-    underside: {
-        depthShare: 0.45,
-        ringCount: 12,
-        taperCurve: 1.8,
-        roughness: metresToUnits(5),
-        noiseScale: 0.045,
-        noiseSeed: 7919,
-        loopSmoothing: 3,
-        shade: [0.75, 0.35],
-    },
 };
 
 export const MODEL_MODULE_SEPARATOR = "#";
+
+export const CLOSED_HULL_EXTRAS_KEY = "closedHull";
 
 export const KIT_MODULE_ROLES = [
     "cliff",
@@ -401,10 +347,17 @@ export const SOIL_COLOUR_SHIFTS = {
     gritFromRock: { hueShift: 0, saturationScale: 0.45, lightnessShift: 0.03 },
 };
 
+const PLAIN_GROUND_SIDE = 1024;
+
 export const GROUND_SURFACES = {
-    grass: { source: "forrest_ground_01", tileMetres: 2, detail: 1, sides: [1024] },
-    soil: { source: "brown_mud_dry", tileMetres: 1.3, detail: 0.9, sides: [1024] },
-    litter: { source: "forest_leaves_04", tileMetres: 1.5, detail: 0.9, sides: [1024] },
+    grass: { source: "forrest_ground_01", tileMetres: 2, detail: 1, sides: [PLAIN_GROUND_SIDE] },
+    soil: { source: "brown_mud_dry", tileMetres: 1.3, detail: 0.9, sides: [PLAIN_GROUND_SIDE] },
+    litter: {
+        source: "forest_leaves_04",
+        tileMetres: 1.5,
+        detail: 0.9,
+        sides: [PLAIN_GROUND_SIDE],
+    },
     rock: {
         source: "rock_face_03",
         tileMetres: 2.7,
@@ -421,8 +374,11 @@ export const GROUND_SURFACE = {
     secondScale: 0.37,
     blendBand: range(0.45, 0.55),
     maxAnisotropy: 2,
-    plainSide: 1024,
-    sideByTier: { low: 512, medium: 1024, high: 1024 } satisfies Record<LookTier, number>,
+    plainSide: PLAIN_GROUND_SIDE,
+    sideByTier: { low: 512, medium: PLAIN_GROUND_SIDE, high: PLAIN_GROUND_SIDE } satisfies Record<
+        LookTier,
+        number
+    >,
 };
 
 export const FOREST_FLOOR = {
@@ -452,22 +408,17 @@ export const BORDER_BARRIER = {
 };
 
 export const WATER_COURSE = {
-    cliffClearance: 8,
-    cliffBankGap: 3,
-    minimumRegionsInCourse: 1,
-    minimumSingleRoomHalfExtent: 22,
     minimumPointCount: 6,
-    rimOffsetRatio: 0.88,
-    sideNoiseScale: 0.004,
     pointSpacing: 6,
-    clearancePasses: 6,
     smoothingStrength: 0.28,
     meanderAmplitude: 7,
     meanderWavelength: 120,
-    meanderNoiseLane: 2.1,
+    meanderNoiseOffset: 2.1,
+    meanderNoiseOctaves: 3,
     meanderFitSteps: 3,
     widthWavelength: 190,
-    widthNoiseLane: 7.3,
+    widthNoiseOffset: 7.3,
+    widthNoiseOctaves: 2,
     halfWidthNarrow: 5,
     halfWidthWide: 12,
     crossingHalfWidthRatio: 0.55,
@@ -587,12 +538,10 @@ export const GROUND_DEPTH_SHADE = {
 };
 
 export const RENDER = {
-    maximumPixelRatio: 1.5,
     maximumFrameDeltaSeconds: 0.1,
 };
 
 export const LIGHT = {
-    sunLightDistance: 60,
     sunToFill: 4.2,
     backLightDistance: 40,
     rimElevation: 0.45,
@@ -600,10 +549,13 @@ export const LIGHT = {
     shadowBias: -0.0006,
     shadowNormalBias: metresToUnits(0.05),
     shadowRadius: 2,
-    shadowFar: 200,
     shadowEdgeFadeShare: 0.75,
+    shadowStepShare: 0.125,
+    shadowRestorePadTexels: 1,
     cavity: { strength: 4, maxShare: 0.5 },
 };
+
+export const SHADOW_BOX_SCALE = 1 + LIGHT.shadowStepShare;
 
 export const ATMOSPHERE = {
     skyRadius: 650,
@@ -642,14 +594,20 @@ export const ATMOSPHERE = {
     },
 };
 
-export const FAR_HILLS = {
+export const SKYLINE = {
     nearestFogShare: 0.25,
     layerCount: 3,
     minimumDistance: metresToUnits(60),
     depthShare: 0.5,
     cellRadians: 0.015,
     rows: 4,
-    noise: { octaves: 5, gain: 0.5, wavelengthShare: 0.55, envelopeWavelengthShare: 2.6 },
+    noise: {
+        octaves: 5,
+        envelopeOctaves: 2,
+        gain: 0.5,
+        wavelengthShare: 0.55,
+        envelopeWavelengthShare: 2.6,
+    },
     envelopeFloor: 0.35,
     envelopeEdges: range(0.3, 0.7),
     layerNoiseStride: 101,
@@ -702,6 +660,7 @@ export const STYLE = {
     canopy: {
         evergreenMaterialPattern: /pine|fir|spruce|conifer/i,
         fallingLeafRoughness: 0.8,
+        fallingLeafAlphaTest: 0.5,
         sphereBlend: 0.65,
         crownLift: 0.15,
         crownShade: range(0.7, 1.12),
@@ -732,7 +691,6 @@ export const STYLE = {
     rock: {
         hex: { cellScale: 3, weightPower: 7, minWeight: 0.01 },
         tone: { spanMetres: 61, strength: 0.2 },
-        detailFade: range(8, 24),
         patchWavelength: 3,
         patchStrength: 0.6,
         mossFacing: range(0.35, 0.8),
@@ -743,12 +701,18 @@ export const STYLE = {
 
 export const SHARED_MATERIALS = ["rock"] as const;
 
+export const SHARED_MATERIAL_RENDER_ORDER = 1;
+
 export const SURFACE_KIND_NAMES = ["rock"] as const;
 
 export const CANOPY_ROLES = ["foliage", "evergreen"] as const;
 
 export function metresToUnits(value: number): number {
     return value * SCALE.unitsPerMetre;
+}
+
+export function isWetDepth(waterDepth: number): boolean {
+    return waterDepth > -WATER_CHANNEL.propBankMargin;
 }
 
 function withLookHeadroom({ nearTriangles, farTriangles, instances }: ILookBudget): ILookBudget {

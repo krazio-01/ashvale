@@ -7,7 +7,7 @@ import type { ICombatant, ILeap, ILeapLaunch, ILedgeWarp, IMoveDefinition } from
 import type { IMotorStepRequest } from "@/types/physics";
 import { BODY_CONTACT, COMBAT_MOVEMENT } from "@/constants/combat";
 import { HAND_BONES } from "@/constants/characters";
-import { COLLISION_GROUPS, WORLD } from "@/constants/world";
+import { COLLISION_GROUPS, WORLD, GRAVITY_MAGNITUDE } from "@/constants/world";
 import {
     clamp,
     forwardFromYaw,
@@ -30,13 +30,9 @@ export class MoveKinematics {
     private static readonly MINIMUM_SPAN = 1e-4;
 
     private static readonly scratchDisplacement = new Vector3();
-
     private static readonly scratchClipMotion = new Vector3();
-
     private static readonly scratchVelocity = new Vector3();
-
     private static readonly scratchForward = new Vector3();
-
     private static readonly scratchWarpDirection = new Vector3();
 
     private static readonly scratchLeap: ILeapLaunch = {
@@ -120,7 +116,7 @@ export class MoveKinematics {
             this.motor.verticalClearance(apexRise, 1),
             this.motor.feetElevation - targetGround,
             leapTravel(distance, this.body.bodyRadius, target.bodyRadius),
-            Math.abs(WORLD.gravity),
+            GRAVITY_MAGNITUDE,
             MoveKinematics.scratchLeap
         );
         this.motor.velocity.set(
@@ -398,18 +394,30 @@ export class MoveKinematics {
         this.warpShare = 0;
         this.motor.disableCollision();
 
-        this.reachCurve = this.reachCurveOf(move.clip);
-        if (!this.reachCurve) return;
+        const curve = this.reachCurveOf(move.clip);
+        this.reachCurve = curve;
+        if (!curve) return;
 
-        let plantProgress = warp.from;
-        for (let index = 0; index < this.reachCurve.length; index++) {
-            const progress = index / (this.reachCurve.length - 1);
-            if (progress < warp.from || progress > warp.to) continue;
-            if (this.reachAt(progress) > this.reachAt(plantProgress)) plantProgress = progress;
-        }
-        this.plantProgress = plantProgress;
-        this.plantShare = this.handShareAt(plantProgress);
+        this.plantProgress = this.findPlantProgress(curve, warp);
+        this.plantShare = this.handShareAt(this.plantProgress);
         this.releaseShare = this.handShareAt(warp.to);
+    }
+
+    private findPlantProgress(curve: Float32Array, warp: ILedgeWarp): number {
+        let bestProgress = warp.from;
+        let bestReach = sampleCurve(curve, bestProgress);
+        const lastIndex = curve.length - 1;
+
+        for (let index = 0; index < curve.length; index += 1) {
+            const progress = index / lastIndex;
+            if (progress < warp.from || progress > warp.to) continue;
+            const reach = sampleCurve(curve, progress);
+            if (reach > bestReach) {
+                bestReach = reach;
+                bestProgress = progress;
+            }
+        }
+        return bestProgress;
     }
 
     private reachCurveOf(clip: string): Float32Array | null {
@@ -431,12 +439,12 @@ export class MoveKinematics {
 
     private handShareAt(progress: number): number {
         const rise = this.warpEnd.y - this.warpStart.y;
-        return rise > 0 ? clamp(1 - this.reachAt(progress) / rise, 0, 1) : 1;
+        if (!(rise > 0)) return 1;
+        return clamp(1 - this.reachAt(progress) / rise, 0, 1);
     }
 
     private ledgeRiseShare(warp: ILedgeWarp, progress: number): number {
-        const linear = clamp((progress - warp.from) / (warp.to - warp.from), 0, 1);
-        if (!this.reachCurve) return linear;
+        if (!this.reachCurve) return clamp((progress - warp.from) / (warp.to - warp.from), 0, 1);
         if (progress <= this.plantProgress)
             return (
                 this.plantShare *

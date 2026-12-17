@@ -1,4 +1,4 @@
-import { WORLD, metresToUnits } from "@/constants/world";
+import { WORLD, WIND, metresToUnits, GRAVITY_MAGNITUDE } from "@/constants/world";
 import { degreesToRadians } from "@/lib/helpers";
 import type { IClothTuning, MotorTuning } from "@/types/physics";
 
@@ -42,9 +42,9 @@ export const PHYSICS = {
     },
     restart: { holdSeconds: 0.18, dampingSeconds: 1.5, dampingScale: 10 },
     environment: {
-        gravity: Math.abs(WORLD.gravity),
+        gravity: GRAVITY_MAGNITUDE,
         wind: {
-            direction: [0.6, 0, 0.8],
+            direction: [WIND.direction.x, 0, WIND.direction.z],
             base: metresToUnits(0.02),
             gustAmplitude: metresToUnits(0.04),
             gustHertz: 0.35,

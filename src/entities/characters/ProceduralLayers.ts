@@ -102,11 +102,9 @@ export class ImpactSpringLayer extends ProceduralLayer {
 
     constructor(model: Object3D) {
         super();
-        const boneNames = new Set(
-            Object.values(PROCEDURAL_ANIMATION.impacts).flatMap((profile) =>
-                profile.chain.map((link) => link.bone)
-            )
-        );
+        const boneNames = new Set<string>();
+        for (const profile of Object.values(PROCEDURAL_ANIMATION.impacts))
+            for (const link of profile.chain) boneNames.add(link.bone);
         for (const bone of BoneMath.findBones(model, [...boneNames])) {
             this.springsByBone.set(bone.name, {
                 bone,
@@ -138,22 +136,11 @@ export class ImpactSpringLayer extends ProceduralLayer {
         if (impulseAxis.lengthSq() < PROCEDURAL_EPSILON.degenerateLengthSquared) return;
         impulseAxis.normalize();
         const chain = profile.chain;
-        const delayedImpulses = this.delayedImpulses;
         for (let index = 0; index < chain.length; index += 1) {
             const link = chain[index];
             const spring = this.springsByBone.get(link.bone);
             if (!spring) continue;
-            if (this.pendingImpulseCount === delayedImpulses.length)
-                delayedImpulses.push({
-                    spring,
-                    delaySeconds: 0,
-                    impulse: new Vector3(),
-                    stiffness: 0,
-                    damping: 0,
-                });
-            const delayed = delayedImpulses[this.pendingImpulseCount];
-            this.pendingImpulseCount += 1;
-            delayed.spring = spring;
+            const delayed = this.reserveImpulse(spring);
             delayed.delaySeconds = index * PROCEDURAL_ANIMATION.springs.linkDelaySeconds;
             delayed.impulse
                 .copy(impulseAxis)
@@ -161,6 +148,22 @@ export class ImpactSpringLayer extends ProceduralLayer {
             delayed.stiffness = profile.stiffness;
             delayed.damping = profile.damping;
         }
+    }
+
+    private reserveImpulse(spring: IJointSpring): IDelayedImpulse {
+        const pool = this.delayedImpulses;
+        if (this.pendingImpulseCount === pool.length)
+            pool.push({
+                spring,
+                delaySeconds: 0,
+                impulse: new Vector3(),
+                stiffness: 0,
+                damping: 0,
+            });
+        const delayed = pool[this.pendingImpulseCount];
+        this.pendingImpulseCount += 1;
+        delayed.spring = spring;
+        return delayed;
     }
 
     apply(frame: IProceduralFrame): void {

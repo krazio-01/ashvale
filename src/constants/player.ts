@@ -10,8 +10,8 @@ import {
     STYLE,
     VIEW_DISTANCE,
     WALL_RUN,
-    WORLD,
     metresToUnits,
+    GRAVITY_MAGNITUDE,
 } from "@/constants/world";
 import type { WeaponDefinition, ILandingImpact, ImpactTier, ReactionTier } from "@/types/combat";
 import type { ILedgeProbe, IRunnableWallProbe, MotorTuning } from "@/types/physics";
@@ -37,13 +37,13 @@ export const PLAYER = {
     turnSmoothing: 15,
 };
 
-const JUMP_APEX = (PLAYER.jumpForce * PLAYER.jumpForce) / (2 * Math.abs(WORLD.gravity));
+const JUMP_APEX = (PLAYER.jumpForce * PLAYER.jumpForce) / (2 * GRAVITY_MAGNITUDE);
 
 export const SPAN_CLEARANCE = PLAYER.height + JUMP_APEX;
 
 export const SPAN_CLEARANCE_SLACK = PLAYER.radius;
 
-export const JUMP_RISE_SECONDS = PLAYER.jumpForce / Math.abs(WORLD.gravity);
+export const JUMP_RISE_SECONDS = PLAYER.jumpForce / GRAVITY_MAGNITUDE;
 
 export const SPRINT_JUMP_REACH = PLAYER.sprintSpeed * 2 * JUMP_RISE_SECONDS;
 
@@ -173,12 +173,11 @@ export const PLAYER_MOVEMENT = {
         speed: WALL_RUN_SPEED,
         press: PLAYER.sprintSpeed * 0.152,
         lift: WALL_RUN_LIFT,
-        gravityScale:
-            (WALL_RUN_LIFT * WALL_RUN_LIFT) / (2 * WALL_RUN_PEAK * Math.abs(WORLD.gravity)),
+        gravityScale: (WALL_RUN_LIFT * WALL_RUN_LIFT) / (2 * WALL_RUN_PEAK * GRAVITY_MAGNITUDE),
         durationSeconds: WALL_RUN_SECONDS,
         release: { away: PLAYER.sprintSpeed * 0.227, along: 0.9 },
         kick: { up: WALL_KICK_UP, away: PLAYER.sprintSpeed * 0.35, along: 1 },
-        kickSeconds: WALL_KICK_UP / Math.abs(WORLD.gravity),
+        kickSeconds: WALL_KICK_UP / GRAVITY_MAGNITUDE,
     },
 };
 

@@ -15,7 +15,7 @@ import {
     FootPlantingLayer,
     OffHandGripLayer,
     ImpactSpringLayer,
-    type ProceduralLayer,
+    ProceduralLayer,
 } from "@/entities/characters/ProceduralLayers";
 import { ClothSimulation } from "@/systems/physics/ClothSimulation";
 import type { ICapsuleSource } from "@/types/physics";
@@ -48,10 +48,10 @@ export class ProceduralRig {
     private readonly pelvis: Object3D | null;
     private readonly impactSprings: ImpactSpringLayer;
     private readonly bladeContact: BladeContactLayer | null;
-    private readonly layers: ProceduralLayer[];
     private readonly cloth: ClothSimulation | null;
     private readonly layersByRank: ProceduralLayer[][];
-    private readonly bones: Bone[] = [];
+    private readonly captureLayersByRank: ProceduralLayer[][];
+    private readonly boneRotations: Quaternion[] = [];
     private readonly animatedRotations: Quaternion[] = [];
     private readonly animatedPelvisPosition = new Vector3();
     private isPoseModified = false;
@@ -65,7 +65,7 @@ export class ProceduralRig {
         model.traverse((object) => {
             if (!(object instanceof Bone)) return;
             if (object.name.startsWith(PHYSICS.boneNamePrefix)) return;
-            this.bones.push(object);
+            this.boneRotations.push(object.quaternion);
             this.animatedRotations.push(new Quaternion());
         });
         this.pelvis = model.getObjectByName(SKELETON_BONES.pelvis) ?? null;
@@ -80,11 +80,17 @@ export class ProceduralRig {
             this.bladeContact,
             arms ? new OffHandGripLayer(arms) : null,
         ];
-        this.layers = layers.filter((layer): layer is ProceduralLayer => layer !== null);
+        const boundLayers = layers.filter((layer): layer is ProceduralLayer => layer !== null);
         this.layersByRank = [];
+        this.captureLayersByRank = [];
         for (const rank of Object.values(PROCEDURAL_DETAIL_RANK)) {
-            this.layersByRank[rank] = this.layers.filter(
+            const activeLayers = boundLayers.filter(
                 (layer) => PROCEDURAL_DETAIL_RANK[layer.minimumDetail] <= rank
+            );
+            this.layersByRank[rank] = activeLayers;
+            this.captureLayersByRank[rank] = activeLayers.filter(
+                (layer) =>
+                    layer.captureAnimatedPose !== ProceduralLayer.prototype.captureAnimatedPose
             );
         }
         this.cloth = ClothSimulation.create(model, body, probe, clothStepStride);
@@ -106,8 +112,9 @@ export class ProceduralRig {
 
     restoreAnimatedPose(): void {
         if (!this.isPoseModified) return;
-        for (let index = 0; index < this.bones.length; index++)
-            this.bones[index].quaternion.copy(this.animatedRotations[index]);
+        const { boneRotations, animatedRotations } = this;
+        for (let index = 0; index < boneRotations.length; index++)
+            boneRotations[index].copy(animatedRotations[index]);
         if (this.pelvis) this.pelvis.position.copy(this.animatedPelvisPosition);
         this.isPoseModified = false;
     }
@@ -159,23 +166,27 @@ export class ProceduralRig {
     }
 
     private resetDroppedLayers(rank: number, previousRank: number): void {
-        for (const layer of this.layers) {
-            const minimumRank = PROCEDURAL_DETAIL_RANK[layer.minimumDetail];
-            if (rank < minimumRank && previousRank >= minimumRank) layer.reset();
-        }
+        const activeLayers = this.layersByRank[previousRank];
+        for (const layer of activeLayers)
+            if (rank < PROCEDURAL_DETAIL_RANK[layer.minimumDetail]) layer.reset();
     }
 
     private updatePose(frame: IProceduralFrame, rank: number, previousRank: number): void {
-        for (let index = 0; index < this.bones.length; index++)
-            this.animatedRotations[index].copy(this.bones[index].quaternion);
+        const { boneRotations, animatedRotations } = this;
+        for (let index = 0; index < boneRotations.length; index++)
+            animatedRotations[index].copy(boneRotations[index]);
         if (this.pelvis) this.animatedPelvisPosition.copy(this.pelvis.position);
         this.isPoseModified = true;
         this.model.updateWorldMatrix(true, true);
 
         const activeLayers = this.layersByRank[rank];
-        for (const layer of activeLayers) {
-            if (previousRank < PROCEDURAL_DETAIL_RANK[layer.minimumDetail]) layer.reset();
-            layer.captureAnimatedPose(frame);
+        if (rank > previousRank) {
+            for (const layer of activeLayers) {
+                if (previousRank < PROCEDURAL_DETAIL_RANK[layer.minimumDetail]) layer.reset();
+                layer.captureAnimatedPose(frame);
+            }
+        } else {
+            for (const layer of this.captureLayersByRank[rank]) layer.captureAnimatedPose(frame);
         }
         for (const layer of activeLayers) layer.apply(frame);
     }
