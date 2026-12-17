@@ -1,5 +1,6 @@
 import { Vector3 } from "three";
 import type { ICombatant, Team } from "@/types/combat";
+import { emptyArray } from "@/lib/helpers";
 
 const OPPOSING_TEAM: Record<Team, Team> = { player: "enemy", enemy: "player" };
 
@@ -10,7 +11,7 @@ export class CombatRegistry {
         radius: number,
         out: ICombatant[]
     ): ICombatant[] {
-        out.length = 0;
+        emptyArray(out);
 
         for (let index = 0; index < candidates.length; index += 1) {
             const combatant = candidates[index];

@@ -20,9 +20,10 @@ function scoreCandidate(
     const point = candidate.sceneObject.position;
     const dx = point.x - origin.x;
     const dz = point.z - origin.z;
-    if (dx * dx + dz * dz > rejectDistanceSquared) return Number.NEGATIVE_INFINITY;
+    const distanceSquared = dx * dx + dz * dz;
+    if (distanceSquared > rejectDistanceSquared) return Number.NEGATIVE_INFINITY;
 
-    const distance = Math.hypot(dx, dz);
+    const distance = Math.sqrt(distanceSquared);
     if (distance > maxRange) return Number.NEGATIVE_INFINITY;
     if (distance < COMBAT_MOVEMENT.minimumPlanarLength)
         return TARGETING.angleWeight + TARGETING.distanceWeight;

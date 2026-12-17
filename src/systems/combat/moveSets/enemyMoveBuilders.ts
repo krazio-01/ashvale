@@ -65,26 +65,34 @@ function baseMove(id: string, clip: string, playbackRate = 1): IMoveDefinition {
     return defineMove(ENEMY_MOVE_DEFAULTS, { id, clip, tags: ["light"], playbackRate });
 }
 
-function attackCancels(committedUntil: number, chainAt: number | undefined): ICancelWindow[] {
-    const cancels: ICancelWindow[] = [];
-    if (chainAt !== undefined) cancels.push({ from: chainAt, to: 1, into: CHAIN_INTO });
-    cancels.push({
+function attackTracking(to: number): NonNullable<IMoveDefinition["tracking"]> {
+    return { from: 0, to, turnRate: TRACKING_TURN_RATE };
+}
+
+function attackCancels(committedUntil: number, chainAt?: number): ICancelWindow[] {
+    const movementCancel: ICancelWindow = {
         from: Math.min(committedUntil + RECOVERY_CANCEL_AFTER, LATEST_MOVEMENT_CANCEL),
         to: 1,
         into: ["movement"],
-    });
-    return cancels;
+    };
+
+    return chainAt === undefined
+        ? [movementCancel]
+        : [{ from: chainAt, to: 1, into: CHAIN_INTO }, movementCancel];
 }
 
 export function strike(spec: IStrikeSpec): IMoveDefinition {
+    return buildStrike(spec, spec.followedBy);
+}
+
+function buildStrike(spec: IStrikeSpec, followedBy: string | undefined): IMoveDefinition {
     const [from, to] = spec.window;
     const { shape = WEAPON_HIT_SHAPE, dodgeOnly = false } = spec;
-    return {
-        ...baseMove(spec.id, spec.clip, spec.playbackRate),
+    return Object.assign(baseMove(spec.id, spec.clip, spec.playbackRate), {
         armor: spec.armor,
         warp: spec.warp,
-        followedBy: spec.followedBy,
-        tracking: { from: 0, to: from, turnRate: TRACKING_TURN_RATE },
+        followedBy,
+        tracking: attackTracking(from),
         hits: [
             hitWindow(from, to, {
                 shape,
@@ -98,7 +106,7 @@ export function strike(spec: IStrikeSpec): IMoveDefinition {
             }),
         ],
         cancels: attackCancels(to, spec.chainAt),
-    };
+    });
 }
 
 export function strikeWithRecovery(
@@ -106,24 +114,22 @@ export function strikeWithRecovery(
     recoveryClip: string
 ): IMoveDefinition[] {
     const recoveryId = `${spec.id}_recover`;
-    return [strike({ ...spec, followedBy: recoveryId }), recovery(recoveryId, recoveryClip)];
+    return [buildStrike(spec, recoveryId), recovery(recoveryId, recoveryClip)];
 }
 
 export function projectileMove(spec: IProjectileMoveSpec): IMoveDefinition {
-    return {
-        ...baseMove(spec.id, spec.clip, spec.playbackRate),
-        tracking: { from: 0, to: spec.projectile.at, turnRate: TRACKING_TURN_RATE },
+    return Object.assign(baseMove(spec.id, spec.clip, spec.playbackRate), {
+        tracking: attackTracking(spec.projectile.at),
         projectile: spec.projectile,
         cancels: attackCancels(spec.projectile.at, spec.chainAt),
-    };
+    });
 }
 
 function recovery(id: string, clip: string): IMoveDefinition {
-    return {
-        ...baseMove(id, clip),
-        tags: [],
-        cancels: [{ from: 0.5, to: 1, into: ["movement", "dodge", "parry"] }],
-    };
+    const move = baseMove(id, clip);
+    move.tags = [];
+    move.cancels = [{ from: 0.5, to: 1, into: ["movement", "dodge", "parry"] }];
+    return move;
 }
 
 export function enemyMoveSet(

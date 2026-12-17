@@ -6,12 +6,10 @@ const MOCAP_ACTOR_HEIGHT_METRES = 1.83;
 
 const MOCAP_TO_PLAYER_SCALE = SCALE.heroHeightMetres / MOCAP_ACTOR_HEIGHT_METRES;
 
-const BEHIND_VICTIM = { bearing: 0, relativeYaw: 0 };
-
 const KICKDOWN = {
     attackerClip: CLIP.finisherKickdownAttacker,
     finisherVictimClip: CLIP.finisherKickdownVictim,
-    distance: metresToUnits(0.902 * MOCAP_TO_PLAYER_SCALE),
+    distance: mocapDistance(0.902),
     bearing: -0.154,
     relativeYaw: 2.939,
     killAt: 0.45,
@@ -33,7 +31,7 @@ export const FINISHERS: readonly IFinisherDefinition[] = [
         kind: "execution",
         attackerClip: CLIP.finisherKnockdownAttacker,
         finisherVictimClip: CLIP.finisherKnockdownVictim,
-        distance: metresToUnits(0.944 * MOCAP_TO_PLAYER_SCALE),
+        distance: mocapDistance(0.944),
         bearing: -0.686,
         relativeYaw: 2.601,
         killAt: 0.5,
@@ -61,8 +59,13 @@ export const FINISHERS: readonly IFinisherDefinition[] = [
         attackerClip: CLIP.finisherBackstab,
         finisherVictimClip: null,
         distance: metresToUnits(0.8),
-        ...BEHIND_VICTIM,
+        bearing: 0,
+        relativeYaw: 0,
         killAt: 0.5,
         isSilent: true,
     },
 ];
+
+function mocapDistance(actorMetres: number): number {
+    return metresToUnits(actorMetres * MOCAP_TO_PLAYER_SCALE);
+}
