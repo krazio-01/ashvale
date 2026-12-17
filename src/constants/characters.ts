@@ -460,6 +460,9 @@ export const COMBAT_CHARACTER_TUNING = {
     movingSpeed: 0.15,
     weaponLookPointBladeFraction: 0.6,
     finisherReturnFade: 0.25,
+    finisherFade: 0.1,
+    finisherLoopFade: 0.12,
+    minimumTimeScale: 1e-3,
 };
 
 export const PROCEDURAL_EPSILON = {

@@ -4,7 +4,7 @@ import type { IFeaturedRealm, IResolvedRealm } from "@/types/realm";
 
 export const CACHE_BUST_COUNTER = 26;
 
-export const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 
 const realmSchema = new Schema<IRealm>(
     {
