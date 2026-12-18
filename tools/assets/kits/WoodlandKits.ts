@@ -1,5 +1,6 @@
 import { BELL_FRAME } from "@/constants/world";
-import type { IHouseRow, IKitRecipe } from "../AssetManifest";
+import type { IHouseRow, IKitRecipe } from "../manifest/AssetManifest";
+import { PIPELINE_CONFIG } from "../../pipeline";
 import {
     perchStand,
     prop,
@@ -15,13 +16,7 @@ import {
     stairFlight,
     houseKit,
 } from "./KitPartBuilders";
-import {
-    KIT_FAR_VERSION,
-    KIT_MATERIALS,
-    PALISADE,
-    YARD_GOODS,
-    CLIMB_STONES,
-} from "./SharedKitParts";
+import { KIT_MATERIALS, PALISADE, YARD_GOODS, CLIMB_STONES } from "./SharedKitParts";
 
 const WOODLAND_BUILDINGS: readonly IHouseRow[] = [
     {
@@ -120,7 +115,7 @@ const WOODLAND_EDGE_RECIPE: IKitRecipe = {
     themes: ["woodland"],
     textureSize: 512,
     trianglesPerModule: 1_200,
-    farVersion: KIT_FAR_VERSION,
+    lodRule: PIPELINE_CONFIG.everyHeightLodRule,
     materials: {
         bark: KIT_MATERIALS.brownBark,
     },

@@ -13,8 +13,8 @@ import type {
     IKitRecipe,
     IKitJitter,
     IKitNoise,
-} from "../AssetManifest";
-import type { IFarVersion } from "../AssetCategories";
+} from "../manifest/AssetManifest";
+import { PIPELINE_CONFIG } from "../../pipeline";
 import { prop, goodsSocket, seededBy } from "./KitPartBuilders";
 
 export const timberStorey = (
@@ -23,6 +23,12 @@ export const timberStorey = (
     heightMetres = 2.8
 ): IHouseStorey => ({ heightMetres, wall: "timber", jettyMetres, windows, door: false });
 
+export const stoneStorey = (
+    windows: IHouseStorey["windows"],
+    heightMetres: number,
+    door = false
+): IHouseStorey => ({ heightMetres, wall: "stone", jettyMetres: 0, windows, door });
+
 export const HOUSE_DESIGNS: readonly IHouseRow[] = [
     {
         name: "cottage",
@@ -30,15 +36,7 @@ export const HOUSE_DESIGNS: readonly IHouseRow[] = [
             widthMetres: 6,
             depthMetres: 5,
             plinthMetres: 0.35,
-            storeys: [
-                {
-                    heightMetres: 2.9,
-                    wall: "stone",
-                    jettyMetres: 0,
-                    windows: [2, 1, 2],
-                    door: true,
-                },
-            ],
+            storeys: [stoneStorey([2, 1, 2], 2.9, true)],
             roof: {
                 form: "gable",
                 ridge: "across",
@@ -61,10 +59,7 @@ export const HOUSE_DESIGNS: readonly IHouseRow[] = [
             widthMetres: 7,
             depthMetres: 6,
             plinthMetres: 0.35,
-            storeys: [
-                { heightMetres: 3, wall: "stone", jettyMetres: 0, windows: [2, 2, 2], door: true },
-                timberStorey([3, 2, 3], 0.5),
-            ],
+            storeys: [stoneStorey([2, 2, 2], 3, true), timberStorey([3, 2, 3], 0.5)],
             roof: {
                 form: "gable",
                 ridge: "across",
@@ -141,13 +136,7 @@ export const HOUSE_DESIGNS: readonly IHouseRow[] = [
             depthMetres: 7,
             plinthMetres: 0.4,
             storeys: [
-                {
-                    heightMetres: 3.2,
-                    wall: "stone",
-                    jettyMetres: 0,
-                    windows: [2, 2, 2],
-                    door: true,
-                },
+                stoneStorey([2, 2, 2], 3.2, true),
                 {
                     heightMetres: 2.6,
                     wall: "plank",
@@ -179,10 +168,7 @@ export const HOUSE_DESIGNS: readonly IHouseRow[] = [
             widthMetres: 10,
             depthMetres: 6,
             plinthMetres: 0.35,
-            storeys: [
-                { heightMetres: 3, wall: "stone", jettyMetres: 0, windows: [4, 2, 4], door: true },
-                timberStorey([5, 2, 5]),
-            ],
+            storeys: [stoneStorey([4, 2, 4], 3, true), timberStorey([5, 2, 5])],
             roof: {
                 form: "gable",
                 ridge: "across",
@@ -210,27 +196,9 @@ export const HOUSE_DESIGNS: readonly IHouseRow[] = [
             depthMetres: 4.6,
             plinthMetres: 0.5,
             storeys: [
-                {
-                    heightMetres: 3.4,
-                    wall: "stone",
-                    jettyMetres: 0,
-                    windows: [0, 1, 1],
-                    door: true,
-                },
-                {
-                    heightMetres: 3.2,
-                    wall: "stone",
-                    jettyMetres: 0,
-                    windows: [1, 1, 1],
-                    door: false,
-                },
-                {
-                    heightMetres: 3.2,
-                    wall: "stone",
-                    jettyMetres: 0,
-                    windows: [1, 1, 1],
-                    door: false,
-                },
+                stoneStorey([0, 1, 1], 3.4, true),
+                stoneStorey([1, 1, 1], 3.2),
+                stoneStorey([1, 1, 1], 3.2),
                 timberStorey([2, 2, 2], 0, 2.6),
             ],
             roof: {
@@ -633,18 +601,6 @@ export const CLIMB_STONES: readonly IKitModule[] = ["stepSlabA", "stepSlabB", "s
     stepSlab
 );
 
-export const stoneStorey = (
-    windows: IHouseStorey["windows"],
-    heightMetres: number,
-    door = false
-): IHouseStorey => ({ heightMetres, wall: "stone", jettyMetres: 0, windows, door });
-
-export const KIT_FAR_VERSION: IFarVersion = {
-    ratio: 0.3,
-    errorMetres: 0.2,
-    minimumHeightMetres: 0,
-};
-
 export const KIT_MATERIALS = {
     hessianCanvas: {
         kind: "baked",
@@ -763,6 +719,15 @@ const ROCK_CUT_SIZES = {
     stackUpper: [1.49, 2.33, 1.51],
 } as const satisfies Record<string, Vector3Tuple>;
 
+const LEDGE_CUT = {
+    ...ROCK_SOURCES.face2,
+    alongMetres: [-1.3, 1.3],
+    bottomMetres: 0.08,
+    topMetres: 1.5,
+    sourceTiltDegrees: 35,
+    sourceScale: 1.5,
+} satisfies Omit<ICutPlan, "triangles">;
+
 const ROCK_CUT_PLANS = {
     narrow: {
         ...ROCK_SOURCES.face1,
@@ -781,15 +746,7 @@ const ROCK_CUT_PLANS = {
         sourceTiltDegrees: 30,
         triangles: 400,
     },
-    ledge: {
-        ...ROCK_SOURCES.face2,
-        alongMetres: [-1.3, 1.3],
-        bottomMetres: 0.08,
-        topMetres: 1.5,
-        sourceTiltDegrees: 35,
-        sourceScale: 1.5,
-        triangles: 260,
-    },
+    ledge: { ...LEDGE_CUT, triangles: 260 },
     lip: { ...ROCK_SOURCES.mossSet, sourceYawDegrees: 90, topMetres: 0.8, triangles: 220 },
     cornerOuter: {
         ...ROCK_SOURCES.face1,
@@ -828,15 +785,7 @@ const ROCK_CUT_PLANS = {
     },
     scree: { ...ROCK_SOURCES.boulder, sourceScale: 1.2, triangles: 180 },
     rock: { ...ROCK_SOURCES.mossSet, object: 2, sourceYawDegrees: 90, triangles: 180 },
-    stackLower: {
-        ...ROCK_SOURCES.face2,
-        alongMetres: [-1.3, 1.3],
-        bottomMetres: 0.08,
-        topMetres: 1.5,
-        sourceTiltDegrees: 35,
-        sourceScale: 1.5,
-        triangles: 180,
-    },
+    stackLower: { ...LEDGE_CUT, alongMetres: [...LEDGE_CUT.alongMetres], triangles: 180 },
     stackUpper: {
         ...ROCK_SOURCES.face1,
         alongMetres: [-1.4, 0.4],
@@ -861,7 +810,9 @@ const rockCutModule = (
     ...(cutChecks ? { cutChecks } : {}),
 });
 
-const rockCutOf = (piece: keyof typeof ROCK_CUT_SIZES, placement?: Parameters<typeof rockCut>[2]) =>
+type RockCutName = keyof typeof ROCK_CUT_SIZES;
+
+const rockCutOf = (piece: RockCutName, placement?: Parameters<typeof rockCut>[2]): KitPart =>
     rockCut(ROCK_CUT_SIZES[piece], ROCK_CUT_PLANS[piece], placement);
 
 export const ROCK_CUT_KIT: IKitRecipe = {
@@ -870,7 +821,7 @@ export const ROCK_CUT_KIT: IKitRecipe = {
     textureSize: 512,
     trianglesPerModule: 480,
     sharedMaterial: "rock",
-    farVersion: KIT_FAR_VERSION,
+    lodRule: PIPELINE_CONFIG.everyHeightLodRule,
     materials: {
         rock: {
             kind: "relief",

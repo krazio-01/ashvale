@@ -1,10 +1,10 @@
-import type { IHouseRow, IKitModule, IKitRecipe, KitPart } from "../AssetManifest";
+import type { IHouseRow, IKitModule, IKitRecipe, KitPart } from "../manifest/AssetManifest";
+import { PIPELINE_CONFIG } from "../../pipeline";
 import {
     HOUSE_DESIGNS,
     houseVariant,
     timberStorey,
     ARMS_GOODS,
-    KIT_FAR_VERSION,
     KIT_MATERIALS,
     edgeRow,
     KERB_BLOCK,
@@ -339,7 +339,7 @@ const SETTLEMENT_EDGE_RECIPE: IKitRecipe = {
     themes: ["settlement"],
     textureSize: 512,
     trianglesPerModule: 1_200,
-    farVersion: KIT_FAR_VERSION,
+    lodRule: PIPELINE_CONFIG.everyHeightLodRule,
     materials: {
         stone: KIT_MATERIALS.dressedStone,
         timber: KIT_MATERIALS.weatheredPlanks,

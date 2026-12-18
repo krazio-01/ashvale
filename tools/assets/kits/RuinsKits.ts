@@ -1,7 +1,7 @@
-import type { IHouseRow, IKitModule, IKitRecipe } from "../AssetManifest";
+import type { IHouseRow, IKitModule, IKitRecipe } from "../manifest/AssetManifest";
+import { PIPELINE_CONFIG } from "../../pipeline";
 import {
     houseVariant,
-    KIT_FAR_VERSION,
     KIT_MATERIALS,
     edgeRow,
     KERB_NOISE,
@@ -156,7 +156,7 @@ const RUINS_EDGE_RECIPE: IKitRecipe = {
     themes: ["ruins"],
     textureSize: 512,
     trianglesPerModule: 1_200,
-    farVersion: KIT_FAR_VERSION,
+    lodRule: PIPELINE_CONFIG.everyHeightLodRule,
     materials: {
         stone: { ...KIT_MATERIALS.dressedStone, tint: "#8a867d" },
         plinth: KIT_MATERIALS.templePaving,

@@ -7,7 +7,13 @@ import {
     slantedBeam,
     houseKit,
 } from "./KitPartBuilders";
-import type { IHouseDesign, IHouseRow, IKitModule, KitPart, IKitRecipe } from "../AssetManifest";
+import type {
+    IHouseDesign,
+    IHouseRow,
+    IKitModule,
+    KitPart,
+    IKitRecipe,
+} from "../manifest/AssetManifest";
 import {
     stoneStorey,
     houseVariant,

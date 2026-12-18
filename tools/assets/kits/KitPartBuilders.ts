@@ -19,7 +19,7 @@ import type {
     IWallFace,
     IHouseRow,
     IKitRecipe,
-} from "../AssetManifest";
+} from "../manifest/AssetManifest";
 
 export const UP_AXIS = new Vector3(0, 1, 0);
 
@@ -429,7 +429,7 @@ function sagAt(sagMetres: number): (along: number) => number {
     return (along) => -sagMetres * (1 - along * along);
 }
 
-function roundProfile(radiusMetres: number, sides: number): Vector2Tuple[] {
+export function roundProfile(radiusMetres: number, sides: number): Vector2Tuple[] {
     return Array.from({ length: sides }, (_, index): Vector2Tuple => {
         const angle = (2 * Math.PI * index) / sides;
         return [radiusMetres * Math.cos(angle), radiusMetres * Math.sin(angle)];
