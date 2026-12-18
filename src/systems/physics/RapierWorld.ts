@@ -6,7 +6,7 @@ import type {
     RigidBody,
     World as PhysicsWorld,
 } from "@dimforge/rapier3d-compat";
-import { Vector3 } from "three";
+import { BufferAttribute, Vector3 } from "three";
 import type { Quaternion, Vector3Tuple } from "three";
 import type { IModelTemplate, PropColliderShape } from "@/types/world";
 import type {
@@ -24,6 +24,7 @@ import { PHYSICS } from "@/constants/physics";
 import { COLLIDER_SHAPE, STANDABLE } from "@/constants/placement";
 import { ConvexHull } from "three/examples/jsm/math/ConvexHull.js";
 import { FULL_TURN, GOLDEN_ANGLE, ascending, drain } from "@/lib/helpers";
+import { yawedPointX, yawedPointZ } from "@/lib/groundBoxes";
 
 const HULLS = new WeakMap<Pick<IModelTemplate, "parts">, IHullMesh>();
 
@@ -127,9 +128,9 @@ export function templateBoxCollider(
         kind: "cuboid",
         halfExtents,
         at: [
-            at[0] + offsetX * cosYaw + offsetZ * sinYaw,
+            yawedPointX(at[0], offsetX, offsetZ, cosYaw, sinYaw),
             at[1] + template.centerOffset.y * scaleY,
-            at[2] - offsetX * sinYaw + offsetZ * cosYaw,
+            yawedPointZ(at[2], offsetX, offsetZ, cosYaw, sinYaw),
         ],
         yaw,
         wallRunnable,
@@ -248,16 +249,37 @@ function templateTriangles(template: Pick<IModelTemplate, "parts">): ITriangleMe
     let cornerOffset = 0;
     for (const { geometry } of template.parts) {
         const vertices = geometry.getAttribute("position");
-        for (let vertex = 0; vertex < vertices.count; vertex += 1) {
-            const write = (vertexOffset + vertex) * 3;
-            positions[write] = vertices.getX(vertex);
-            positions[write + 1] = vertices.getY(vertex);
-            positions[write + 2] = vertices.getZ(vertex);
+        if (
+            vertices instanceof BufferAttribute &&
+            vertices.itemSize === 3 &&
+            !vertices.normalized &&
+            vertices.array instanceof Float32Array
+        ) {
+            positions.set(vertices.array, vertexOffset * 3);
+        } else {
+            for (let vertex = 0; vertex < vertices.count; vertex += 1) {
+                const write = (vertexOffset + vertex) * 3;
+                positions[write] = vertices.getX(vertex);
+                positions[write + 1] = vertices.getY(vertex);
+                positions[write + 2] = vertices.getZ(vertex);
+            }
         }
         const index = geometry.getIndex();
         const count = index ? index.count : vertices.count;
-        for (let corner = 0; corner < count; corner += 1)
-            indices[cornerOffset + corner] = vertexOffset + (index ? index.getX(corner) : corner);
+        if (!index) {
+            for (let corner = 0; corner < count; corner += 1)
+                indices[cornerOffset + corner] = vertexOffset + corner;
+        } else if (
+            vertexOffset === 0 &&
+            !index.normalized &&
+            index.itemSize === 1 &&
+            (index.array instanceof Uint16Array || index.array instanceof Uint32Array)
+        ) {
+            indices.set(index.array, cornerOffset);
+        } else {
+            for (let corner = 0; corner < count; corner += 1)
+                indices[cornerOffset + corner] = vertexOffset + index.getX(corner);
+        }
         vertexOffset += vertices.count;
         cornerOffset += count;
     }
@@ -570,17 +592,17 @@ function hasEnterableVoid(
     for (const [step, lineStep, cellWidth] of [
         [1, columns, cellX * scaleX],
         [columns, 1, cellZ * scaleZ],
-    ])
+    ]) {
+        if (columns * cellWidth < enterableWidth) continue;
         for (let line = 0; line < columns; line += 1) {
+            const start = line * lineStep;
             let run = 0;
             for (let cell = 0; cell < columns; cell += 1) {
-                run =
-                    voidMap[line * lineStep + cell * step] * scaleY >= enterableHeight
-                        ? run + 1
-                        : 0;
+                run = voidMap[start + cell * step] * scaleY >= enterableHeight ? run + 1 : 0;
                 if (run * cellWidth >= enterableWidth) return true;
             }
         }
+    }
     return false;
 }
 

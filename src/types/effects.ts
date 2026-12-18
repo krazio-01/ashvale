@@ -1,6 +1,7 @@
 import type { Color, Mesh, Object3D, Vector3, Vector3Tuple } from "three";
 import type { EffectCueId, EffectId, PointEffectId } from "@/constants/effects";
 import type { MaterialLibrary } from "@/world/assets/MaterialLibrary";
+import type { MaterialOverride } from "@/systems/effects/Effects";
 import type { AttackWarningDanger, Team } from "@/types/combat";
 
 export type SurfaceKind = "meadow" | "path" | "stone" | "water";
@@ -188,6 +189,7 @@ export interface IContinuousSpec {
     gustDriven?: boolean;
     farPull?: boolean;
     facing: ContinuousFacing;
+    groundFadeShare?: number;
     flicker: number;
     renderOrder: number;
 }
@@ -264,6 +266,7 @@ export type EffectSpec =
 export interface IEffectTarget {
     readonly materialLibrary: MaterialLibrary;
     readonly meshes?: readonly Mesh[];
+    readonly materialOverride?: MaterialOverride;
     readonly sceneRoot?: Object3D;
     readonly color?: string;
     readonly grassTrail?: IGrassTrail;

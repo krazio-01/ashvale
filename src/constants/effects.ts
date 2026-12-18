@@ -39,9 +39,9 @@ export const DUST_GRAIN = {
 const GRASS_LIFT_METRES = 0.3;
 
 const GUST_VELOCITY: Vector3Tuple = [
-    Math.sin(WIND.heading) * GUST_TRAVEL_METRES,
+    WIND.direction.x * GUST_TRAVEL_METRES,
     -0.15,
-    Math.cos(WIND.heading) * GUST_TRAVEL_METRES,
+    WIND.direction.z * GUST_TRAVEL_METRES,
 ];
 
 const DUST_LOOK = {
@@ -659,24 +659,6 @@ export const EFFECTS = {
         surfaceTint: "ground",
         surfaceShades: [1.1, 1.4],
     },
-    turf: {
-        ...DEBRIS_LOOK,
-        capacity: 96,
-        lifetimeSeconds: 1.2,
-        countCurve: [0, 2, 4],
-        speedCurveMetres: [1.2, 1.8, 2.4],
-        liftFraction: 1.1,
-        gravityScale: 1.5,
-        sizeMetres: [0.04, 0.1],
-        flattening: 0.5,
-        spinSpeed: 10,
-        bounce: 0.3,
-        skidShare: 0.6,
-        momentumMetres: -3,
-        colorCycle: ["#5b7a3a"],
-        surfaceTint: "cover",
-        surfaceShades: [0.9, 1.3],
-    },
     trailDust: {
         ...DUST_LOOK,
         capacity: 96,
@@ -1182,7 +1164,7 @@ export const EFFECTS = {
     chasmMist: {
         kind: "continuous",
         anchor: "socket",
-        countPerAnchor: 80,
+        countPerAnchor: 40,
         extentMetres: [6, 9, 6],
         liftMetres: 0,
         lifetimeSeconds: 16,
@@ -1192,10 +1174,11 @@ export const EFFECTS = {
         growth: 1.1,
         stretch: 1,
         colors: ["#7f8a90", "#99a3a8"],
-        opacity: 0.22,
+        opacity: 0.39,
         additive: false,
         shape: "mist",
         facing: "up",
+        groundFadeShare: 0.5,
         flicker: 0,
         renderOrder: 6,
     },
@@ -1627,6 +1610,8 @@ export const CONTINUOUS_MOTION = {
     fadeInShare: 0.15,
     fadeOutShare: 0.7,
     boxEdgeFade: 0.7,
+    edgeOnFade: [0, 0.2],
+    groundFadeSteepnessFloor: 1,
     farPullRiseSlope: 0.06,
     gust: { band: [0.45, 0.8], pushMetres: 6 },
     cameraFadeMetres: [1.2, 3],
