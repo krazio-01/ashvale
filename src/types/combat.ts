@@ -1,7 +1,12 @@
 import type { Object3D, Vector3, Vector3Tuple } from "three";
 import type { ENEMY_ARCHETYPES } from "@/constants/enemies";
+import type { MOVE_CONTEXTS } from "@/constants/combat";
+import type { ImpactProfileName } from "@/constants/characters";
+import type { IMoveCue } from "@/types/effects";
+import type { ContactKind, IMotorLaunch } from "@/types/physics";
 export type Team = "player" | "enemy";
 export type ImpactTier = "light" | "heavy" | "finisher";
+export type CombatantRank = "ordinary" | "boss";
 export type ReactionTier = "none" | "flinch" | "stagger" | "knockback" | "knockdown";
 export type MoveTag =
     "light" | "heavy" | "dodge" | "parry" | "shoot" | "movement" | "jump" | "stance";
@@ -9,21 +14,22 @@ export type Stance = "sheathed" | "drawn";
 export type DodgeSide = "left" | "right";
 export type IntentKind =
     "light" | "heavy" | "dodge" | "parry" | "shoot" | "slide" | "jump" | "draw";
-type MoveGround = "grounded" | "airborne" | "any";
+type MoveGround = "grounded" | "recentlyGrounded" | "airborne" | "any";
+export type MoveContext = (typeof MOVE_CONTEXTS)[number];
+type IntentTable = Partial<Record<IntentKind, string>>;
+type HoldCondition = "heavyHeld" | "airborne";
 type MoveMotion = "rootMotion" | "momentum" | "physics";
 type HitOutcomeKind =
     "ignored" | "evaded" | "perfectEvaded" | "parried" | "damaged" | "staggered" | "killed";
 export type AwarenessState = "unaware" | "suspicious" | "alert";
 export type AlertPhase = "unaware" | "suspicious" | "alert" | "searching" | "returning";
 export type VictimRig = "humanoid" | "creature";
-export type FinisherKind = "counter" | "execution" | "backstab";
+export type FinisherKind = "counter" | "execution" | "backstab" | "airTakedown";
 export type EnemyArchetype = (typeof ENEMY_ARCHETYPES)[number];
 export type ArchetypeId = EnemyArchetype | "boss";
 export type ParryTier = "parry" | "perfect";
 export type SwingDirection = "high" | "side";
-export type ParriedReactions = Readonly<
-    Record<ParryTier, Readonly<Record<SwingDirection, string>>>
->;
+type ParriedReactions = Readonly<Record<ParryTier, Readonly<Record<SwingDirection, string>>>>;
 
 export interface IParryResult {
     tier: ParryTier;
@@ -47,6 +53,8 @@ export interface IHitWindow extends IMoveWindow {
     parryable: boolean;
     dodgeOnly: boolean;
     swing: SwingDirection;
+    forcesStagger: boolean;
+    nonLethalTo: CombatantRank | null;
 }
 
 export interface ICancelWindow extends IMoveWindow {
@@ -57,14 +65,52 @@ interface ITrackingWindow extends IMoveWindow {
     turnRate: number;
 }
 
-export interface IGapCloseWindow extends IMoveWindow {
+export interface ILeap {
+    apexRise: number;
+}
+
+export interface ILeapLaunch {
+    riseSpeed: number;
+    groundSpeed: number;
+    airSeconds: number;
+}
+
+export interface IWarpWindow extends IMoveWindow {
+    target?: "opponent";
     maxDistance: number;
-    strikeDistance: number;
+    stopDistance: number;
+}
+
+export interface ILedgeWarp extends IMoveWindow {
+    target: "ledge";
+    runOn: { seconds: number; maximum: number };
+}
+
+interface IAlongSurface {
+    speed: number;
+    press: number;
+    release: IMotorLaunch;
+    parksOnGround?: boolean;
+}
+
+interface ILandingBand {
+    maxDrop: number;
+    move: string;
+    movingMove: string | null;
+}
+
+export interface ILandingImpact {
+    profile: ImpactProfileName;
+    fullDrop: number;
+    maxScale: number;
 }
 
 export interface IMomentum {
     deceleration: number;
     poseReach?: number;
+    carryScale?: number;
+    minimumSpeed?: number;
+    facesTravel?: boolean;
 }
 
 export interface ISlowMotionProfile {
@@ -85,7 +131,9 @@ export interface IProjectileLaunch {
 
 export interface IMoveDefinition {
     id: string;
+    cues?: readonly IMoveCue[];
     clip: string;
+    clipWindow?: IMoveWindow;
     tags: readonly MoveTag[];
     playbackRate: number;
     fadeSeconds: number;
@@ -99,23 +147,27 @@ export interface IMoveDefinition {
     armor?: IMoveWindow;
     parrySeconds?: number;
     tracking?: ITrackingWindow;
-    gapClose?: IGapCloseWindow;
-    holdAt?: number;
+    warp?: IWarpWindow | ILedgeWarp;
+    leap?: ILeap;
+    hold?: { at: number; while: HoldCondition };
     counterAt?: number;
     yieldsToMovement?: boolean;
-    next?: Partial<Record<IntentKind, string>>;
+    next?: IntentTable;
     followedBy?: string;
     blockedInto?: string;
     momentum?: IMomentum;
     motion: MoveMotion;
     requires?: MoveGround;
-    onLand?: string;
+    onContact?: Partial<Record<ContactKind, string>>;
     loop?: boolean;
     durationSeconds?: number;
     minimumWindupSeconds?: number;
-    launch?: number;
+    launch?: IMotorLaunch;
+    gravityScale?: number;
     projectile?: IProjectileLaunch;
-    procedural?: { grip?: IMoveWindow };
+    procedural?: { grip?: IMoveWindow; tilt?: IMoveWindow; landing?: ILandingImpact };
+    alongSurface?: IAlongSurface;
+    prompt?: string;
     mountAt?: { fraction: number; target: WeaponMount };
 }
 
@@ -131,12 +183,11 @@ export interface IReactionClips {
 
 export interface IMoveSet {
     moves: Readonly<Record<string, IMoveDefinition>>;
-    entry: Partial<Record<IntentKind, string>>;
-    sprintEntry: Partial<Record<IntentKind, string>>;
-    lockedFarEntry?: Partial<Record<IntentKind, string>>;
+    entry: IntentTable;
+    contextEntry?: Partial<Record<MoveContext, IntentTable>>;
     sideDodgeEntry?: Record<DodgeSide, string>;
-    airEntry: Partial<Record<IntentKind, string>>;
-    air?: { airborne: string; land: string };
+    air?: { airborne: string; landings: readonly ILandingBand[] };
+    arrival?: string;
     stanceEntry?: Record<Stance, string>;
     reactions: IReactionClips;
 }
@@ -158,6 +209,8 @@ export interface IHitPayload {
     dodgeOnly: boolean;
     ranged: boolean;
     swing: SwingDirection;
+    forcesStagger: boolean;
+    nonLethalTo: CombatantRank | null;
     origin: Vector3;
 }
 
@@ -195,7 +248,10 @@ export interface ICombatant {
     readonly team: Team;
     readonly sceneObject: Object3D;
     readonly position: Vector3;
+    readonly feetElevation: number;
+    readonly isGrounded: boolean;
     readonly bodyRadius: number;
+    readonly standingHeight: number;
     readonly isDead: boolean;
     readonly isInFinisher: boolean;
     readonly isStaggered: boolean;
@@ -221,6 +277,7 @@ export interface IFinisherDefinition {
     impactAt?: readonly number[];
     victimDeath?: string;
     blendInSeconds?: number;
+    isSilent?: boolean;
 }
 
 export interface IBoss {
@@ -271,6 +328,12 @@ export interface IMeleeWeaponSpec extends IWeaponSpec {
 
 export type WeaponDefinition = IMeleeWeaponSpec;
 
+export interface ILookProfile {
+    restSeconds: readonly [number, number];
+    glanceSeconds: readonly [number, number];
+    maxTurn: number;
+}
+
 export interface IEnemyArchetype {
     label: string;
     modelPath: string;
@@ -287,8 +350,10 @@ export interface IEnemyArchetype {
     patrolSpeed: number;
     combatSpeed: number;
     wanderRadius: number;
+    look: ILookProfile;
     counterKillable: boolean;
     alwaysAware: boolean;
+    rank: CombatantRank;
 }
 
 export interface IClipMarks {

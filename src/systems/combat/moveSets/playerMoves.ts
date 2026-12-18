@@ -1,23 +1,26 @@
-import { CLIP } from "@/constants/characters";
+import { metresToUnits } from "@/constants/world";
+import { CLIP, SKELETON_BONES } from "@/constants/characters";
+import { HUD_TEXT } from "@/constants/strings";
 import { PARRY, TARGETING } from "@/constants/combat";
-import { ATTACK, DODGE, PLAYER } from "@/constants/player";
-import { WORLD } from "@/constants/world";
-import { metresToUnits } from "@/lib/helpers";
+import { CUE_MOTION } from "@/constants/effects";
+import { ATTACK, DODGE, JUMP_RISE_SECONDS, PLAYER, PLAYER_MOVEMENT } from "@/constants/player";
 import {
     clipGripWindow,
     clipMark,
     defineMove,
     SHARED_REACTIONS,
     hitWindow,
+    progressAtClipShare,
     type MoveSpec,
 } from "@/systems/combat/moveSets/moveDefinition";
 import type {
     ICancelWindow,
     IHitWindow,
     IMomentum,
+    ImpactTier,
     IMoveDefinition,
     IMoveSet,
-    IGapCloseWindow,
+    IWarpWindow,
     MoveTag,
     ParryTier,
     SwingDirection,
@@ -34,7 +37,11 @@ const EVERYTHING: readonly MoveTag[] = [
     "stance",
 ];
 
-const SWORD_GAP_CLOSE = { maxDistance: metresToUnits(5), strikeDistance: metresToUnits(0.45) };
+const PLUNGE_RAISE = { from: 0.73, to: 0.84 };
+
+const PLUNGE_SLAM = { from: 0.84, to: 1 };
+
+const SWORD_GAP_CLOSE = { maxDistance: metresToUnits(5), stopDistance: metresToUnits(0.45) };
 
 const SLIDE_GLIDE: IMomentum = { deceleration: PLAYER.height, poseReach: PLAYER.slidePoseReach };
 
@@ -42,9 +49,17 @@ const SLIDE_BRAKE: IMomentum = { ...SLIDE_GLIDE, deceleration: PLAYER.height * 3
 
 const SLIDE_FOLLOW_UP = { light: "sword_dash_attack" };
 
-const JUMP_RISE_SECONDS = PLAYER.jumpForce / Math.abs(WORLD.gravity);
-
 const LAND_SECONDS = 0.4;
+
+const LAND_MOVEMENT_UNLOCK_SECONDS = LAND_SECONDS * 0.25;
+
+const LANDING = PLAYER_MOVEMENT.landing;
+
+const WALL_RUN_MOVEMENT = PLAYER_MOVEMENT.wallRun;
+
+const MANTLE_RISE_END = PLAYER_MOVEMENT.mantle.riseEnd;
+
+const MANTLE_TURN_END = 0.3;
 
 const PARRY_TIERS: readonly ParryTier[] = ["parry", "perfect"];
 
@@ -65,8 +80,8 @@ export const PARRY_DEFLECTS: Record<
 };
 
 const STANCE_MOVES = {
-    draw: { clip: CLIP.swordDraw, target: "hand" },
-    sheathe: { clip: CLIP.swordSheathe, target: "carry" },
+    draw: { clip: CLIP.swordDraw, target: "hand", cue: "swordDraw" },
+    sheathe: { clip: CLIP.swordSheathe, target: "carry", cue: "swordSheathe" },
 } as const;
 
 export const PLAYER_MOVE_IDS = {
@@ -145,7 +160,7 @@ export const PLAYER_MOVES: IMoveSet = {
                     playbackRate: attackRate(2.9),
                     staminaCost: 12,
                     spendsFocus: true,
-                    holdAt: 0.44,
+                    hold: { at: 0.44, while: "heavyHeld" },
                     armor: { from: 0.05, to: 0.74 },
                     cancels: comboCancels(0.8, 0.74, 0.9),
                 },
@@ -157,7 +172,7 @@ export const PLAYER_MOVES: IMoveSet = {
                     parryable: false,
                 }),
                 10,
-                { from: 0.3, maxDistance: metresToUnits(4), strikeDistance: 0 }
+                { from: 0.3, maxDistance: metresToUnits(4), stopDistance: 0 }
             ),
             trackedStrike(
                 {
@@ -182,6 +197,7 @@ export const PLAYER_MOVES: IMoveSet = {
             ),
             move({
                 id: "sword_dash_attack",
+                cues: [{ id: "dash" }],
                 clip: CLIP.swordLight3,
                 tags: ["light"],
                 playbackRate: attackRate(2),
@@ -191,17 +207,18 @@ export const PLAYER_MOVES: IMoveSet = {
                     hitWindow(0.41, 0.74, { damageScale: 1.3, poiseDamage: 20, parryable: false }),
                 ],
                 cancels: comboCancels(0.78, 0.68, 0.95),
-                gapClose: {
+                warp: {
                     from: 0,
                     to: 0.41,
                     maxDistance: metresToUnits(7),
-                    strikeDistance: metresToUnits(0.45),
+                    stopDistance: metresToUnits(0.45),
                 },
                 next: { light: "sword_light_4", heavy: "sword_heavy_finisher" },
             }),
             trackedStrike(
                 {
                     id: "sword_gap_closer",
+                    cues: [{ id: "dash" }],
                     clip: CLIP.enemyLunge,
                     tags: ["light"],
                     staminaCost: 12,
@@ -214,11 +231,11 @@ export const PLAYER_MOVES: IMoveSet = {
                 {
                     from: 0,
                     maxDistance: TARGETING.gapCloseMaxDistance,
-                    strikeDistance: SWORD_GAP_CLOSE.strikeDistance,
+                    stopDistance: SWORD_GAP_CLOSE.stopDistance,
                 }
             ),
             move({
-                id: "sword_counter",
+                id: PLAYER_MOVE_IDS.counter,
                 clip: CLIP.swordCounter,
                 tags: ["light"],
                 fadeSeconds: 0.03,
@@ -235,11 +252,11 @@ export const PLAYER_MOVES: IMoveSet = {
                 ],
                 cancels: comboCancels(0.37, 0.27, 0.8),
                 tracking: { from: 0, to: 0.25, turnRate: 20 },
-                gapClose: {
+                warp: {
                     from: 0,
                     to: 0.25,
                     maxDistance: metresToUnits(3),
-                    strikeDistance: metresToUnits(0.45),
+                    stopDistance: metresToUnits(0.45),
                 },
                 next: { light: "sword_light_2" },
             }),
@@ -252,6 +269,17 @@ export const PLAYER_MOVES: IMoveSet = {
             }),
             slideMove({
                 id: "slide_start",
+                cues: [
+                    {
+                        id: "slideStart",
+                        delaySeconds: CUE_MOTION.slideDropClipSeconds,
+                    },
+                    {
+                        id: "slideSpray",
+                        delaySeconds: CUE_MOTION.slideSprayDelayClipSeconds,
+                        everySeconds: CUE_MOTION.slideSpraySeconds,
+                    },
+                ],
                 clip: CLIP.slideStart,
                 playbackRate: 1.2,
                 staminaCost: 12,
@@ -266,6 +294,7 @@ export const PLAYER_MOVES: IMoveSet = {
             }),
             slideMove({
                 id: "slide_hold",
+                cues: [{ id: "slideSpray", everySeconds: CUE_MOTION.slideSpraySeconds }],
                 clip: CLIP.slideHold,
                 fadeSeconds: 0.1,
                 blockedInto: "slide_exit",
@@ -274,6 +303,7 @@ export const PLAYER_MOVES: IMoveSet = {
             }),
             slideMove({
                 id: "slide_exit",
+                cues: [{ id: "slideEnd" }],
                 clip: CLIP.slideExit,
                 fadeSeconds: 0.1,
                 momentum: SLIDE_BRAKE,
@@ -284,11 +314,14 @@ export const PLAYER_MOVES: IMoveSet = {
             }),
             airMove({
                 id: "jump_start",
+                cues: [{ id: "jumpKick" }],
                 clip: CLIP.jumpStart,
-                launch: PLAYER.jumpForce,
+                requires: "recentlyGrounded",
+                launch: { up: PLAYER.jumpForce },
                 durationSeconds: JUMP_RISE_SECONDS,
                 fadeSeconds: 0.03,
                 cancels: [{ from: 0.3, to: 1, into: ["light"] }],
+                onContact: { ledge: "mantle", runnableWall: "wall_run" },
                 followedBy: "airborne",
             }),
             airMove({
@@ -297,22 +330,96 @@ export const PLAYER_MOVES: IMoveSet = {
                 requires: "airborne",
                 loop: true,
                 fadeSeconds: 0.12,
-                cancels: [{ from: 0, to: 1, into: ["light"] }],
+                cancels: [{ from: 0, to: 1, into: ["light", "jump"] }],
+                onContact: { ledge: "mantle" },
+            }),
+            landMove("land"),
+            landMove("arrival", {
+                clip: CLIP.jumpLand,
+                durationSeconds: LANDING.arrival.seconds,
+                fadeSeconds: 0,
+                clipWindow: { from: LANDING.arrival.clipFrom, to: 1 },
+                cues: [{ id: "land", strength: LANDING.arrival.strength }],
+            }),
+            landMove("land_drop", { procedural: { landing: LANDING.impact } }),
+            hardLandMove("hard_land", LANDING.hardSeconds),
+            hardLandMove("hard_land_danger", LANDING.dangerSeconds),
+            move({
+                id: "landing_roll",
+                cues: [{ id: "rollLand" }],
+                clip: CLIP.landingRollForward,
+                tags: ["jump"],
+                motion: "momentum",
+                momentum: { deceleration: PLAYER.height, ...LANDING.roll },
+                playbackRate: LANDING.rollPlaybackRate,
+                fadeSeconds: 0.05,
+                procedural: { landing: LANDING.impact },
+                cancels: [{ from: LANDING.rollRisenAt, to: 1, into: EVERYTHING }],
+                yieldsToMovement: true,
+            }),
+            move({
+                id: "mantle",
+                cues: [{ id: "mantle" }],
+                clip: CLIP.mantle,
+                tags: [],
+                fadeSeconds: 0.08,
+                warp: {
+                    target: "ledge",
+                    from: 0,
+                    to: MANTLE_RISE_END,
+                    runOn: PLAYER_MOVEMENT.mantle.runOn,
+                },
+                armor: { from: 0, to: 1 },
+                tracking: { from: 0, to: MANTLE_TURN_END, turnRate: 20 },
+                prompt: HUD_TEXT.movementPrompts.climb,
+                cancels: [{ from: MANTLE_RISE_END, to: 1, into: ["movement"] }],
+                yieldsToMovement: true,
             }),
             airMove({
-                id: "land",
-                clip: CLIP.jumpAbsorb,
-                durationSeconds: LAND_SECONDS,
+                id: "wall_run_start",
+                cues: [{ id: "wallRunStart" }],
+                clip: CLIP.wallRunStart,
+                requires: "any",
+                launch: { up: PLAYER.jumpForce, away: -WALL_RUN_MOVEMENT.seek },
+                durationSeconds: WALL_RUN_MOVEMENT.reachSeconds,
+                fadeSeconds: 0.1,
+                cancels: [{ from: 0.3, to: 1, into: ["light"] }],
+                onContact: { runnableWall: "wall_run" },
+                followedBy: "airborne",
+            }),
+            airMove({
+                id: "wall_run",
+                cues: [{ id: "wallStep", everySeconds: CUE_MOTION.wallStepSeconds }],
+                clip: CLIP.sprint,
+                requires: "airborne",
+                loop: true,
+                durationSeconds: WALL_RUN_MOVEMENT.durationSeconds,
+                playbackRate: WALL_RUN_MOVEMENT.speed / PLAYER.sprintSpeed,
+                fadeSeconds: 0.1,
+                launch: { up: WALL_RUN_MOVEMENT.lift, maxUp: WALL_RUN_MOVEMENT.lift },
+                gravityScale: WALL_RUN_MOVEMENT.gravityScale,
+                alongSurface: {
+                    speed: WALL_RUN_MOVEMENT.speed,
+                    press: WALL_RUN_MOVEMENT.press,
+                    release: WALL_RUN_MOVEMENT.release,
+                    parksOnGround: true,
+                },
+                procedural: { tilt: { from: 0, to: 1 } },
+                cancels: [{ from: 0, to: 1, into: ["jump", "light", "dodge"] }],
+                next: { jump: "wall_kick", light: "air_slash" },
+                followedBy: "airborne",
+            }),
+            airMove({
+                id: "wall_kick",
+                cues: [{ id: "wallKick" }],
+                clip: CLIP.jumpStart,
+                requires: "airborne",
+                launch: WALL_RUN_MOVEMENT.kick,
+                durationSeconds: WALL_RUN_MOVEMENT.kickSeconds,
                 fadeSeconds: 0.05,
-                cancels: [
-                    {
-                        from: 0,
-                        to: 1,
-                        into: ["light", "heavy", "dodge", "parry", "shoot", "jump", "stance"],
-                    },
-                    { from: 0.25, to: 1, into: ["movement"] },
-                ],
-                yieldsToMovement: true,
+                prompt: HUD_TEXT.movementPrompts.kickOff,
+                cancels: [{ from: 0.3, to: 1, into: ["light"] }],
+                followedBy: "airborne",
             }),
             airMove({
                 id: "air_slash",
@@ -323,24 +430,28 @@ export const PLAYER_MOVES: IMoveSet = {
                 focusGain: 0.15,
                 hits: [hitWindow(0.37, 0.59)],
                 tracking: { from: 0, to: 0.37, turnRate: 14 },
-                onLand: "air_slash_land",
                 followedBy: "airborne",
             }),
-            move({
-                id: "air_slash_land",
-                clip: CLIP.swordHeavyFinisher,
-                tags: ["heavy"],
-                hits: [
-                    hitWindow(0.55, 0.69, {
-                        damageScale: 1.8,
-                        poiseDamage: 30,
-                        impact: "heavy",
-                        knockback: 6,
-                        parryable: false,
-                    }),
-                ],
-                cancels: comboCancels(0.73, 0.63, 0.94),
+            diveMove("plunge", {
+                staminaCost: 12,
+                launch: { up: -PLAYER_MOVEMENT.plunge.diveSpeed },
+                onContact: { ground: "plunge_slam" },
             }),
+            slamMove("plunge_slam", 2.6, "heavy", 7),
+            airMove({
+                id: "air_takedown",
+                clip: CLIP.jumpStart,
+                tags: ["light"],
+                requires: "recentlyGrounded",
+                leap: { apexRise: PLAYER_MOVEMENT.plunge.leapApexRise },
+                durationSeconds: JUMP_RISE_SECONDS / 2,
+                fadeSeconds: 0.03,
+                followedBy: "takedown_dive",
+            }),
+            diveMove("takedown_dive", {
+                onContact: { ground: "takedown_slam", ledge: "takedown_slam" },
+            }),
+            slamMove("takedown_slam", Number.POSITIVE_INFINITY, "finisher", 0),
             stanceMove("draw"),
             stanceMove("sheathe"),
             guardMove("parry", CLIP.parryGuard, PARRY.guardFadeSeconds),
@@ -358,11 +469,29 @@ export const PLAYER_MOVES: IMoveSet = {
         slide: "slide_start",
         jump: "jump_start",
     },
-    sprintEntry: { light: "sword_dash_attack" },
-    lockedFarEntry: { light: "sword_gap_closer" },
+    contextEntry: {
+        ledge: { jump: "mantle" },
+        runnableWall: { jump: "wall_run_start" },
+        plunge: { light: "plunge" },
+        air: { light: "air_slash" },
+        sprint: { light: "sword_dash_attack" },
+        lockedFar: { light: "sword_gap_closer" },
+    },
     sideDodgeEntry: { left: "dodge_left", right: "dodge_right" },
-    airEntry: { light: "air_slash" },
-    air: { airborne: "airborne", land: "land" },
+    arrival: "arrival",
+    air: {
+        airborne: "airborne",
+        landings: [
+            { maxDrop: LANDING.rollFrom, move: "land", movingMove: null },
+            { maxDrop: LANDING.hardFrom, move: "land_drop", movingMove: "landing_roll" },
+            { maxDrop: LANDING.dangerFrom, move: "hard_land", movingMove: "landing_roll" },
+            {
+                maxDrop: Number.POSITIVE_INFINITY,
+                move: "hard_land_danger",
+                movingMove: "hard_land_danger",
+            },
+        ],
+    },
     stanceEntry: { sheathed: "sword_draw", drawn: "sword_sheathe" },
     reactions: {
         flinch: [CLIP.reactFlinch, CLIP.reactHitHead],
@@ -379,10 +508,11 @@ export const PLAYER_MOVES: IMoveSet = {
 type DefaultedTagsSpec = Omit<MoveSpec, "tags"> & Partial<Pick<IMoveDefinition, "tags">>;
 
 function stanceMove(direction: keyof typeof STANCE_MOVES): IMoveDefinition {
-    const { clip, target } = STANCE_MOVES[direction];
+    const { clip, target, cue } = STANCE_MOVES[direction];
     const fraction = clipMark(clip, "mount");
     return move({
         id: `sword_${direction}`,
+        cues: [{ id: cue, atClipMark: "mount" }],
         clip,
         tags: ["stance"],
         mountAt: { fraction, target },
@@ -455,10 +585,11 @@ function dodgeMove(
 ): IMoveDefinition {
     return move({
         id,
+        cues: [{ id: "dodge" }],
         clip,
         durationSeconds: DODGE.durationSeconds,
         tags: ["dodge"],
-        staminaCost: 16,
+        staminaCost: DODGE.staminaCost,
         fadeSeconds: 0.04,
         invulnerable: { from: invulnerableFrom, to: invulnerableTo },
         cancels: [{ from: 0.5, to: 1, into: EVERYTHING }],
@@ -480,16 +611,103 @@ function airMove(spec: DefaultedTagsSpec): IMoveDefinition {
     return move({ tags: ["jump"], motion: "physics", ...spec });
 }
 
+function landMove(id: string, spec: Partial<IMoveDefinition> = {}): IMoveDefinition {
+    const durationSeconds = spec.durationSeconds ?? LAND_SECONDS;
+    return airMove({
+        id,
+        clip: CLIP.jumpAbsorb,
+        durationSeconds,
+        fadeSeconds: 0.05,
+        cancels: [
+            {
+                from: 0,
+                to: 1,
+                into: ["light", "heavy", "dodge", "parry", "shoot", "jump", "stance"],
+            },
+            { from: LAND_MOVEMENT_UNLOCK_SECONDS / durationSeconds, to: 1, into: ["movement"] },
+        ],
+        yieldsToMovement: true,
+        ...spec,
+    });
+}
+
+function hardLandMove(id: string, durationSeconds: number): IMoveDefinition {
+    return airMove({
+        id,
+        clip: CLIP.jumpLand,
+        durationSeconds,
+        fadeSeconds: 0.05,
+        procedural: { landing: LANDING.impact },
+        cancels: [
+            { from: 0, to: 0.6, into: ["dodge"] },
+            { from: 0.7, to: 1, into: ["movement"] },
+            { from: 0.85, to: 1, into: EVERYTHING },
+        ],
+        yieldsToMovement: true,
+    });
+}
+
+function diveMove(id: string, spec: Partial<IMoveDefinition>): IMoveDefinition {
+    return airMove({
+        id,
+        cues: [{ id: "plunge" }],
+        clip: CLIP.swordHeavyFinisher,
+        clipWindow: PLUNGE_RAISE,
+        tags: ["light"],
+        requires: "airborne",
+        hold: { at: 0.95, while: "airborne" },
+        tracking: { from: 0, to: 1, turnRate: 14 },
+        ...spec,
+    });
+}
+
+function slamMove(
+    id: string,
+    damageScale: number,
+    impact: ImpactTier,
+    knockback: number
+): IMoveDefinition {
+    return move({
+        id,
+        cues: [{ id: "plungeSlam" }],
+        clip: CLIP.swordHeavyFinisher,
+        clipWindow: PLUNGE_SLAM,
+        tags: ["heavy"],
+        fadeSeconds: 0.04,
+        hits: [
+            hitWindow(0, progressAtClipShare(PLUNGE_SLAM, 0.92), {
+                shape: {
+                    kind: "socket",
+                    bone: SKELETON_BONES.pelvis,
+                    radius: PLAYER_MOVEMENT.plunge.slamRadius,
+                },
+                damageScale,
+                poiseDamage: 40,
+                impact,
+                knockback,
+                parryable: false,
+                forcesStagger: true,
+                nonLethalTo: "boss",
+            }),
+        ],
+        cancels: comboCancels(
+            progressAtClipShare(PLUNGE_SLAM, 0.94),
+            progressAtClipShare(PLUNGE_SLAM, 0.93),
+            progressAtClipShare(PLUNGE_SLAM, 0.97)
+        ),
+    });
+}
+
 function trackedStrike(
     spec: MoveSpec,
     hit: IHitWindow,
     turnRate: number,
-    gapClose: Omit<IGapCloseWindow, "to">
+    warp: Omit<IWarpWindow, "to">
 ): IMoveDefinition {
     return move({
         ...spec,
         hits: [hit],
         tracking: { from: 0, to: hit.from, turnRate },
-        gapClose: { ...gapClose, to: hit.from },
+        warp: { ...warp, to: hit.from },
     });
 }

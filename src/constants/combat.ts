@@ -1,5 +1,6 @@
+import { WORLD, metresToUnits } from "@/constants/world";
 import { CLIP, SKELETON_BONES } from "@/constants/characters";
-import { degreesToRadians, metresToUnits } from "@/lib/helpers";
+import { degreesToRadians } from "@/lib/helpers";
 import type {
     ImpactTier,
     IParryResult,
@@ -10,32 +11,44 @@ import type {
     IClipMarks,
     IProjectileSpec,
 } from "@/types/combat";
-import type { EffectSpec } from "@/types/world";
 
 export const COMBAT_TIMING = {
     inputBufferSeconds: 0.3,
     inputQueueCapacity: 3,
-    perfectDodgeSeconds: 0.12,
+    perfectDodgeSeconds: 0.2,
     maxChargeSeconds: 1.2,
     chargeDamageBonus: 0.8,
     chainKillWindowSeconds: 1.6,
     respawnDelaySeconds: 2.5,
+    fallRespawnDelaySeconds: 1,
     locomotionReturnFade: 0.18,
     reactionFade: 0.05,
     deathFade: 0.1,
 };
 
+export const MOVE_CONTEXTS = [
+    "ledge",
+    "runnableWall",
+    "plunge",
+    "air",
+    "sprint",
+    "lockedFar",
+] as const;
+
 export const PLANAR_REJECT_MARGIN = 1 + 1e-9;
 
 export const COMBAT_MOVEMENT = {
-    gapCloseMaxSpeed: metresToUnits(8),
+    warpMaxSpeed: metresToUnits(8),
     ledgeSnapDistance: metresToUnits(0.4),
     minimumPlanarLength: 1e-4,
+    warpArrivalDistance: metresToUnits(0.02),
+    ledgeReachSamples: 48,
+    groundGraceSeconds: 0.12,
 };
 
 export const HITSTOP = {
     timeScale: 0.05,
-    frameSeconds: 1 / 60,
+    frameSeconds: WORLD.fixedTimestep,
     frames: {
         light: { attacker: 0, defender: 3 },
         heavy: { attacker: 5, defender: 6 },
@@ -61,7 +74,7 @@ export const TARGETING = {
     autoAimMinFacingDot: Math.cos(degreesToRadians(75)),
     lockRange: metresToUnits(20),
     lockBreakRange: metresToUnits(24),
-    lockMinDot: Math.cos(degreesToRadians(40)),
+    lockConeDots: [Math.cos(degreesToRadians(40)), -1],
     angleWeight: 1,
     distanceWeight: 0.6,
     threatBonus: 0.25,
@@ -70,9 +83,9 @@ export const TARGETING = {
 };
 
 export const FINISHER_RULES = {
-    backstabReach: metresToUnits(1.2),
-    backstabConeCos: Math.cos(degreesToRadians(35)),
-    executionReach: metresToUnits(1.2),
+    backstabReach: metresToUnits(2),
+    backstabConeCos: Math.cos(degreesToRadians(60)),
+    executionReach: metresToUnits(2),
     chainKillReach: metresToUnits(3.5),
     basicExecutionHealthFraction: 0.5,
     toughExecutionHealthFraction: 0.25,
@@ -82,6 +95,8 @@ export const FINISHER_RULES = {
     approachSpeed: metresToUnits(9),
     approachMaxSeconds: 0.45,
     recoverAtFraction: 0.82,
+    airTakedownReach: metresToUnits(7),
+    airTakedownMinFacingDot: Math.cos(degreesToRadians(70)),
 };
 
 export const KNOCKBACK_DECAY = 10;
@@ -117,7 +132,7 @@ export const CLIP_MARKS: Readonly<Record<string, IClipMarks>> = {
 
 export const PARRY = {
     windowSeconds: 0.3,
-    perfectSeconds: 0.12,
+    perfectSeconds: 0.18,
     guardFadeSeconds: 0.03,
     reguardFadeSeconds: 0.08,
     guardRadius: metresToUnits(0.1),
@@ -147,6 +162,8 @@ export const BODY_CONTACT = {
     stalledFraction: 0.3,
     lowProbeMargin: metresToUnits(0.15),
     lowProbeHeightFraction: 0.38,
+    obstacleProbeHeightFraction: 0.25,
+    wallGraceSeconds: 0.1,
 };
 
 export const PROJECTILES: Record<ProjectileKind, IProjectileSpec> = {
@@ -256,48 +273,8 @@ export const HAND_GRIP = {
     palmDepth: 1.1,
 };
 
-export const EFFECTS = {
-    hitFlash: { kind: "materialFlash", color: 0xffffff, seconds: 0.12 },
-    hitSparks: {
-        kind: "particleBurst",
-        trigger: "hitLanded",
-        capacity: 256,
-        lifetimeSeconds: 0.42,
-        burstSize: { light: 10, heavy: 18, finisher: 28 },
-        speedMetres: { light: 5, heavy: 7, finisher: 7 },
-        spreadFraction: 0.5,
-        liftFraction: 0.8,
-        gravityMetres: 9,
-        sizeMetres: 0.12,
-        colorCycle: ["#ff6a3a", "#ffd9a0", "#ffd9a0"],
-        renderOrder: 11,
-    },
-    attackWarningFlares: {
-        kind: "attackWarningFlare",
-        trigger: "attackWarning",
-        ignoreTeam: "player",
-        poolSize: 8,
-        seconds: 0.45,
-        colors: { parryable: "#f2f0ff", dodgeOnly: "#ff3b24" },
-        sizes: { parryable: metresToUnits(0.6), dodgeOnly: metresToUnits(1.1) },
-        textureSize: 32,
-        renderOrder: 12,
-    },
-    slashTrail: {
-        kind: "ribbonTrail",
-        maxSamples: 24,
-        subdivisions: 6,
-        sampleLifetime: 0.22,
-        releaseFadeRate: 9,
-        innerEdgeFraction: 0.45,
-        renderOrder: 10,
-    },
-} satisfies Record<string, EffectSpec>;
-
 interface IParryTierEffects extends IParryResult {
     hitstopFrames: number;
     shakeAmount: number;
     slowMotion: ISlowMotionProfile | null;
 }
-
-export type EffectId = keyof typeof EFFECTS;
