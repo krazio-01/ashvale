@@ -56,6 +56,9 @@ interface IHudLiveState {
     alertMarkers: IHudAlertMarker[];
     activeAlertMarkers: number;
     renderedFrames: number;
+    gpuMsSum: number;
+    gpuMsCount: number;
+    isStillFrameDue: boolean;
 }
 
 export interface IHudSlice {
@@ -98,6 +101,7 @@ export interface IGameSettings {
     resolutionScale: ResolutionScale;
 
     autoQuality: boolean;
+    autoQualityMeasured: boolean;
     qualityPreset: GraphicsQuality;
     worldTier: PresetQuality;
     shadows: ShadowQuality;
@@ -118,6 +122,7 @@ export type GraphicsPresetValues = Pick<
 
 export interface IWorldTierValues {
     lookTier: LookTier;
+    maximumPixelRatio: number;
     colliderLimit: number;
     farTreeDistance: number;
     groundCoverReach: number;
@@ -128,6 +133,7 @@ export interface IWorldTierValues {
     grassTrailSide: number;
     enemyDrawDistance: number;
     clothStepStride: number;
+    lodErrorScale: number;
 }
 
 export interface IQualityPreset {
@@ -206,7 +212,7 @@ export interface IChoiceControlDescriptor<
 export type ISettingControlDescriptor<K extends keyof IGameSettings = keyof IGameSettings> =
     ISliderControlDescriptor<K> | IToggleControlDescriptor<K> | IChoiceControlDescriptor<K>;
 
-export type ControlledSetting = Exclude<keyof IGameSettings, "worldTier">;
+export type ControlledSetting = Exclude<keyof IGameSettings, "worldTier" | "autoQualityMeasured">;
 
 export type SettingControlsMap = {
     [K in ControlledSetting]: ISettingControlDescriptor<K> extends infer Descriptor

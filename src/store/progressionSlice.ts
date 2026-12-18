@@ -12,7 +12,7 @@ import { isRecord } from "@/lib/helpers";
 
 const VERSION_SEPARATOR = "@";
 
-const LORE_KINDS: readonly LoreKind[] = ["stone", "enemy", "boss"];
+const LORE_KINDS: Record<LoreKind, true> = { stone: true, enemy: true, boss: true };
 
 const EMPTY_PROGRESS: IRealmProgress = { chapterReached: 0, restingShrine: null, lore: [] };
 
@@ -92,11 +92,10 @@ function restoreRestingShrine(saved: unknown): IRestingShrine | null {
 function restoreLoreEntry(saved: unknown): ILoreEntry[] {
     if (!isRecord(saved)) return [];
     const { id, kind, chapterIndex, title, lines } = saved;
-    const loreKind = LORE_KINDS.find((candidate) => candidate === kind);
 
     if (
         typeof id !== "string" ||
-        !loreKind ||
+        !isLoreKind(kind) ||
         !isIndex(chapterIndex) ||
         typeof title !== "string" ||
         !Array.isArray(lines)
@@ -106,7 +105,7 @@ function restoreLoreEntry(saved: unknown): ILoreEntry[] {
     return [
         {
             id,
-            kind: loreKind,
+            kind,
             chapterIndex,
             title,
             lines: lines.filter((line): line is string => typeof line === "string"),
@@ -116,6 +115,10 @@ function restoreLoreEntry(saved: unknown): ILoreEntry[] {
 
 function isIndex(value: unknown): value is number {
     return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isLoreKind(value: unknown): value is LoreKind {
+    return typeof value === "string" && Object.hasOwn(LORE_KINDS, value);
 }
 
 function repositoryOf(realmKey: string): string {

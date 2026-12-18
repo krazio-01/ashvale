@@ -4,6 +4,9 @@ export function createSessionSlice(
     set: SetState<IStoreState>,
     get: GetState<IStoreState>
 ): ISessionSlice {
+    const patchSession = (change: Partial<ISessionSlice>): void =>
+        set((state) => ({ session: { ...state.session, ...change } }));
+
     return {
         phase: "loading",
         chapterIndex: 0,
@@ -11,19 +14,15 @@ export function createSessionSlice(
         qualityReport: null,
 
         beginChapter(chapterIndex) {
-            set((state) => ({
-                session: { ...state.session, phase: "loading", chapterIndex, isPaused: false },
-            }));
+            patchSession({ phase: "loading", chapterIndex, isPaused: false });
         },
 
         setPhase(phase) {
-            if (get().session.phase !== phase)
-                set((state) => ({ session: { ...state.session, phase } }));
+            if (get().session.phase !== phase) patchSession({ phase });
         },
 
         setPaused(isPaused) {
-            if (get().session.isPaused !== isPaused)
-                set((state) => ({ session: { ...state.session, isPaused } }));
+            if (get().session.isPaused !== isPaused) patchSession({ isPaused });
         },
 
         clearChapter(realmKey, chapterCount) {
@@ -36,8 +35,7 @@ export function createSessionSlice(
         },
 
         setQualityReport(qualityReport) {
-            if (get().session.qualityReport === qualityReport) return;
-            set((state) => ({ session: { ...state.session, qualityReport } }));
+            if (get().session.qualityReport !== qualityReport) patchSession({ qualityReport });
         },
     };
 }

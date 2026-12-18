@@ -59,6 +59,9 @@ export function createHudSlice(set: SetState<IStoreState>, get: GetState<IStoreS
             })),
             activeAlertMarkers: 0,
             renderedFrames: 0,
+            gpuMsSum: 0,
+            gpuMsCount: 0,
+            isStillFrameDue: true,
         },
 
         setHudValue(key, value) {
