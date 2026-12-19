@@ -6,61 +6,47 @@ import {
     FEATURE_RULES,
     PLAN_BOUNDARY_MARGIN,
     PLAIN_LINK_LENGTH,
-    PURPOSE_OF_KIND,
-    RIVER_BAND_HALF_WIDTH,
     REGION_DESIGN,
-    RING_RULES,
     roomEdgeStripOf,
+    EDGE_SIDE_CLEAR,
     edgeClaimOf,
+    featureIdOf,
+    growthAt,
     ROUTE_DESIGN,
     SPACE_BUDGET,
     hillEndOf,
-    hillHalfReachOf,
     hillRunOf,
     linkHillBetween,
     linkIdOf,
     regionCuesOf,
 } from "@/constants/realm";
 import { SPRINT_JUMP_REACH, gapSpanFor } from "@/constants/player";
-import { WATER_CHANNEL, metresToUnits } from "@/constants/world";
+import { metresToUnits } from "@/constants/world";
 import { ERRORS, HttpStatus, PLAN_CHECK_TEXT } from "@/constants/strings";
 import { HttpError } from "@/lib/ResponseWrapper";
-import { distanceToSegment, segmentCrossingShare, segmentFrame } from "@/lib/lineGeometry";
-import {
-    boxEdgeTravel,
-    boxFrameGap,
-    boxFrameOf,
-    boxFromCentreAndSize,
-    boxReach,
-    boxYawAlong,
-} from "@/lib/groundBoxes";
+import { boxEdgeTravel, boxFrameGap, boxFrameOf, boxReach, boxYawAlong } from "@/lib/groundBoxes";
 import {
     FULL_TURN,
     QUARTER_TURN,
     createSeededRandom,
     derivedSeed,
-    lerp,
     pickRandom,
     preferenceScore,
     randomOffset,
     rankShares,
     valueInRange,
-    wrapTurn,
-    type RandomSource,
 } from "@/lib/helpers";
+import type { RandomSource } from "@/lib/helpers";
 import {
     arrangeRoute,
-    buildPathway,
+    buildLink,
     edgeKindOf,
     enemyCountFor,
-    floorAcrossMetres,
-    isFightPurpose,
+    fightFloorAcrossMetres,
     measureEdgeClearance,
     resolveRouteHeadingAt,
     selectChapterRegions,
-    sideRoomHosts,
-} from "@/services/realm/RegionPacker";
-import type { IChapterGeometry } from "@/services/realm/RegionPacker";
+} from "@/services/realm/DirectoryRegions";
 import type {
     FeatureCue,
     FeatureKind,
@@ -74,13 +60,25 @@ import type {
     IPlanBoundary,
     IPlanEntrance,
     IPlannedLink,
-    IRingStretch,
     IWorldPlan,
-    RingKind,
     CheckKind,
     RepairStep,
 } from "@/types/realm";
-import type { IBoxFrame, ILinkHill } from "@/types/world";
+import type { IBoxFrame, IEdgeLane, ILinkHill, IRegionBox } from "@/types/world";
+import {
+    ClaimSpace,
+    roomSizeOrder,
+    canOpenEdge,
+    sharesEnd,
+    laneGeometryOf,
+    laneHalfWidthOf,
+    stepOf,
+    isLinkedRoomPair,
+    roomFloorOf,
+} from "@/services/realm/worldPlanner/PlanBasics";
+import { RiverPlanner } from "@/services/realm/worldPlanner/RiverPlanner";
+import type { IRiverPlan } from "@/services/realm/worldPlanner/RiverPlanner";
+import { RingPlanner } from "@/services/realm/worldPlanner/RingPlanner";
 
 const [LOWEST_LEVEL, HIGHEST_LEVEL] = ROUTE_DESIGN.terraceLevelRange;
 
@@ -94,10 +92,6 @@ const TURN_WINDOW: readonly [number, number] = [
 ];
 
 const LANE_CLEARANCE = Math.max(ROUTE_DESIGN.linkClearance, SPRINT_JUMP_REACH);
-
-const EDGE_CLEAR_LENGTH = metresToUnits(EDGE_RULES.clearMetres);
-
-const EDGE_SIDE_CLEAR = metresToUnits(EDGE_RULES.sideClearMetres);
 
 const ROUTE_ROOM_KINDS = FEATURE_KINDS.filter((kind) => {
     const { anchor, placement } = FEATURE_CONTRACTS[kind];
@@ -115,11 +109,16 @@ type FeatureCues = Record<FeatureCue, number>;
 
 type ServerCheck = Extract<CheckKind, "overlap" | "oneRoute" | "levels">;
 
-interface IPlannedChapter extends IChapterGeometry {
+interface IPlannedChapter {
+    regions: IChapterRegion[];
+    links: IPlannedLink[];
+    spawnRegionId: string;
+    bossRegionId: string;
+    secretArenaRegionId: string | null;
     plan: IWorldPlan;
 }
 
-interface IRoomPlan {
+export interface IRoomPlan {
     index: number;
     region: IChapterRegion;
     kind: FeatureKind;
@@ -128,11 +127,12 @@ interface IRoomPlan {
     host: IRoomPlan | null;
     entry: number;
     outward: [number, number] | null;
+    lane: IEdgeLane | null;
     attempts: number;
     repairs: RepairStep[];
 }
 
-interface ILinkPlan {
+export interface ILinkPlan {
     id: string;
     from: IRoomPlan;
     to: IRoomPlan;
@@ -145,7 +145,7 @@ interface ILinkPlan {
     repairs: RepairStep[];
 }
 
-interface IClaimEntry {
+export interface IClaimEntry {
     frame: IBoxFrame;
     reach: number;
     first: number;
@@ -155,7 +155,7 @@ interface IClaimEntry {
     linked: number[];
 }
 
-interface ILaneGeometry {
+export interface ILaneGeometry {
     fromPoint: [number, number];
     toPoint: [number, number];
     directionX: number;
@@ -163,29 +163,21 @@ interface ILaneGeometry {
     length: number;
 }
 
-type BandClaim = Omit<IFeatureClaim, "featureId">;
+export type BandClaim = Omit<IFeatureClaim, "featureId">;
 
-interface IRingPiece {
-    start: number;
-    length: number;
-    kind: RingKind | null;
-}
-
-interface IRiverCrossing {
-    link: ILinkPlan;
-    claim: BandClaim;
-}
-
-interface IRiverCourse {
-    band: BandClaim[];
-    fords: IRiverCrossing[];
+export interface IEdgeAim {
+    outward: [number, number];
+    lane: IEdgeLane | null;
 }
 
 abstract class FeaturePlanner {
     readonly contract: IFeatureContract;
 
-    constructor(readonly kind: FeatureKind) {
+    readonly isCamp: boolean;
+
+    constructor(kind: FeatureKind) {
         this.contract = FEATURE_CONTRACTS[kind];
+        this.isCamp = FEATURE_RULES.campKinds.some((campKind) => campKind === kind);
     }
 
     abstract score(cues: FeatureCues): number;
@@ -198,8 +190,6 @@ abstract class FeaturePlanner {
 }
 
 class ContractPlanner extends FeaturePlanner {
-    private readonly isCamp = FEATURE_RULES.campKinds.some((kind) => kind === this.kind);
-
     score(cues: FeatureCues): number {
         return preferenceScore(this.contract.score, (cue) => cues[cue]);
     }
@@ -207,7 +197,9 @@ class ContractPlanner extends FeaturePlanner {
     roomNeed(region: IChapterRegion): number {
         const { floorRadius, cameraRoom } = this.contract.space;
         const across = 2 * Math.max(floorRadius, cameraRoom);
-        return this.isCamp ? Math.max(across, metresToUnits(floorAcrossMetres(region))) : across;
+        return this.isCamp
+            ? Math.max(across, metresToUnits(fightFloorAcrossMetres(region.enemyCount)))
+            : across;
     }
 
     linkLength(gapCount: number): number {
@@ -221,281 +213,6 @@ class ContractPlanner extends FeaturePlanner {
 
     canRepair(step: RepairStep): boolean {
         return this.contract.repairs.includes(step);
-    }
-}
-
-class ClaimSpace {
-    readonly entries: IClaimEntry[] = [];
-    readonly drops: IClaimEntry[] = [];
-
-    add(entry: IClaimEntry): number {
-        this.entries.push(entry);
-        return this.entries.length - 1;
-    }
-
-    isClear(candidate: IClaimEntry, skip = -1): boolean {
-        for (let index = 0; index < this.entries.length; index += 1)
-            if (index !== skip && ClaimSpace.blocks(candidate, this.entries[index])) return false;
-        for (const drop of this.drops) if (ClaimSpace.blocks(candidate, drop)) return false;
-        return true;
-    }
-
-    private static blocks(candidate: IClaimEntry, other: IClaimEntry): boolean {
-        if (sharesEnd(candidate, other)) return false;
-        const required = requiredGap(candidate, other);
-        const gapX = candidate.frame.centerX - other.frame.centerX;
-        const gapZ = candidate.frame.centerZ - other.frame.centerZ;
-        const reach = candidate.reach + other.reach + required;
-        if (gapX * gapX + gapZ * gapZ >= reach * reach) return false;
-        const gap = boxFrameGap(candidate.frame, other.frame);
-        return gap <= 0 || gap < required;
-    }
-}
-
-class RiverPlanner {
-    private readonly plainLinks: ILinkPlan[];
-    private readonly laneHalfByRoom: Float64Array;
-
-    constructor(
-        private readonly rooms: readonly IRoomPlan[],
-        private readonly links: readonly ILinkPlan[],
-        private readonly space: ClaimSpace,
-        private readonly seed: number
-    ) {
-        this.plainLinks = links.filter(({ kind, hill }) => kind === null && hill === null);
-        this.laneHalfByRoom = new Float64Array(rooms.length);
-        for (const link of links) {
-            const half = laneHalfWidthOf(link);
-            this.laneHalfByRoom[link.from.index] = Math.max(
-                this.laneHalfByRoom[link.from.index],
-                half
-            );
-            this.laneHalfByRoom[link.to.index] = Math.max(this.laneHalfByRoom[link.to.index], half);
-        }
-    }
-
-    plan(): IFeaturePlan[] {
-        const firstSide = createSeededRandom(this.seed)() < 0.5 ? 1 : -1;
-        const candidates = this.rooms
-            .filter(({ kind }) => kind !== "start" && !FEATURE_CONTRACTS[kind].hostsBoss)
-            .sort(
-                (first, second) =>
-                    Math.max(...second.region.floorSize) - Math.max(...first.region.floorSize) ||
-                    first.seed - second.seed
-            );
-        for (const room of candidates)
-            for (const side of [firstSide, -firstSide]) {
-                const course = this.courseOf(room, side);
-                if (course) return this.featuresOf(room, course);
-            }
-        return [];
-    }
-
-    private courseOf(room: IRoomPlan, side: number): IRiverCourse | null {
-        const anchors = this.anchorsOf(room, side);
-        const band = anchors.slice(1).map((to, index) => bandClaimOf(anchors[index], to));
-        const frames = band.map((claim) => boxFrameOf(claim, claim.yaw));
-        const isOnBank = (frame: IBoxFrame): boolean =>
-            frames.some((segment) => boxFrameGap(segment, frame) < WATER_CHANNEL.bankWidth);
-        const overlaps = (frame: IBoxFrame): boolean =>
-            frames.some((segment) => boxFrameGap(segment, frame) <= 0);
-        for (const other of this.rooms)
-            if (other !== room && isOnBank(this.space.entries[other.entry].frame)) return null;
-        if (this.space.drops.some(({ frame }) => isOnBank(frame))) return null;
-        const { keepsCore, openRadius } = FEATURE_CONTRACTS[room.kind].space;
-        if (keepsCore) {
-            const [centerX, centerZ] = room.region.mapPosition;
-            const dryReach = openRadius + RIVER_BAND_HALF_WIDTH + WATER_CHANNEL.shoreReach;
-            for (let index = 1; index < anchors.length; index += 1)
-                if (
-                    distanceToSegment(
-                        centerX,
-                        centerZ,
-                        anchors[index - 1][0],
-                        anchors[index - 1][1],
-                        anchors[index][0],
-                        anchors[index][1]
-                    ) < dryReach
-                )
-                    return null;
-        }
-        const fords: IRiverCrossing[] = [];
-        for (const link of this.links) {
-            const frame = this.space.entries[link.entry].frame;
-            if (!this.plainLinks.includes(link)) {
-                if (isOnBank(frame)) return null;
-                continue;
-            }
-            if (!overlaps(frame)) continue;
-            const claim = stepOf(link) === 0 ? fordClaimOf(link, anchors) : null;
-            if (claim === null) return null;
-            fords.push({ link, claim });
-        }
-        return { band, fords };
-    }
-
-    private anchorsOf(room: IRoomPlan, side: number): [number, number][] {
-        const [centerX, centerZ] = room.region.mapPosition;
-        const [width, depth] = room.region.floorSize;
-        const isWiderAlongX = width >= depth;
-        const reach = Math.max(width, depth) / 2;
-        const { keepsCore, openRadius } = FEATURE_CONTRACTS[room.kind].space;
-        const beside = RIVER_BAND_HALF_WIDTH + WATER_CHANNEL.shoreReach;
-        const offset =
-            side *
-            Math.max(beside + this.laneHalfByRoom[room.index], keepsCore ? openRadius + beside : 0);
-        return [-reach, 0, reach].map((along): [number, number] =>
-            isWiderAlongX
-                ? [centerX + along, centerZ + offset]
-                : [centerX + offset, centerZ + along]
-        );
-    }
-
-    private featuresOf(room: IRoomPlan, { band, fords }: IRiverCourse): IFeaturePlan[] {
-        const anchorId = room.region.regionId;
-        const featureId = featureIdOf("river", anchorId);
-        return [
-            {
-                featureId,
-                kind: "river",
-                anchorId,
-                seed: this.seed,
-                level: null,
-                gapCount: null,
-                claims: band.map((claim) => ({ ...claim, featureId })),
-                entrances: [],
-                repairs: [],
-            },
-            ...fords.map(({ link, claim }): IFeaturePlan => {
-                const fordId = featureIdOf("ford", link.id);
-                return {
-                    featureId: fordId,
-                    kind: "ford",
-                    anchorId: link.id,
-                    seed: derivedSeed(this.seed, "ford", link.id),
-                    level: null,
-                    gapCount: null,
-                    claims: [{ ...claim, featureId: fordId }],
-                    entrances: [],
-                    repairs: [],
-                };
-            }),
-        ];
-    }
-}
-
-class RingPlanner {
-    constructor(
-        private readonly rooms: readonly IRoomPlan[],
-        private readonly centre: readonly [number, number],
-        private readonly radius: number,
-        private readonly seed: number
-    ) {}
-
-    plan(): IRingStretch[] {
-        const shortest = RING_RULES.minimumStretch / this.radius;
-        const vistas = this.vistaArcs(shortest);
-        const pieces: IRingPiece[] = vistas.map(({ start }) => ({
-            start,
-            length: 0,
-            kind: "vista",
-        }));
-        const roomHeadings = this.rooms
-            .map(({ region }) => this.headingOf(region.mapPosition[0], region.mapPosition[1]))
-            .sort((first, second) => first - second);
-        for (const [index, heading] of roomHeadings.entries()) {
-            const gap =
-                roomHeadings.length === 1
-                    ? FULL_TURN
-                    : wrapTurn(roomHeadings[(index + 1) % roomHeadings.length] - heading);
-            const cut = wrapTurn(heading + gap / 2);
-            if (!vistas.some((vista) => wrapTurn(cut - vista.start) < vista.length))
-                pieces.push({ start: cut, length: 0, kind: null });
-        }
-        for (const { start, length } of vistas)
-            pieces.push({ start: wrapTurn(start + length), length: 0, kind: null });
-        pieces.sort((first, second) => first.start - second.start);
-        for (const [index, piece] of pieces.entries())
-            piece.length =
-                wrapTurn(pieces[(index + 1) % pieces.length].start - piece.start) || FULL_TURN;
-        RingPlanner.mergeShort(pieces, shortest);
-        let free: RingKind = createSeededRandom(this.seed)() < 0.5 ? "bank" : "wall";
-        const kinds = pieces.map(({ kind }): RingKind => {
-            if (kind !== null) return kind;
-            const picked = free;
-            free = free === "bank" ? "wall" : "bank";
-            return picked;
-        });
-        return pieces.flatMap(({ start }, index): IRingStretch[] =>
-            pieces.length > 1 && kinds[(index - 1 + pieces.length) % pieces.length] === kinds[index]
-                ? []
-                : [{ heading: start, kind: kinds[index] }]
-        );
-    }
-
-    private vistaArcs(shortest: number): { start: number; length: number }[] {
-        const [centerX, centerZ] = this.centre;
-        const arcs = this.rooms.flatMap(({ region, outward }) => {
-            if (!outward) return [];
-            const strip = roomEdgeStripOf(
-                boxFromCentreAndSize(region.mapPosition, region.floorSize),
-                outward,
-                false
-            );
-            const [first, last] = [-1, 1].map((side) => {
-                const fromX = strip.lipX - side * strip.outwardZ * strip.halfWidth - centerX;
-                const fromZ = strip.lipZ + side * strip.outwardX * strip.halfWidth - centerZ;
-                const along = fromX * strip.outwardX + fromZ * strip.outwardZ;
-                const travel =
-                    Math.sqrt(
-                        along * along - (fromX * fromX + fromZ * fromZ - this.radius * this.radius)
-                    ) - along;
-                return Math.atan2(fromZ + strip.outwardZ * travel, fromX + strip.outwardX * travel);
-            });
-            const blend = RING_RULES.blendRange[1] / this.radius;
-            const span = wrapTurn(last - first);
-            const length = Math.max(span + 2 * blend, shortest);
-            return [{ start: wrapTurn(first - (length - span) / 2), length }];
-        });
-        arcs.sort((first, second) => first.start - second.start);
-        const merged: { start: number; length: number }[] = [];
-        for (const arc of arcs) {
-            const last = merged[merged.length - 1];
-            if (last && arc.start - (last.start + last.length) < shortest)
-                last.length = Math.max(last.length, arc.start + arc.length - last.start);
-            else merged.push({ ...arc });
-        }
-        const first = merged[0];
-        const last = merged[merged.length - 1];
-        if (merged.length > 1 && first.start + FULL_TURN - (last.start + last.length) < shortest) {
-            first.length = first.start + first.length + FULL_TURN - last.start;
-            first.start = last.start;
-            merged.pop();
-        }
-        return merged;
-    }
-
-    private headingOf(x: number, z: number): number {
-        return wrapTurn(Math.atan2(z - this.centre[1], x - this.centre[0]));
-    }
-
-    private static mergeShort(pieces: IRingPiece[], shortest: number): void {
-        for (let index = 0; index < pieces.length && pieces.length > 1;) {
-            const piece = pieces[index];
-            if (piece.kind !== null || piece.length >= shortest) {
-                index += 1;
-                continue;
-            }
-            const before = pieces[(index - 1 + pieces.length) % pieces.length];
-            const after = pieces[(index + 1) % pieces.length];
-            if (before.kind === null) before.length += piece.length;
-            else {
-                after.start = piece.start;
-                after.length += piece.length;
-            }
-            pieces.splice(index, 1);
-            index = 0;
-        }
     }
 }
 
@@ -527,7 +244,7 @@ class ChapterPlan {
         this.route = route.map((region, index) =>
             this.roomPlanOf(region, index, routeKinds[index], cues[index])
         );
-        this.hosts = sideRoomHosts(this.route);
+        this.hosts = this.route.slice(1, -FEATURE_RULES.bossApproachKinds.length);
         const sideKinds = sideKindsOf(sideRooms.length, hasHiddenBoss);
         this.sideRooms = sideRooms.map((region, offset) =>
             this.roomPlanOf(
@@ -554,38 +271,28 @@ class ChapterPlan {
         this.solveRouteLevels();
         if (this.placeRoute() && this.placeSideRooms()) {
             this.runChecks();
-            this.water = new RiverPlanner(
-                this.rooms,
-                this.links,
-                this.space,
-                derivedSeed(this.planSeed, "river")
-            ).plan();
+            this.planRiver();
             this.openExtraEdges();
         }
         return this.result();
     }
 
     plannedChapter(plan: IWorldPlan): IPlannedChapter {
-        const fightFloors = this.rooms
-            .filter(({ region }) => isFightPurpose(region.purpose))
-            .map(({ region }) => boxFromCentreAndSize(region.mapPosition, region.floorSize));
-        for (const { region, outward } of this.rooms)
+        const fightFloors = this.fightFloors();
+        for (const { region, outward, lane } of this.rooms)
             if (outward)
                 region.edge = {
                     kind: edgeKindOf(
-                        roomEdgeStripOf(
-                            boxFromCentreAndSize(region.mapPosition, region.floorSize),
-                            outward,
-                            false
-                        ),
+                        roomEdgeStripOf(roomFloorOf(region), outward, false, lane),
                         fightFloors
                     ),
                     outward,
+                    lane,
                 };
         return {
             plan,
             regions: plan.regions,
-            pathways: plan.links,
+            links: plan.links,
             spawnRegionId: this.route[0].region.regionId,
             bossRegionId: this.route[this.route.length - 1].region.regionId,
             secretArenaRegionId:
@@ -609,6 +316,7 @@ class ChapterPlan {
             host: null,
             entry: -1,
             outward: null,
+            lane: null,
             attempts: 0,
             repairs: [],
         };
@@ -621,7 +329,7 @@ class ChapterPlan {
             to,
             kind,
             seed: 0,
-            link: { fromRegionId: "", toRegionId: "", corridorWidth: 0 },
+            link: { fromRegionId: "", toRegionId: "", laneWidth: 0 },
             hill: null,
             entry: -1,
             tried: new Set(),
@@ -783,9 +491,8 @@ class ChapterPlan {
 
     private sizeRooms(): void {
         for (const room of this.rooms) {
-            room.region.purpose = PURPOSE_OF_KIND[room.kind] ?? room.region.purpose;
             room.region.enemyCount = enemyCountFor(
-                room.region.purpose,
+                room.kind,
                 this.intensity,
                 createSeededRandom(derivedSeed(room.seed, "enemies"))
             );
@@ -811,7 +518,7 @@ class ChapterPlan {
         boss.region.floorSize = [bossSize, bossSize];
         boss.region.role = "boss";
         this.route[0].region.role = "start";
-        for (const link of this.links) link.link = buildPathway(link.from.region, link.to.region);
+        for (const link of this.links) link.link = buildLink(link.from.region, link.to.region);
     }
 
     private solveRouteLevels(): void {
@@ -858,24 +565,24 @@ class ChapterPlan {
     }
 
     private moveTraversal(): boolean {
-        let weakest: ILinkPlan | null = null;
-        let movedKind: FeatureKind | null = null;
+        let weakest: { link: ILinkPlan; kind: FeatureKind } | null = null;
         let weakestScore = Infinity;
         for (const link of this.routeLinks) {
-            if (link.kind === null || !FEATURE_PLANNERS[link.kind].canRepair("moveTraversal"))
-                continue;
-            const score = linkScore(link.kind, link);
+            const { kind } = link;
+            if (kind === null || !FEATURE_PLANNERS[kind].canRepair("moveTraversal")) continue;
+            const score = linkScore(kind, link);
             if (score >= weakestScore) continue;
-            weakest = link;
-            movedKind = link.kind;
+            weakest = { link, kind };
             weakestScore = score;
         }
-        if (weakest === null || movedKind === null) return false;
-        weakest.tried.add(movedKind);
-        this.setLinkKind(weakest, null);
+        if (weakest === null) return false;
+        const { kind: movedKind } = weakest;
+        weakest.link.tried.add(movedKind);
+        this.setLinkKind(weakest.link, null);
         let target: ILinkPlan | null = null;
         let targetScore = -Infinity;
-        for (const link of this.routeLinks.slice(0, -1)) {
+        for (let index = 0; index < this.routeLinks.length - 1; index += 1) {
+            const link = this.routeLinks[index];
             if (link.kind !== null || link.tried.has(movedKind)) continue;
             if (!allowedSteps(movedKind, link.from, link.to).length) continue;
             const score = linkScore(movedKind, link);
@@ -928,7 +635,7 @@ class ChapterPlan {
                 const hostStep = sideStepOf(link);
                 if (hostStep === null) continue;
                 step = hostStep;
-                link.link = buildPathway(host.region, room.region);
+                link.link = buildLink(host.region, room.region);
                 const routeHeading = resolveRouteHeadingAt(host.region, routeRegions);
                 placed =
                     this.placeRoom(
@@ -1005,8 +712,8 @@ class ChapterPlan {
             ? Math.max(
                   length,
                   hillRunOf(
-                      hillEndOf(link.from.region, fromTravel, openRadiusOf(link.from)),
-                      hillEndOf(room.region, toTravel, openRadiusOf(room))
+                      hillEndOf(link.from.region, fromTravel),
+                      hillEndOf(room.region, toTravel)
                   )
               )
             : length;
@@ -1044,13 +751,69 @@ class ChapterPlan {
 
     private opensEdge(room: IRoomPlan, preferred: number, near: readonly IBoxFrame[]): boolean {
         if (FEATURE_CONTRACTS[room.kind].placement.edge !== "open") return true;
-        const best = this.bestEdgeOf(room, preferred, near);
+        return this.claimBestEdge(room, headingAimsOf(preferred), near);
+    }
+
+    private claimBestEdge(
+        room: IRoomPlan,
+        aims: readonly IEdgeAim[],
+        near: readonly IBoxFrame[]
+    ): boolean {
+        const best = this.bestEdgeOf(room, aims, near);
         if (best.clearance < EDGE_SIDE_CLEAR) return false;
-        const drop = dropEntryOf(room, best.outward);
+        const drop = dropEntryOf(room, best.aim);
         if (!this.space.isClear(drop)) return false;
-        room.outward = best.outward;
-        this.space.drops.push(drop);
+        this.claimEdge(room, best.aim, drop);
         return true;
+    }
+
+    private planRiver(): void {
+        let chosen: IRiverPlan | null = null;
+        const rivers = new RiverPlanner(
+            this.rooms,
+            this.links,
+            this.space,
+            derivedSeed(this.planSeed, "river")
+        ).plans();
+        const fightFloors = this.fightFloors();
+        for (const river of rivers) {
+            if (this.openRiverExit(river, fightFloors)) {
+                chosen = river;
+                break;
+            }
+            if (!chosen || roomSizeOrder(river.room, chosen.room) < 0) chosen = river;
+        }
+        this.water = chosen?.features ?? [];
+    }
+
+    private fightFloors(): IRegionBox[] {
+        return this.rooms
+            .filter(({ kind }) => FEATURE_RULES.fightKinds.some((fightKind) => fightKind === kind))
+            .map(({ region }) => roomFloorOf(region));
+    }
+
+    private openRiverExit(
+        { room, exits }: IRiverPlan,
+        fightFloors: readonly IRegionBox[]
+    ): boolean {
+        if (!canOpenEdge(room)) return false;
+        const floor = roomFloorOf(room.region);
+        const usable = exits.filter(({ outward, lane }) => {
+            const faceHalf =
+                floor.halfWidth * Math.abs(outward[1]) + floor.halfDepth * Math.abs(outward[0]);
+            return (
+                Math.abs(lane.lateral) < faceHalf &&
+                edgeKindOf(roomEdgeStripOf(floor, outward, false, lane), fightFloors) !== "guarded"
+            );
+        });
+        if (usable.length === 0) return false;
+        return this.claimBestEdge(room, usable, []);
+    }
+
+    private claimEdge(room: IRoomPlan, { outward, lane }: IEdgeAim, drop: IClaimEntry): void {
+        room.outward = outward;
+        room.lane = lane;
+        this.space.drops.push(drop);
     }
 
     private openExtraEdges(): void {
@@ -1060,56 +823,48 @@ class ChapterPlan {
         for (let opened = 0; opened < EDGE_RULES.extraOpenEdges; opened += 1) {
             let pick: {
                 room: IRoomPlan;
-                outward: [number, number];
+                aim: IEdgeAim;
                 clearance: number;
                 drop: IClaimEntry;
             } | null = null;
             for (const room of this.rooms) {
                 if (room.outward || FEATURE_CONTRACTS[room.kind].placement.edge !== "may") continue;
-                const best = this.bestEdgeOf(room, this.awayHeadingOf(room), water);
+                const best = this.bestEdgeOf(room, headingAimsOf(this.awayHeadingOf(room)), water);
                 if (best.clearance < EDGE_SIDE_CLEAR || best.clearance <= (pick?.clearance ?? 0))
                     continue;
-                const drop = dropEntryOf(room, best.outward);
+                const drop = dropEntryOf(room, best.aim);
                 if (this.space.isClear(drop)) pick = { room, ...best, drop };
             }
             if (!pick) return;
-            pick.room.outward = pick.outward;
-            this.space.drops.push(pick.drop);
+            this.claimEdge(pick.room, pick.aim, pick.drop);
         }
     }
 
     private bestEdgeOf(
         room: IRoomPlan,
-        preferred: number,
+        aims: readonly IEdgeAim[],
         near: readonly IBoxFrame[]
-    ): { outward: [number, number]; clearance: number } {
-        const floor = boxFromCentreAndSize(room.region.mapPosition, room.region.floorSize);
-        const obstacles = [
-            ...this.space.entries.flatMap(({ frame }, index) =>
-                index === room.entry ? [] : [frame]
-            ),
-            ...this.space.drops.map(({ frame }) => frame),
-            ...near,
-        ];
-        const count = EDGE_RULES.candidateHeadings;
-        const step = FULL_TURN / count;
-        const first = Math.round(preferred / step);
-        let outward: [number, number] = [1, 0];
+    ): { aim: IEdgeAim; clearance: number } {
+        const floor = roomFloorOf(room.region);
+        const obstacles: IBoxFrame[] = [];
+        this.space.entries.forEach(({ frame }, index) => {
+            if (index !== room.entry) obstacles.push(frame);
+        });
+        for (const { frame } of this.space.drops) obstacles.push(frame);
+        obstacles.push(...near);
+        let best = aims[0];
         let clearance = -Infinity;
-        for (let offset = 0; offset < count; offset += 1) {
-            const angle = (first + (offset % 2 === 0 ? offset / 2 : -(offset + 1) / 2)) * step;
-            const candidate: [number, number] = [Math.cos(angle), Math.sin(angle)];
+        for (const aim of aims) {
             const measured = measureEdgeClearance(
-                roomEdgeStripOf(floor, candidate, false),
+                roomEdgeStripOf(floor, aim.outward, false, aim.lane),
                 obstacles,
-                EDGE_CLEAR_LENGTH,
                 clearance
             );
             if (measured <= clearance) continue;
             clearance = measured;
-            outward = candidate;
+            best = aim;
         }
-        return { outward, clearance };
+        return { aim: best, clearance };
     }
 
     private awayHeadingOf(room: IRoomPlan): number {
@@ -1152,20 +907,17 @@ class ChapterPlan {
             edges[second].push(first, viaLink);
         };
         links.forEach((link, index) => connect(link.from.index, link.to.index, index));
-        for (let first = 0; first < entries.length; first += 1)
-            for (let second = first + 1; second < entries.length; second += 1) {
-                const a = entries[first];
-                const b = entries[second];
-                if (requiredGap(a, b) === 0 || sharesEnd(a, b)) continue;
-                const gapX = a.frame.centerX - b.frame.centerX;
-                const gapZ = a.frame.centerZ - b.frame.centerZ;
-                const reach = a.reach + b.reach + SPRINT_JUMP_REACH;
-                if (gapX * gapX + gapZ * gapZ >= reach * reach) continue;
-                if (boxFrameGap(a.frame, b.frame) >= SPRINT_JUMP_REACH) continue;
-                connect(a.first, b.first, -1);
-                if (a.second !== a.first) connect(a.second, b.first, -1);
-                if (b.second !== b.first) connect(a.first, b.second, -1);
-                if (a.second !== a.first && b.second !== b.first) connect(a.second, b.second, -1);
+        for (let firstIndex = 0; firstIndex < entries.length; firstIndex += 1)
+            for (let secondIndex = firstIndex + 1; secondIndex < entries.length; secondIndex += 1) {
+                const entry = entries[firstIndex];
+                const other = entries[secondIndex];
+                if (requiredGap(entry, other) === 0 || sharesEnd(entry, other)) continue;
+                if (entryGap(entry, other, SPRINT_JUMP_REACH) >= SPRINT_JUMP_REACH) continue;
+                connect(entry.first, other.first, -1);
+                if (entry.second !== entry.first) connect(entry.second, other.first, -1);
+                if (other.second !== other.first) connect(entry.first, other.second, -1);
+                if (entry.second !== entry.first && other.second !== other.first)
+                    connect(entry.second, other.second, -1);
             }
         const visited = new Uint8Array(roomCount);
         const queue = new Int32Array(roomCount);
@@ -1176,10 +928,10 @@ class ChapterPlan {
             queue[0] = from.index;
             for (let head = 0, tail = 1; head < tail; head += 1) {
                 const room = queue[head];
-                const near = edges[room];
-                for (let edge = 0; edge < near.length; edge += 2) {
-                    const next = near[edge];
-                    if (near[edge + 1] === linkIndex || visited[next]) continue;
+                const reachable = edges[room];
+                for (let edge = 0; edge < reachable.length; edge += 2) {
+                    const next = reachable[edge];
+                    if (reachable[edge + 1] === linkIndex || visited[next]) continue;
                     if (next === to.index) return true;
                     visited[next] = 1;
                     queue[tail] = next;
@@ -1224,9 +976,11 @@ class ChapterPlan {
         const { level } = room.region;
         const rise = FEATURE_CONTRACTS[room.kind].height.riseAboveNeighbours;
         if (level < LOWEST_LEVEL || level > HIGHEST_LEVEL) return false;
+        if (rise <= 0) return true;
         return this.links.every(({ from, to }) => {
-            const neighbour = from === room ? to : to === room ? from : null;
-            return neighbour === null || rise <= 0 || level - neighbour.region.level >= rise;
+            if (from === room) return level - to.region.level >= rise;
+            if (to === room) return level - from.region.level >= rise;
+            return true;
         });
     }
 
@@ -1283,6 +1037,23 @@ class ChapterPlan {
                 repairs: room.repairs,
             };
         });
+        const perchFeatures = this.rooms.flatMap(({ kind, seed, region }): IFeaturePlan[] => {
+            if (!FEATURE_PLANNERS[kind].isCamp) return [];
+            const { regionId } = region;
+            return [
+                {
+                    featureId: featureIdOf("perch", regionId),
+                    kind: "perch",
+                    anchorId: regionId,
+                    seed: derivedSeed(seed, "perch"),
+                    level: null,
+                    gapCount: null,
+                    claims: [],
+                    entrances: [],
+                    repairs: [],
+                },
+            ];
+        });
         const linkFeatures = links.flatMap((link, index): IFeaturePlan[] => {
             const lane = lanes[index];
             const kind: FeatureKind | null = link.kind ?? (link.hill ? "hill" : null);
@@ -1327,7 +1098,7 @@ class ChapterPlan {
             version: FEATURE_RULES.planVersion,
             regions: this.regions,
             links: links.map(({ link }) => link),
-            features: [...roomFeatures, ...linkFeatures, ...this.water],
+            features: [...roomFeatures, ...perchFeatures, ...linkFeatures, ...this.water],
             boundary: this.boundary(),
             checks: this.checks,
             replans: 0,
@@ -1374,7 +1145,11 @@ export function planChapterWorld(
     const { regions, branchCount } = selectChapterRegions(tree, previousFiles);
     for (let attempt = 0; attempt < FEATURE_RULES.replanAttempts; attempt += 1) {
         const chapterPlan = new ChapterPlan(
-            structuredClone(regions),
+            regions.map((region) => ({
+                ...region,
+                mapPosition: [...region.mapPosition],
+                floorSize: [...region.floorSize],
+            })),
             branchCount,
             attempt === 0 ? chapterSeed : derivedSeed(chapterSeed, "replan", attempt),
             intensity,
@@ -1457,62 +1232,15 @@ function sideStepOf(link: ILinkPlan): number | null {
 }
 
 function stepHolds(link: ILinkPlan): boolean {
-    const step = link.to.region.level - link.from.region.level;
-    return allowedSteps(link.kind, link.from, link.to).includes(step);
-}
-
-function laneHalfWidthOf(link: ILinkPlan): number {
-    const traversal = link.kind === null ? null : FEATURE_CONTRACTS[link.kind].traversal;
-    return Math.max(
-        link.link.corridorWidth / 2,
-        traversal?.laneHalfWidth ?? 0,
-        link.hill ? hillHalfReachOf(link.hill) : 0
-    );
+    return allowedSteps(link.kind, link.from, link.to).includes(stepOf(link));
 }
 
 function openRadiusOf({ kind }: IRoomPlan): number {
     return FEATURE_CONTRACTS[kind].space.openRadius;
 }
 
-function growthAt(round: number): number {
-    return 1 + round * ROUTE_DESIGN.spacingGrowthPerAttempt;
-}
-
 function addRepair(room: IRoomPlan, step: RepairStep): void {
     if (!room.repairs.includes(step)) room.repairs.push(step);
-}
-
-function featureIdOf(kind: FeatureKind, anchorId: string): string {
-    return `${kind}:${anchorId}`;
-}
-
-function edgePointOf(
-    region: IChapterRegion,
-    directionX: number,
-    directionZ: number
-): [number, number] {
-    const travel = boxEdgeTravel(region.floorSize, directionX, directionZ);
-    return [
-        region.mapPosition[0] + directionX * travel,
-        region.mapPosition[1] + directionZ * travel,
-    ];
-}
-
-function laneGeometryOf({ from, to }: ILinkPlan): ILaneGeometry {
-    const gapX = to.region.mapPosition[0] - from.region.mapPosition[0];
-    const gapZ = to.region.mapPosition[1] - from.region.mapPosition[1];
-    const centreDistance = Math.hypot(gapX, gapZ);
-    const directionX = gapX / centreDistance;
-    const directionZ = gapZ / centreDistance;
-    const fromPoint = edgePointOf(from.region, directionX, directionZ);
-    const toPoint = edgePointOf(to.region, -directionX, -directionZ);
-    return {
-        fromPoint,
-        toPoint,
-        directionX,
-        directionZ,
-        length: Math.hypot(toPoint[0] - fromPoint[0], toPoint[1] - fromPoint[1]),
-    };
 }
 
 function laneEntryOf(link: ILinkPlan): IClaimEntry {
@@ -1536,57 +1264,6 @@ function laneEntryOf(link: ILinkPlan): IClaimEntry {
     };
 }
 
-function stepOf({ from, to }: ILinkPlan): number {
-    return to.region.level - from.region.level;
-}
-
-function bandClaimOf([fromX, fromZ]: [number, number], [toX, toZ]: [number, number]): BandClaim {
-    const { alongX, alongZ, length } = segmentFrame(fromX, fromZ, toX, toZ);
-    return {
-        shape: "band",
-        yaw: boxYawAlong(alongX, alongZ),
-        use: "water",
-        centerX: (fromX + toX) / 2,
-        centerZ: (fromZ + toZ) / 2,
-        halfWidth: length / 2 + RIVER_BAND_HALF_WIDTH,
-        halfDepth: RIVER_BAND_HALF_WIDTH,
-    };
-}
-
-function fordClaimOf(link: ILinkPlan, anchors: readonly [number, number][]): BandClaim | null {
-    const { fromPoint, toPoint, directionX, directionZ } = laneGeometryOf(link);
-    let ford: BandClaim | null = null;
-    for (let index = 1; index < anchors.length; index += 1) {
-        const [fromX, fromZ] = anchors[index - 1];
-        const [toX, toZ] = anchors[index];
-        const share = segmentCrossingShare(
-            fromX,
-            fromZ,
-            toX,
-            toZ,
-            fromPoint[0],
-            fromPoint[1],
-            toPoint[0],
-            toPoint[1]
-        );
-        if (share === null) continue;
-        const { alongX, alongZ } = segmentFrame(fromX, fromZ, toX, toZ);
-        const across = Math.abs(alongX * directionZ - alongZ * directionX);
-        if (ford !== null || across < Math.abs(alongX * directionX + alongZ * directionZ))
-            return null;
-        ford = {
-            shape: "box",
-            yaw: boxYawAlong(directionX, directionZ),
-            use: "water",
-            centerX: lerp(fromX, toX, share),
-            centerZ: lerp(fromZ, toZ, share),
-            halfWidth: RIVER_BAND_HALF_WIDTH / across,
-            halfDepth: laneHalfWidthOf(link),
-        };
-    }
-    return ford;
-}
-
 function roomEntryOf({ region, index }: IRoomPlan, linked: number[]): IClaimEntry {
     const [width, depth] = region.floorSize;
     return {
@@ -1608,10 +1285,18 @@ function roomEntryOf({ region, index }: IRoomPlan, linked: number[]): IClaimEntr
     };
 }
 
-function dropEntryOf({ region }: IRoomPlan, outward: [number, number]): IClaimEntry {
-    const frame = edgeClaimOf(
-        roomEdgeStripOf(boxFromCentreAndSize(region.mapPosition, region.floorSize), outward, false)
-    );
+function headingAimsOf(preferred: number): IEdgeAim[] {
+    const count = EDGE_RULES.candidateHeadings;
+    const step = FULL_TURN / count;
+    const first = Math.round(preferred / step);
+    return Array.from({ length: count }, (_, offset): IEdgeAim => {
+        const angle = (first + (offset % 2 === 0 ? offset / 2 : -(offset + 1) / 2)) * step;
+        return { outward: [Math.cos(angle), Math.sin(angle)], lane: null };
+    });
+}
+
+function dropEntryOf({ region }: IRoomPlan, { outward, lane }: IEdgeAim): IClaimEntry {
+    const frame = edgeClaimOf(roomEdgeStripOf(roomFloorOf(region), outward, false, lane));
     return {
         frame,
         reach: boxReach(frame.halfWidth, frame.halfDepth),
@@ -1623,22 +1308,17 @@ function dropEntryOf({ region }: IRoomPlan, outward: [number, number]): IClaimEn
     };
 }
 
-function sharesEnd(first: IClaimEntry, second: IClaimEntry): boolean {
-    if (!first.isLane && !second.isLane) return false;
-    return (
-        first.first === second.first ||
-        first.first === second.second ||
-        first.second === second.first ||
-        first.second === second.second
-    );
+function entryGap(first: IClaimEntry, second: IClaimEntry, margin: number): number {
+    const gapX = first.frame.centerX - second.frame.centerX;
+    const gapZ = first.frame.centerZ - second.frame.centerZ;
+    const reach = first.reach + second.reach + margin;
+    return gapX * gapX + gapZ * gapZ >= reach * reach
+        ? Infinity
+        : boxFrameGap(first.frame, second.frame);
 }
 
 function requiredGap(first: IClaimEntry, second: IClaimEntry): number {
-    const linked =
-        !first.isLane &&
-        !second.isLane &&
-        (first.linked.includes(second.first) || second.linked.includes(first.first));
-    return linked ? 0 : Math.min(first.clearance, second.clearance);
+    return isLinkedRoomPair(first, second) ? 0 : Math.min(first.clearance, second.clearance);
 }
 
 const FEATURE_PLANNERS: Record<FeatureKind, FeaturePlanner> = {
