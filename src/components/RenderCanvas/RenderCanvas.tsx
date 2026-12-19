@@ -1,9 +1,10 @@
 "use client";
 import type { ReactNode } from "react";
 import { Canvas } from "@react-three/fiber";
-import type { CanvasProps } from "@react-three/fiber";
+import type { CanvasProps, RootState } from "@react-three/fiber";
 import { NoToneMapping } from "three";
 import { STYLE } from "@/constants/world";
+import { DEV_OVERRIDES_ENABLED } from "@/constants/realm";
 import type { IThemeEnvironment } from "@/types/themes";
 import { useRenderPixelRatio } from "@/hooks/useRenderPixelRatio";
 import { FrameLimiter } from "@/components/FrameLimiter/FrameLimiter";
@@ -42,6 +43,7 @@ export function RenderCanvas({
                 dpr={pixelRatio}
                 camera={camera}
                 gl={RENDERER_OPTIONS}
+                onCreated={configureRenderer}
             >
                 <FrameLimiter rendersOnlyWhilePlaying={rendersOnlyWhilePlaying} />
                 <SkyDome environment={environment} />
@@ -53,4 +55,8 @@ export function RenderCanvas({
             <FrameRateMeter rendersOnlyWhilePlaying={rendersOnlyWhilePlaying} />
         </>
     );
+}
+
+function configureRenderer({ gl }: RootState): void {
+    gl.debug.checkShaderErrors = DEV_OVERRIDES_ENABLED;
 }

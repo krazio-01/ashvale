@@ -1,10 +1,12 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useStore, useThree } from "@react-three/fiber";
 import { store as gameStore } from "@/store/store";
 import { useGameStore } from "@/hooks/useGameStore";
 import { advanceBy, clamp, isFrameHeld } from "@/lib/helpers";
 import { RENDER } from "@/constants/world";
+import { GpuFrameTimer } from "@/lib/gpuFrameTimer";
+import { ShaderWarmer } from "@/world/ShaderWarmer";
 
 const VSYNC_TOLERANCE_MS = 2;
 
@@ -14,16 +16,16 @@ export const FrameLimiter = ({ rendersOnlyWhilePlaying }: { rendersOnlyWhilePlay
     const settingsSnapshot = useGameStore((state) => state.settings.values);
     const canvasSize = useThree((state) => state.size);
     const pixelRatio = useThree((state) => state.viewport.dpr);
-    const isStillFrameDue = useRef(true);
-
     useEffect(() => {
-        isStillFrameDue.current = true;
+        gameStore.getState().hud.frame.isStillFrameDue = true;
     }, [sessionSnapshot, settingsSnapshot, canvasSize, pixelRatio]);
 
     useEffect(() => {
+        const controller = new AbortController();
         let rafId = 0;
         let lastScheduleMs = performance.now();
         let lastRenderMs = lastScheduleMs;
+        const gpuTimer = GpuFrameTimer.create(store.getState().gl);
 
         const resetTimers = () => {
             const nowMs = performance.now();
@@ -48,29 +50,56 @@ export const FrameLimiter = ({ rendersOnlyWhilePlaying }: { rendersOnlyWhilePlay
                     : lastScheduleMs + targetIntervalMs;
 
             if (isFrameHeld(session, rendersOnlyWhilePlaying)) {
-                if (!isStillFrameDue.current) {
+                if (!hud.frame.isStillFrameDue) {
                     lastRenderMs = nowMs;
                     return;
                 }
-                isStillFrameDue.current = false;
+                hud.frame.isStillFrameDue = false;
             }
 
             const deltaMs = nowMs - lastRenderMs;
             lastRenderMs = nowMs;
             hud.frame.renderedFrames += 1;
 
-            advanceBy(
-                store.getState(),
-                clamp(deltaMs, 0, RENDER.maximumFrameDeltaSeconds * 1000) / 1000
+            if (settings.values.showFps) gpuTimer?.begin();
+            try {
+                advanceBy(
+                    store.getState(),
+                    clamp(deltaMs, 0, RENDER.maximumFrameDeltaSeconds * 1000) / 1000
+                );
+            } finally {
+                gpuTimer?.end();
+            }
+            gpuTimer?.collect(hud.frame);
+        };
+
+        const warmFirstFrame = async () => {
+            const { gl, scene, camera } = store.getState();
+            await ShaderWarmer.warm(
+                gl,
+                scene,
+                camera,
+                scene,
+                controller.signal,
+                ShaderWarmer.shadowVariantsFor(gameStore.getState().settings.values)
             );
+            controller.signal.throwIfAborted();
+            resetTimers();
+            rafId = requestAnimationFrame(tick);
         };
 
         document.addEventListener("visibilitychange", resetTimers);
         window.addEventListener("focus", resetTimers);
-        rafId = requestAnimationFrame(tick);
+        rafId = requestAnimationFrame(() =>
+            warmFirstFrame().catch((error: unknown) => {
+                if (!controller.signal.aborted) throw error;
+            })
+        );
 
         return () => {
+            controller.abort();
             cancelAnimationFrame(rafId);
+            gpuTimer?.dispose();
             document.removeEventListener("visibilitychange", resetTimers);
             window.removeEventListener("focus", resetTimers);
         };

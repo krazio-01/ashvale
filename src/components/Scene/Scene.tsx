@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { GameSession, World } from "@/world/World";
+import { GameSession, World, chapterModelsOf } from "@/world/World";
 import { spawnChapterWorld } from "@/world/ChapterSpawner";
 import { QualityProbe } from "@/world/QualityProbe";
+import { ShaderWarmer } from "@/world/ShaderWarmer";
 import { pickChapterLooks, resolveTheme } from "@/themes/Themes";
+import { loadThemeRecipes } from "@/themes/Biomes";
 import { isRequestCancellation, useRequest } from "@/hooks/useRequest";
 import { INTERLUDE_TEXT, LOADING_TEXT, PAUSE_TEXT, QUALITY_TEXT } from "@/constants/strings";
 import { CAMERA } from "@/constants/player";
@@ -48,8 +50,9 @@ const WorldRuntime = ({
     const scene = useThree((state) => state.scene);
     const getRootState = useThree((state) => state.get);
     const [session, setSession] = useState<GameSession | null>(null);
-    const [world, setWorld] = useState<World | null>(null);
+    const runningWorld = useRef<World | null>(null);
     const chapterTeardown = useRef<Promise<void>>(Promise.resolve());
+    const firstManifest = useRef(manifest);
 
     useEffect(() => {
         if (!session) return;
@@ -75,7 +78,7 @@ const WorldRuntime = ({
                             builtWorld?.syncToCamera();
                             advanceBy(getRootState(), deltaSeconds);
                         },
-                        (tier) => store.getState().settings.applyPreset(tier, true)
+                        (tier) => store.getState().settings.applyGraphicsPreset(tier)
                     )
                 );
             } finally {
@@ -88,11 +91,21 @@ const WorldRuntime = ({
 
         const probeQualityIfAuto = async () => {
             const { settings } = store.getState();
-            if (!settings.values.autoQuality) return;
+            if (!settings.values.autoQuality || settings.values.autoQualityMeasured) return;
 
             await runProbe(async (probe) => {
-                const report = await probe.run(settings.values.frameRateLimit, controller.signal);
-                if (!controller.signal.aborted) store.getState().session.setQualityReport(report);
+                const report = await probe.run(
+                    settings.values.frameRateLimit,
+                    settings.values.worldTier,
+                    controller.signal
+                );
+                if (controller.signal.aborted) return false;
+                store.getState().session.setQualityReport(report);
+                if (report)
+                    store.getState().settings.update({
+                        worldTier: report.worldTier,
+                        autoQualityMeasured: true,
+                    });
                 return report !== null;
             });
         };
@@ -106,7 +119,7 @@ const WorldRuntime = ({
         };
 
         const assembleWorld = async () => {
-            const assembled = await World.create(session, manifest);
+            const assembled = await World.create(session, manifest, controller.signal);
             builtWorld = assembled;
             controller.signal.throwIfAborted();
 
@@ -120,12 +133,19 @@ const WorldRuntime = ({
                 onStageChange
             );
 
-            assembled.update(0);
-            scene.add(assembled.root);
+            assembled.prime();
             onStageChange(LOADING_TEXT.warmingShaders);
-            await glRenderer.compileAsync(scene, camera);
+            await ShaderWarmer.warm(
+                glRenderer,
+                assembled.root,
+                camera,
+                scene,
+                controller.signal,
+                ShaderWarmer.shadowVariantsFor(store.getState().settings.values)
+            );
             controller.signal.throwIfAborted();
-            setWorld(assembled);
+            scene.add(assembled.root);
+            runningWorld.current = assembled;
         };
 
         const buildChapter = async () => {
@@ -137,7 +157,7 @@ const WorldRuntime = ({
                 await assembleWorld();
                 await probeQualityIfAuto();
                 if (store.getState().settings.values.worldTier !== builtTier) {
-                    setWorld(null);
+                    runningWorld.current = null;
                     discardWorld();
                     onStageChange(LOADING_TEXT.openingRealm);
                     await assembleWorld();
@@ -150,12 +170,15 @@ const WorldRuntime = ({
         };
 
         void buildChapter().catch((error: unknown) => {
-            if (error !== controller.signal.reason) throw error;
+            if (error === controller.signal.reason) return;
+            onStageChange(null);
+            store.getState().session.setPhase("failed");
+            throw error;
         });
 
         return () => {
             controller.abort();
-            setWorld(null);
+            runningWorld.current = null;
             chapterTeardown.current = settled.then(discardWorld);
         };
     }, [
@@ -173,20 +196,31 @@ const WorldRuntime = ({
 
     useEffect(() => {
         let createdSession: GameSession | null = null;
-        let isUnmounted = false;
+        const controller = new AbortController();
 
-        void GameSession.create(glRenderer).then((created) => {
-            if (isUnmounted) return created.dispose();
-            createdSession = created;
-            setSession(created);
-        });
+        void GameSession.create(
+            glRenderer,
+            chapterModelsOf(firstManifest.current),
+            controller.signal
+        ).then(
+            (created) => {
+                if (controller.signal.aborted) return created.dispose();
+                createdSession = created;
+                setSession(created);
+            },
+            (error: unknown) => {
+                if (!controller.signal.aborted) throw error;
+            }
+        );
 
         return () => {
-            isUnmounted = true;
+            controller.abort();
             setSession(null);
             void chapterTeardown.current.finally(() => createdSession?.dispose());
         };
     }, [glRenderer]);
+
+    useEffect(() => session?.materialLibrary.followRenderCamera(scene), [session, scene]);
 
     useEffect(() => {
         const canvas = glRenderer.domElement;
@@ -198,7 +232,7 @@ const WorldRuntime = ({
     }, [glRenderer, canvasRef]);
 
     useFrame((_, deltaSeconds) => {
-        if (isRunning) world?.update(deltaSeconds);
+        if (isRunning) runningWorld.current?.update(deltaSeconds);
     });
 
     return null;
@@ -216,24 +250,24 @@ const Scene = ({
     const router = useRouter();
     const { isPending, error, sendRequest } = useRequest();
     const [realm, setRealm] = useState<RealmResponse | null>(null);
-    const [chapterManifests, setChapterManifests] = useState<IThemeConfig[]>([]);
+    const manifestAt = useMemo(() => realm && chapterManifestResolver(realm.chapters), [realm]);
     const [stageLabel, setStageLabel] = useState<string | null>(LOADING_TEXT.openingRealm);
-    const [isPaused, setIsPaused] = useState(false);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const isPaused = useGameStore((state) => state.session.isPaused);
     const phase = useGameStore((state) => state.session.phase);
     const chapterIndex = useGameStore((state) => state.session.chapterIndex);
     const isPlaying = phase === "playing";
     const realmTitle = `${owner}/${name}`;
 
     const handleResume = () => {
-        setIsPaused(false);
+        store.getState().session.setPaused(false);
         requestLock(canvasRef.current);
     };
 
     const handleQuit = () => router.push("/");
 
     const handleContinue = () => {
-        if (phase === "ended") {
+        if (phase === "ended" || phase === "failed") {
             router.push("/");
             return;
         }
@@ -252,7 +286,7 @@ const Scene = ({
         if (isPaused) {
             handleResume();
         } else {
-            setIsPaused(true);
+            store.getState().session.setPaused(true);
             releaseLock();
         }
     });
@@ -262,6 +296,7 @@ const Scene = ({
     }, [isPlaying]);
 
     useEffect(() => {
+        void loadThemeRecipes();
         const fetchRealm = async () => {
             try {
                 const response = await sendRequest<RealmResponse>(`/realms/${owner}/${name}`);
@@ -272,7 +307,6 @@ const Scene = ({
                         ?.chapterReached ?? 0;
 
                 setRealm(response);
-                setChapterManifests(pickChapterLooks(response.chapters).map(resolveTheme));
                 session.beginChapter(
                     clamp(
                         chapterOverride ?? Math.min(chapterReached, lastChapterIndex),
@@ -306,15 +340,17 @@ const Scene = ({
     }
 
     const chapter = realm?.chapters[chapterIndex];
-    const manifest = chapterManifests[chapterIndex];
+    const manifest = manifestAt?.(chapterIndex);
     if (!realm || !chapter || !manifest) return null;
     const realmKey = realmKeyFor(owner, name, realm.version);
 
     const isEnded = phase === "ended";
+    const hasFailed = phase === "failed";
 
     return (
         <div className="scene-canvas-container">
             <RenderCanvas
+                rendersOnlyWhilePlaying
                 environment={manifest.environment}
                 camera={{
                     fov: store.getState().settings.values.fov,
@@ -334,7 +370,11 @@ const Scene = ({
                 />
             </RenderCanvas>
 
-            <AnimationFrameLoop>{isPlaying && <Hud />}</AnimationFrameLoop>
+            {isPlaying && (
+                <AnimationFrameLoop>
+                    <Hud />
+                </AnimationFrameLoop>
+            )}
 
             {isPlaying && !isPaused && (
                 <div className="scene-menu-hint">
@@ -344,11 +384,19 @@ const Scene = ({
 
             {!isPlaying && (
                 <Interlude
-                    title={isEnded ? INTERLUDE_TEXT.endingTitle : chapter.title}
+                    title={
+                        hasFailed
+                            ? INTERLUDE_TEXT.failedTitle
+                            : isEnded
+                              ? INTERLUDE_TEXT.endingTitle
+                              : chapter.title
+                    }
                     paragraphs={
-                        isEnded
-                            ? [INTERLUDE_TEXT.endingBody(realmTitle)]
-                            : chapter.interludeParagraphs
+                        hasFailed
+                            ? [INTERLUDE_TEXT.failedBody]
+                            : isEnded
+                              ? [INTERLUDE_TEXT.endingBody(realmTitle)]
+                              : chapter.interludeParagraphs
                     }
                     stageLabel={stageLabel}
                     phase={phase}
@@ -374,5 +422,16 @@ const requestLock = (canvas: HTMLCanvasElement | null) => canvas?.requestPointer
 const releaseLock = () => {
     if (document.pointerLockElement) document.exitPointerLock();
 };
+
+function chapterManifestResolver(
+    chapters: readonly ChapterResponse[]
+): (index: number) => IThemeConfig | undefined {
+    const looks = pickChapterLooks(chapters);
+    const manifests: IThemeConfig[] = [];
+    return (index: number) => {
+        const look = looks[index];
+        return look ? (manifests[index] ??= resolveTheme(look)) : undefined;
+    };
+}
 
 export default Scene;

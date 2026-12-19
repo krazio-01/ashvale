@@ -5,19 +5,19 @@ import { FULL_TURN, keysOf, median } from "@/lib/helpers";
 import type { IFrameCost, IQualityReport, IQualityTierResult, PresetQuality } from "@/types/ui";
 
 export class QualityProbe {
-    private static readonly pixelScratch = new Uint8Array(4);
-
     private static readonly worldUp = new Vector3(0, 1, 0);
 
     private static sampleFrames(
         frameCount: number,
         signal: AbortSignal,
-        sample: (intervalMs: number) => void
+        sample: (intervalMs: number) => boolean,
+        frameLimit = frameCount
     ): Promise<boolean> {
         if (signal.aborted || document.hidden) return Promise.resolve(false);
         return new Promise((resolve, reject) => {
             let previous: number | undefined;
             let sampledFrames = 0;
+            let countedFrames = 0;
             let frameId: number;
             let active = true;
             const cleanup = () => {
@@ -33,37 +33,46 @@ export class QualityProbe {
             const onVisibility = () => {
                 if (document.hidden) cancel();
             };
-            const onFrame = (timestamp: number) => {
-                queueMicrotask(() => {
-                    if (!active) return;
-                    if (signal.aborted || document.hidden) {
-                        cancel();
+            let timestamp = 0;
+            const onFrame = (time: number) => {
+                timestamp = time;
+                queueMicrotask(processFrame);
+            };
+            const processFrame = () => {
+                if (!active) return;
+                if (signal.aborted || document.hidden) {
+                    cancel();
+                    return;
+                }
+                try {
+                    if (previous !== undefined) {
+                        const counts = sample(timestamp - previous);
+                        if (!active) return;
+                        sampledFrames += 1;
+                        if (counts) countedFrames += 1;
+                    }
+                    if (countedFrames === frameCount || sampledFrames === frameLimit) {
+                        cleanup();
+                        resolve(countedFrames === frameCount);
                         return;
                     }
-                    try {
-                        if (previous !== undefined) {
-                            sample(timestamp - previous);
-                            if (!active) return;
-                            sampledFrames += 1;
-                        }
-                        if (sampledFrames === frameCount) {
-                            cleanup();
-                            resolve(true);
-                            return;
-                        }
-                        previous = timestamp;
-                        frameId = requestAnimationFrame(onFrame);
-                    } catch (error) {
-                        cleanup();
-                        reject(error);
-                    }
-                });
+                    previous = timestamp;
+                    frameId = requestAnimationFrame(onFrame);
+                } catch (error) {
+                    cleanup();
+                    reject(error);
+                }
             };
             frameId = requestAnimationFrame(onFrame);
             document.addEventListener("visibilitychange", onVisibility);
             signal.addEventListener("abort", cancel);
         });
     }
+
+    private readonly sweep = (intervalMs: number) => {
+        this.renderSweepFrame(intervalMs);
+        return true;
+    };
 
     constructor(
         private readonly renderer: WebGLRenderer,
@@ -72,100 +81,144 @@ export class QualityProbe {
         private readonly applyTier: (tier: PresetQuality) => void
     ) {}
 
-    async run(frameRateLimit: number, signal: AbortSignal): Promise<IQualityReport | null> {
+    async run(
+        frameRateLimit: number,
+        worldTier: PresetQuality,
+        signal: AbortSignal
+    ): Promise<IQualityReport | null> {
         const refreshIntervals: number[] = [];
         const refreshed = await QualityProbe.sampleFrames(
             QUALITY_PROBE.refreshSampleFrames,
             signal,
-            (intervalMs) => refreshIntervals.push(intervalMs)
+            (intervalMs) => {
+                refreshIntervals.push(intervalMs);
+                return true;
+            }
         );
         if (!refreshed) return null;
 
         const refreshMs = median(refreshIntervals);
-        const budgetMs = Math.max(refreshMs, 1000 / frameRateLimit) * (1 - QUALITY_PROBE.headroom);
-        const tiers = keysOf(QUALITY_PRESETS).reverse();
+        const targetMs = Math.max(refreshMs, 1000 / frameRateLimit);
+        const missThresholdMs = targetMs * (1 + QUALITY_PROBE.missMargin);
+        const warmupLimitFrames = Math.ceil((QUALITY_PROBE.warmupLimitSeconds * 1000) / refreshMs);
+        const holdsTarget = ({ intervalMs, missedFrames }: IFrameCost) =>
+            intervalMs <= targetMs * (1 + QUALITY_PROBE.tolerance) &&
+            missedFrames <= QUALITY_PROBE.missedFramesAllowed;
+        const tiers = keysOf(QUALITY_PRESETS);
         const startRotation: Quaternion = this.camera.quaternion.clone();
         const results: IQualityTierResult[] = [];
-        let picked = tiers[tiers.length - 1];
+        let highestHolding = 0;
+        let lowestFailing = tiers.length;
+        let pickedWorldTier = worldTier;
+        const middleTier = () => Math.floor((highestHolding + lowestFailing) / 2);
 
         try {
-            for (const tier of tiers) {
-                this.applyTier(tier);
-                const cost = await this.measureFrames(signal);
-                if (!cost) return null;
+            this.applyTier(tiers[middleTier()]);
+            const rampedUp = await QualityProbe.sampleFrames(
+                QUALITY_PROBE.rampFrames,
+                signal,
+                this.sweep
+            );
+            if (!rampedUp) return null;
 
-                results.push({ tier, ...cost });
-                if (cost.medianMs > budgetMs) continue;
+            while (lowestFailing - highestHolding > 1) {
+                const tier = middleTier();
+                const result = await this.measureTier(
+                    tiers[tier],
+                    missThresholdMs,
+                    warmupLimitFrames,
+                    signal
+                );
+                if (!result) return null;
 
-                picked = tier;
-                break;
+                results.push(result);
+                if (holdsTarget(result)) highestHolding = tier;
+                else lowestFailing = tier;
+            }
+
+            if (highestHolding === 0 && worldTier !== tiers[0]) {
+                const result = await this.measureTier(
+                    tiers[0],
+                    missThresholdMs,
+                    warmupLimitFrames,
+                    signal
+                );
+                if (!result) return null;
+
+                results.push(result);
+                if (!holdsTarget(result)) pickedWorldTier = tiers[0];
             }
         } finally {
             this.camera.quaternion.copy(startRotation);
             this.camera.updateMatrixWorld();
         }
 
-        return { refreshMs, budgetMs, results, picked };
+        const picked = tiers[highestHolding];
+        this.applyTier(picked);
+        return { refreshMs, targetMs, results, picked, worldTier: pickedWorldTier };
     }
 
-    private async measureFrames(signal: AbortSignal): Promise<IFrameCost | null> {
-        const info = this.renderer.info;
-        const context = this.renderer.getContext();
-        const drawCalls: number[] = [];
-        const triangles: number[] = [];
-        const resetsEachRender = info.autoReset;
-        info.autoReset = false;
+    private async measureTier(
+        tier: PresetQuality,
+        missThresholdMs: number,
+        warmupLimitFrames: number,
+        signal: AbortSignal
+    ): Promise<IQualityTierResult | null> {
+        this.applyTier(tier);
+        const rendererStats = this.renderer.info;
+        const resetsEachRender = rendererStats.autoReset;
+        rendererStats.autoReset = false;
 
         try {
             const warmed = await QualityProbe.sampleFrames(
                 QUALITY_PROBE.warmupFrames,
                 signal,
-                (intervalMs) => this.renderMeasuredFrame(intervalMs, context)
+                (intervalMs) => {
+                    rendererStats.reset();
+                    this.renderSweepFrame(intervalMs);
+                    return rendererStats.render.calls > 0;
+                },
+                warmupLimitFrames
             );
             if (!warmed) return null;
 
-            const costs: number[] = [];
+            let missedFrames = 0;
+            const intervals: number[] = [];
+            const drawCalls: number[] = [];
+            const triangles: number[] = [];
             const measured = await QualityProbe.sampleFrames(
                 QUALITY_PROBE.measuredFrames,
                 signal,
                 (intervalMs) => {
-                    costs.push(this.renderMeasuredFrame(intervalMs, context));
-                    drawCalls.push(info.render.calls);
-                    triangles.push(info.render.triangles);
+                    rendererStats.reset();
+                    this.renderSweepFrame(intervalMs);
+                    if (intervalMs > missThresholdMs) missedFrames += 1;
+                    intervals.push(intervalMs);
+                    drawCalls.push(rendererStats.render.calls);
+                    triangles.push(rendererStats.render.triangles);
+                    return true;
                 }
             );
             if (!measured) return null;
 
             return {
-                medianMs: median(costs),
+                tier,
+                intervalMs: median(intervals),
+                missedFrames,
                 drawCalls: median(drawCalls),
                 triangles: median(triangles),
             };
         } finally {
-            info.autoReset = resetsEachRender;
+            rendererStats.autoReset = resetsEachRender;
         }
     }
 
-    private renderMeasuredFrame(intervalMs: number, context: WebGLRenderingContext): number {
+    private renderSweepFrame(intervalMs: number): void {
         this.camera.rotateOnWorldAxis(
             QualityProbe.worldUp,
             FULL_TURN / QUALITY_PROBE.measuredFrames
         );
         this.camera.updateMatrixWorld();
-
-        this.renderer.info.reset();
-        const startMs = performance.now();
         this.advanceFrame(intervalMs / 1000);
-        context.readPixels(
-            0,
-            0,
-            1,
-            1,
-            context.RGBA,
-            context.UNSIGNED_BYTE,
-            QualityProbe.pixelScratch
-        );
-
-        return performance.now() - startMs;
     }
 }
