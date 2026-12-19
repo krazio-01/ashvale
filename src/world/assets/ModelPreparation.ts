@@ -14,10 +14,12 @@ import {
     VectorKeyframeTrack,
 } from "three";
 import { clone as cloneSkinnedModel } from "three/examples/jsm/utils/SkeletonUtils.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { BufferGeometry, KeyframeTrack, Matrix4, Vector3Tuple } from "three";
 import type { MaterialLibrary } from "@/world/assets/MaterialLibrary";
 import type {
+    IClipLibrary,
     ILocalPoint,
     IModelPart,
     IModelTemplate,
@@ -49,8 +51,6 @@ const POSITION_VARIANCE_EPSILON = 1e-4;
 
 const PERCH_TRIANGLE_EPSILON = 1e-9;
 
-const SKIN_COMPONENTS = ["getX", "getY", "getZ", "getW"] as const;
-
 const perchSeatsByTemplate = new WeakMap<IModelTemplate, Float32Array>();
 
 interface IFootprintMeasure {
@@ -63,13 +63,18 @@ const boundsHeight = (bounds: Box3): number => (bounds.isEmpty() ? 0 : bounds.ma
 export const measureHeight = (scene: Object3D): number =>
     boundsHeight(new Box3().setFromObject(scene));
 
-export function prepareSkinnedModel(
+export const toClipLibrary = ({ animations, scene }: GLTF): IClipLibrary => ({
+    clips: animations.filter((clip) => USED_CLIP_NAMES.has(clip.name)),
+    pelvisLength: scene.getObjectByName(SKELETON_BONES.pelvis)?.position.length() ?? 0,
+});
+
+export function* prepareSkinnedModel(
     gltf: GLTF,
-    clipLibraries: readonly GLTF[],
+    clipLibraries: readonly IClipLibrary[],
     materialLibrary: MaterialLibrary,
     clipsAreForeign = false,
     mannequinHeight = 0
-): ISkinnedModel {
+): Generator<void, ISkinnedModel> {
     gltf.scene.traverse((object) => {
         if (!(object instanceof SkinnedMesh)) return;
 
@@ -84,26 +89,17 @@ export function prepareSkinnedModel(
     });
 
     const height = measureHeight(gltf.scene);
+    yield;
     const foreignScaleFactor =
         clipsAreForeign && mannequinHeight > 0 ? height / mannequinHeight : 1;
     const modelPelvis = gltf.scene.getObjectByName(SKELETON_BONES.pelvis);
     const mergedClips = gltf.animations.filter((clip) => USED_CLIP_NAMES.has(clip.name));
-    for (const library of clipLibraries) {
-        let pelvisRatio: number | undefined;
-        for (const clip of library.animations) {
-            if (!USED_CLIP_NAMES.has(clip.name)) continue;
-            if (pelvisRatio === undefined) {
-                const libraryPelvis = library.scene.getObjectByName(SKELETON_BONES.pelvis);
-                pelvisRatio =
-                    clipsAreForeign ||
-                    !modelPelvis ||
-                    !libraryPelvis ||
-                    libraryPelvis.position.length() < PELVIS_RATIO_EPSILON
-                        ? 1
-                        : modelPelvis.position.length() / libraryPelvis.position.length();
-            }
-            mergedClips.push(scalePelvisMotion(clip, pelvisRatio));
-        }
+    for (const { clips, pelvisLength } of clipLibraries) {
+        const pelvisRatio =
+            clipsAreForeign || !modelPelvis || pelvisLength < PELVIS_RATIO_EPSILON
+                ? 1
+                : modelPelvis.position.length() / pelvisLength;
+        for (const clip of clips) mergedClips.push(scalePelvisMotion(clip, pelvisRatio));
     }
 
     const rootMotion = new Map<string, KeyframeTrack>();
@@ -127,31 +123,26 @@ export function prepareSkinnedModel(
         clipsAreForeign,
         foreignScaleFactor
     );
-    fitSkinnedBounds(gltf.scene, animations);
+    yield* fitSkinnedBounds(gltf.scene, animations);
     return { scene: gltf.scene, animations, height, rootMotion };
 }
 
-function fitSkinnedBounds(scene: Object3D, clips: readonly AnimationClip[]): void {
-    const originals: SkinnedMesh[] = [];
-    scene.traverse((object) => {
-        if (object instanceof SkinnedMesh) originals.push(object);
-    });
+function* fitSkinnedBounds(scene: Object3D, clips: readonly AnimationClip[]): Generator<void> {
+    const originals = skinnedMeshesOf(scene);
     if (originals.length === 0) return;
 
     const sampled = cloneSkinnedModel(scene);
     sampled.updateMatrixWorld(true);
-    const meshes: SkinnedMesh[] = [];
-    sampled.traverse((object) => {
-        if (object instanceof SkinnedMesh) meshes.push(object);
-    });
+    const meshes = skinnedMeshesOf(sampled);
 
     const point = new Vector3();
     const toLocal = meshes.map((mesh) => mesh.matrixWorld.clone().invert());
-    const centres = meshes.map((mesh) => {
-        mesh.geometry.computeBoundingSphere();
-        return mesh.geometry.boundingSphere!.center.clone();
+    const spheres = meshes.map(({ geometry }) => {
+        geometry.computeBoundingSphere();
+        return geometry.boundingSphere ?? new Sphere();
     });
-    const radii = meshes.map((mesh) => mesh.geometry.boundingSphere!.radius);
+    const centres = spheres.map(({ center }) => center.clone());
+    const radii = spheres.map(({ radius }) => radius);
     const reaches = meshes.map((mesh, meshIndex) => {
         const bones = mesh.skeleton.bones;
         const rest = bones.map((bone) =>
@@ -161,9 +152,9 @@ function fitSkinnedBounds(scene: Object3D, clips: readonly AnimationClip[]): voi
         const { position, skinIndex, skinWeight } = mesh.geometry.attributes;
         for (let vertex = 0; vertex < position.count; vertex += 1) {
             point.fromBufferAttribute(position, vertex);
-            for (const component of SKIN_COMPONENTS) {
-                if (skinWeight[component](vertex) <= 0) continue;
-                const bone = skinIndex[component](vertex);
+            for (let component = 0; component < skinWeight.itemSize; component += 1) {
+                if (skinWeight.getComponent(vertex, component) <= 0) continue;
+                const bone = skinIndex.getComponent(vertex, component);
                 reach[bone] = Math.max(reach[bone], point.distanceTo(rest[bone]));
             }
         }
@@ -176,7 +167,9 @@ function fitSkinnedBounds(scene: Object3D, clips: readonly AnimationClip[]): voi
             const bones = meshes[meshIndex].skeleton.bones;
             for (let boneIndex = 0; boneIndex < bones.length; boneIndex += 1) {
                 if (reaches[meshIndex][boneIndex] === 0) continue;
-                bones[boneIndex].getWorldPosition(point).applyMatrix4(toLocal[meshIndex]);
+                point
+                    .setFromMatrixPosition(bones[boneIndex].matrixWorld)
+                    .applyMatrix4(toLocal[meshIndex]);
                 radii[meshIndex] = Math.max(
                     radii[meshIndex],
                     point.distanceTo(centres[meshIndex]) + reaches[meshIndex][boneIndex]
@@ -195,6 +188,7 @@ function fitSkinnedBounds(scene: Object3D, clips: readonly AnimationClip[]): voi
         for (let index = 0; index < longest.length; index += 1) {
             mixer.setTime(longest[index]);
             measure();
+            yield;
         }
         action.stop();
     }
@@ -244,6 +238,7 @@ function retargetClips(
     clipsAreForeign: boolean,
     foreignScaleFactor: number
 ): AnimationClip[] {
+    if (!clips.length) return clips;
     const boneRestPositions = new Map<string, Vector3>();
     scene.traverse((object) => {
         if (object instanceof Bone) boneRestPositions.set(object.name, object.position);
@@ -282,11 +277,12 @@ function retargetClips(
                 changed = true;
                 continue;
             }
-            tracks.push(
-                clipsAreForeign
-                    ? remapPositionTrack(track, target.restPosition, foreignScaleFactor)
-                    : track
-            );
+            if (!clipsAreForeign) {
+                tracks.push(track);
+                continue;
+            }
+            tracks.push(remapPositionTrack(track, target.restPosition, foreignScaleFactor));
+            changed = true;
         }
 
         return changed ? new AnimationClip(clip.name, clip.duration, tracks) : clip;
@@ -368,7 +364,7 @@ export function flattenForInstancing(
     const { baseRadius, trunk } = measureFootprint(parts, bounds, crown.min.y);
 
     return {
-        parts,
+        parts: mergeSameMaterialParts(parts),
         height: boundsHeight(bounds),
         trunk,
         baseRadius,
@@ -377,6 +373,39 @@ export function flattenForInstancing(
         leanAngle: lean.angle(MODEL_LEAN.minShare),
         extras: null,
     };
+}
+
+function mergeSameMaterialParts(parts: readonly IModelPart[]): IModelPart[] {
+    const groups = new Map<string | IModelPart, IModelPart[]>();
+    for (const part of parts) {
+        const key = mergeKeyOf(part) ?? part;
+        const group = groups.get(key);
+        if (group) group.push(part);
+        else groups.set(key, [part]);
+    }
+    return [...groups.values()].flatMap((group) => {
+        if (group.length === 1) return group;
+        const geometry = mergeGeometries(group.map((part) => part.geometry));
+        if (!geometry) return group;
+        geometry.computeBoundingBox();
+        return [{ geometry, material: group[0].material, role: group[0].role }];
+    });
+}
+
+function mergeKeyOf({ geometry, material, role }: IModelPart): string | null {
+    if (
+        Array.isArray(material) ||
+        geometry.groups.length > 0 ||
+        Object.keys(geometry.morphAttributes).length > 0
+    )
+        return null;
+    const layout = Object.keys(geometry.attributes)
+        .sort()
+        .map((name) => {
+            const { itemSize, normalized, array } = geometry.getAttribute(name);
+            return `${name}:${itemSize}:${normalized}:${array.constructor.name}`;
+        });
+    return `${material.uuid}|${role}|${geometry.index ? "indexed" : "plain"}|${layout.join(",")}`;
 }
 
 function measureFootprint(
@@ -452,15 +481,21 @@ export function perchPointsOf(
     const radius =
         metresToUnits(CONTINUOUS_MOTION.flock.perchSpreadMetres) / matrix.getMaxScaleOnAxis();
     const distancesSquared = new Float64Array(seatCount);
-    let inReach = 0;
+    const nearest: number[] = [];
+    const radiusSquared = radius * radius;
     for (let seat = 0; seat < seatCount; seat += 1) {
         distancesSquared[seat] =
             (seats[seat * stride] - centreX) ** 2 + (seats[seat * stride + 2] - centreZ) ** 2;
-        if (distancesSquared[seat] <= radius * radius) inReach += 1;
+        if (distancesSquared[seat] <= radiusSquared) nearest.push(seat);
     }
-    const nearest = Array.from({ length: seatCount }, (_, seat) => seat)
-        .sort((left, right) => distancesSquared[left] - distancesSquared[right])
-        .slice(0, Math.max(inReach, PERCH_SEATS.minimumSeats));
+    const needsFallback = nearest.length < PERCH_SEATS.minimumSeats;
+    if (needsFallback) {
+        nearest.length = 0;
+        for (let seat = 0; seat < seatCount; seat += 1) nearest.push(seat);
+    }
+    nearest.sort((left, right) => distancesSquared[left] - distancesSquared[right]);
+    if (needsFallback && nearest.length > PERCH_SEATS.minimumSeats)
+        nearest.length = PERCH_SEATS.minimumSeats;
     const point = new Vector3();
     return nearest.map((seat) => {
         point.fromArray(seats, seat * stride).applyMatrix4(matrix);
@@ -590,7 +625,7 @@ function expandQuantizedAttributes(geometry: BufferGeometry): void {
         const itemSize = attribute.itemSize;
         let values: Float32Array;
         if (attribute instanceof BufferAttribute && !attribute.normalized) {
-            values = Float32Array.from(attribute.array);
+            values = new Float32Array(attribute.array);
         } else {
             values = new Float32Array(attribute.count * itemSize);
             for (let index = 0; index < attribute.count; index += 1)
@@ -683,7 +718,25 @@ function keepsSwayWeights(geometry: BufferGeometry): boolean {
 function carriesVertexColor(geometry: BufferGeometry): boolean {
     const colors = geometry.getAttribute("color");
     if (!colors) return false;
+    if (
+        colors instanceof BufferAttribute &&
+        colors.itemSize === 3 &&
+        colors.array instanceof Float32Array
+    ) {
+        const values = colors.array;
+        for (let offset = 0; offset < values.length; offset += 3)
+            if (Math.max(values[offset], values[offset + 1], values[offset + 2]) > 0) return true;
+        return false;
+    }
     for (let index = 0; index < colors.count; index += 1)
         if (Math.max(colors.getX(index), colors.getY(index), colors.getZ(index)) > 0) return true;
     return false;
+}
+
+function skinnedMeshesOf(root: Object3D): SkinnedMesh[] {
+    const meshes: SkinnedMesh[] = [];
+    root.traverse((object) => {
+        if (object instanceof SkinnedMesh) meshes.push(object);
+    });
+    return meshes;
 }

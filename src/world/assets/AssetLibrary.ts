@@ -1,139 +1,532 @@
-import {
-    AnimationClip,
-    Bone,
-    Box3,
-    BufferAttribute,
-    Material,
-    Mesh,
-    MeshStandardMaterial,
-    Object3D,
-    SkinnedMesh,
-    Vector3,
-    VectorKeyframeTrack,
-    Cache,
-} from "three";
+import { Material, Mesh, Object3D, RepeatWrapping, LoaderUtils } from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
-import type { BufferGeometry, KeyframeTrack, WebGLRenderer } from "three";
+import type { CompressedTexture, Texture, WebGLRenderer } from "three";
 import type { MaterialLibrary } from "@/world/assets/MaterialLibrary";
-import type { IThemeConfig, IModelPart, IModelTemplate, ISkinnedModel } from "@/types/world";
-import { PLAYER_ASSETS, CREATURE_MODELS, CLIP, SKELETON_BONES } from "@/constants/characters";
-import { LOG_MESSAGES } from "@/constants/strings";
+import type {
+    IChapterModels,
+    IClipLibrary,
+    IGltfResources,
+    IKitModuleExtras,
+    IKitSocket,
+    IModelTemplate,
+    LodChain,
+    ISkinnedModel,
+    KitModuleRole,
+    ModelExtras,
+    IModelEntry,
+    GroundSurfaceId,
+    LookTier,
+} from "@/types/world";
+import { PLAYER_ASSETS } from "@/constants/characters";
+import { ERRORS, LOG_MESSAGES } from "@/constants/strings";
+import {
+    GROUND_SURFACE,
+    GROUND_SURFACES,
+    KIT_MODULE_ROLES,
+    MODEL_MODULE_SEPARATOR,
+    groundSurfaceFile,
+    groundSurfaceSide,
+    WORLD_BUILD,
+} from "@/constants/world";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
-import { asArray } from "@/lib/helpers";
+import { TimeSlice, isRecord, keysOf, runSliced, yieldToEventLoop } from "@/lib/helpers";
+import { releaseCpuCopyOnUpload } from "@/lib/meshes";
+import { MODELS } from "@/constants/models";
+import { LOD_DISTANCES } from "@/constants/placement";
+import { StandInBaker } from "@/world/assets/StandInBaker";
+import {
+    measureHeight,
+    prepareSkinnedModel,
+    flattenForInstancing,
+    toClipLibrary,
+} from "@/world/assets/ModelPreparation";
 
-const FOLIAGE_MATERIAL_PATTERN = /leaves|leaf|foliage/i;
+const MODEL_ENTRIES: ReadonlyMap<string, IModelEntry> = new Map(Object.entries(MODELS));
 
-const USED_CLIP_NAMES = new Set<string>(Object.values(CLIP));
+const KIT_MODULE_ROLE_SET: ReadonlySet<unknown> = new Set(KIT_MODULE_ROLES);
 
-const ROOT_POSITION_TRACK = "root.position";
-
-const PELVIS_POSITION_TRACK = `${SKELETON_BONES.pelvis}.position`;
-
-const PELVIS_RATIO_EPSILON = 1e-4;
-
-const POSITION_VARIANCE_EPSILON = 1e-4;
-
-const IMAGE_BITMAP_KEY_PREFIX = "image-bitmap:";
+const MODEL_LOAD_CONCURRENCY = 6;
 
 const TRANSCODER_PATH = "/vendor/basis/";
 
 let ktx2Loader: KTX2Loader | null = null;
 
-let isCacheFixInstalled = false;
+let areMeshoptWorkersStarted = false;
+
+interface ILoadedProp {
+    modelPath: string;
+    gltf: GLTF | null;
+}
+
+interface IEarlyLoads {
+    props: Map<string, ILoadedProp>;
+    creatures: Map<string, GLTF>;
+}
+
+interface IImageTexture {
+    texture: Promise<CompressedTexture>;
+    uses: number;
+}
+
+class ModelTextureLoader extends KTX2Loader {
+    private readonly imageTextures = new Map<string, IImageTexture>();
+
+    constructor(private readonly decoder: KTX2Loader) {
+        super();
+    }
+
+    override load(
+        url: string,
+        onLoad: (texture: CompressedTexture) => void,
+        _onProgress?: (event: ProgressEvent) => void,
+        onError?: (error: unknown) => void
+    ): void {
+        let imageTexture = this.imageTextures.get(url);
+        if (!imageTexture) {
+            imageTexture = { texture: this.decode(url), uses: 0 };
+            this.imageTextures.set(url, imageTexture);
+        }
+        imageTexture.texture.then(onLoad, onError);
+    }
+
+    hold(url: string): void {
+        const imageTexture = this.imageTextures.get(url);
+        if (imageTexture) imageTexture.uses += 1;
+    }
+
+    release(url: string): void {
+        const imageTexture = this.imageTextures.get(url);
+        if (imageTexture) imageTexture.uses -= 1;
+    }
+
+    sweep(): void {
+        for (const [url, imageTexture] of this.imageTextures) {
+            if (imageTexture.uses > 0) continue;
+            this.imageTextures.delete(url);
+            void imageTexture.texture.then(
+                (texture) => texture.dispose(),
+                () => undefined
+            );
+        }
+    }
+
+    private async decode(url: string): Promise<CompressedTexture> {
+        try {
+            const response = await fetch(url);
+            if (!response.ok) throw new Error(ERRORS.assetNotLoaded("texture", url));
+            const buffer = await response.arrayBuffer();
+            const texture = await new Promise<CompressedTexture>((resolve, reject) =>
+                this.decoder.parse(buffer, resolve, reject)
+            );
+            releaseCpuCopyOnUpload(texture);
+            return texture;
+        } catch (error) {
+            this.imageTextures.delete(url);
+            throw error;
+        }
+    }
+}
+
+class ModelLoader extends GLTFLoader {
+    private static imageUrlsOf(modelPath: string, { images = [] }: IGltfResources): string[] {
+        const base = LoaderUtils.extractUrlBase(modelPath);
+        const urls = new Set<string>();
+        for (const { uri } of images) if (uri) urls.add(LoaderUtils.resolveURL(uri, base));
+        return [...urls];
+    }
+
+    private readonly textures: ModelTextureLoader;
+    private readonly imageUrlsByFile = new Map<string, readonly string[]>();
+
+    constructor(decoder: KTX2Loader) {
+        super();
+        this.textures = new ModelTextureLoader(decoder);
+        this.setKTX2Loader(this.textures).setMeshoptDecoder(MeshoptDecoder);
+    }
+
+    holds(modelPath: string): boolean {
+        return this.imageUrlsByFile.has(modelPath);
+    }
+
+    hold(modelPath: string, gltf: GLTF): void {
+        if (this.imageUrlsByFile.has(modelPath)) return;
+        const urls = ModelLoader.imageUrlsOf(modelPath, gltf.parser.json);
+        this.imageUrlsByFile.set(modelPath, urls);
+        for (const url of urls) this.textures.hold(url);
+    }
+
+    discard(modelPath: string, gltf: GLTF): void {
+        if (this.holds(modelPath)) return;
+        this.hold(modelPath, gltf);
+        this.release(modelPath);
+    }
+
+    release(modelPath: string): void {
+        for (const url of this.imageUrlsByFile.get(modelPath) ?? []) this.textures.release(url);
+        this.imageUrlsByFile.delete(modelPath);
+    }
+
+    releaseAll(): void {
+        for (const modelPath of this.imageUrlsByFile.keys()) this.release(modelPath);
+        this.sweep();
+    }
+
+    sweep(): void {
+        this.textures.sweep();
+    }
+}
 
 export class AssetLibrary {
+    static fileOf(modelKey: string): string {
+        const separatorIndex = modelKey.indexOf(MODEL_MODULE_SEPARATOR);
+        return separatorIndex < 0 ? modelKey : modelKey.slice(0, separatorIndex);
+    }
+
+    static entryOf(modelKey: string): IModelEntry | null {
+        return MODEL_ENTRIES.get(AssetLibrary.fileOf(modelKey)) ?? null;
+    }
+
+    static chainKeysOf(modelKey: string): string[] {
+        const keys = [modelKey];
+        const lods = AssetLibrary.entryOf(modelKey)?.lods;
+        if (lods?.length) {
+            const suffix = modelKey.slice(AssetLibrary.fileOf(modelKey).length);
+            for (const path of lods) keys.push(path + suffix);
+        }
+        return keys;
+    }
+
+    static withChainFiles(modelPaths: readonly string[]): string[] {
+        const paths = new Set<string>();
+        for (const modelPath of modelPaths) {
+            paths.add(modelPath);
+            for (const path of AssetLibrary.entryOf(modelPath)?.lods ?? []) paths.add(path);
+        }
+        return [...paths];
+    }
+
+    private static readonly isKitModuleRole = (value: unknown): value is KitModuleRole =>
+        KIT_MODULE_ROLE_SET.has(value);
+
+    private static readonly isKitSocket = (value: unknown): value is IKitSocket =>
+        isRecord(value) &&
+        typeof value.name === "string" &&
+        Array.isArray(value.at) &&
+        value.at.length === 3 &&
+        value.at.every((coordinate) => typeof coordinate === "number");
+
+    private static readExtras(userData: Record<string, unknown>): ModelExtras | null {
+        const { role, wallRunnable, sockets, embedOnly, spanLowestShare } = userData;
+        const knownSockets = Array.isArray(sockets) ? sockets.filter(AssetLibrary.isKitSocket) : [];
+        if (AssetLibrary.isKitModuleRole(role) && typeof wallRunnable === "boolean")
+            return typeof spanLowestShare === "number"
+                ? { role, wallRunnable, sockets: knownSockets, spanLowestShare }
+                : { role, wallRunnable, sockets: knownSockets };
+        if (typeof embedOnly === "boolean") return { embedOnly, sockets: knownSockets };
+        return null;
+    }
+
+    private static readModuleExtras(node: Object3D): IKitModuleExtras | null {
+        const extras = AssetLibrary.readExtras(node.userData);
+        return extras && "role" in extras ? extras : null;
+    }
+
     private static async loadPropScene(
         loader: GLTFLoader,
         modelPath: string
-    ): Promise<{ modelPath: string; scene: Object3D | null }> {
+    ): Promise<ILoadedProp> {
         try {
-            return { modelPath, scene: (await loader.loadAsync(modelPath)).scene };
+            return { modelPath, gltf: await loader.loadAsync(modelPath) };
         } catch {
-            return { modelPath, scene: null };
+            return { modelPath, gltf: null };
         }
     }
 
-    private readonly templatesByPath = new Map<string, IModelTemplate>();
+    private readonly templatesByKey = new Map<string, IModelTemplate>();
+    private readonly chainsByKey = new Map<string, LodChain>();
+    private readonly templateKeysByFile = new Map<string, readonly string[]>();
     private readonly skinnedModelsByPath = new Map<string, ISkinnedModel>();
+    private lastPrepare: Promise<void> = Promise.resolve();
+    private hasPrepared = false;
+
+    private constructor(
+        private readonly loader: ModelLoader,
+        private readonly materialLibrary: MaterialLibrary,
+        private readonly creatureClipLibraries: readonly IClipLibrary[],
+        private readonly mannequinHeight: number,
+        private readonly groundSurfaces: Map<GroundSurfaceId, Texture>,
+        private lookTier: LookTier,
+        private readonly earlyLoads: IEarlyLoads,
+        private readonly standIns: StandInBaker
+    ) {}
+
+    private static async loadGroundSurface(
+        renderer: WebGLRenderer,
+        surfaceId: GroundSurfaceId,
+        lookTier: LookTier
+    ): Promise<Texture> {
+        const texture = await sharedKtx2Loader(renderer).loadAsync(
+            `${GROUND_SURFACE.folder}/${groundSurfaceFile(
+                surfaceId,
+                groundSurfaceSide(GROUND_SURFACES[surfaceId], lookTier)
+            )}`
+        );
+        texture.wrapS = RepeatWrapping;
+        texture.wrapT = RepeatWrapping;
+        texture.anisotropy = Math.min(
+            GROUND_SURFACE.maxAnisotropy,
+            renderer.capabilities.getMaxAnisotropy()
+        );
+        return texture;
+    }
+
+    private static async loadGroundSurfaces(
+        renderer: WebGLRenderer,
+        lookTier: LookTier
+    ): Promise<Map<GroundSurfaceId, Texture>> {
+        const loaded = await Promise.all(
+            keysOf(GROUND_SURFACES).map(async (surfaceId): Promise<[GroundSurfaceId, Texture]> => [
+                surfaceId,
+                await AssetLibrary.loadGroundSurface(renderer, surfaceId, lookTier),
+            ])
+        );
+        return new Map(loaded);
+    }
+
+    private static async loadEarly(
+        loader: GLTFLoader,
+        chapterModels: Promise<IChapterModels>,
+        earlyLoads: IEarlyLoads
+    ): Promise<void> {
+        try {
+            const { props, creatures } = await chapterModels;
+            await AssetLibrary.runBounded([
+                ...[...new Set(props.map(AssetLibrary.fileOf))].map((modelPath) => async () => {
+                    earlyLoads.props.set(
+                        modelPath,
+                        await AssetLibrary.loadPropScene(loader, modelPath)
+                    );
+                }),
+                ...[...new Set(creatures)].map((modelPath) => async () => {
+                    earlyLoads.creatures.set(modelPath, await loader.loadAsync(modelPath));
+                }),
+            ]);
+        } catch {
+            return;
+        }
+    }
+
+    async useLookTier(renderer: WebGLRenderer, lookTier: LookTier): Promise<void> {
+        if (lookTier === this.lookTier) return;
+        for (const surfaceId of keysOf(GROUND_SURFACES)) {
+            const row = GROUND_SURFACES[surfaceId];
+            if (groundSurfaceSide(row, lookTier) === groundSurfaceSide(row, this.lookTier))
+                continue;
+            const replaced = this.groundSurfaces.get(surfaceId);
+            this.groundSurfaces.set(
+                surfaceId,
+                await AssetLibrary.loadGroundSurface(renderer, surfaceId, lookTier)
+            );
+            replaced?.dispose();
+        }
+        this.lookTier = lookTier;
+    }
 
     static async create(
-        manifest: IThemeConfig,
         materialLibrary: MaterialLibrary,
-        renderer: WebGLRenderer
+        renderer: WebGLRenderer,
+        lookTier: LookTier,
+        chapterModels: Promise<IChapterModels>,
+        signal: AbortSignal
     ): Promise<AssetLibrary> {
         const loader = createGltfLoader(renderer);
-        const library = new AssetLibrary();
-        const uniqueModelPaths = [
-            ...new Set([
-                ...manifest.props.map((prop) => prop.modelPath),
-                ...(manifest.extraPreloadModelPaths ?? []),
-            ]),
-        ];
-
-        const creatureModelPaths = Object.values(CREATURE_MODELS);
-
-        const [loadedModels, characterModel, clipLibraries, creatureModels] = await Promise.all([
-            Promise.all(
-                uniqueModelPaths.map((modelPath) => AssetLibrary.loadPropScene(loader, modelPath))
-            ),
+        const earlyLoads: IEarlyLoads = { props: new Map(), creatures: new Map() };
+        const [characterModel, clipFiles, groundSurfaces] = await Promise.all([
             loader.loadAsync(PLAYER_ASSETS.modelPath),
             Promise.all(PLAYER_ASSETS.clipLibraryPaths.map((path) => loader.loadAsync(path))),
-            Promise.all(creatureModelPaths.map((path) => loader.loadAsync(path))),
+            AssetLibrary.loadGroundSurfaces(renderer, lookTier),
+            AssetLibrary.loadEarly(loader, chapterModels, earlyLoads),
         ]);
-
-        const unavailablePaths: string[] = [];
-
-        for (const loaded of loadedModels) {
-            if (!loaded.scene) {
-                unavailablePaths.push(loaded.modelPath);
-                continue;
+        let mannequinHeight = 0;
+        for (const clipFile of clipFiles) {
+            const height = measureHeight(clipFile.scene);
+            if (height > 0) {
+                mannequinHeight = height;
+                break;
             }
-
-            library.templatesByPath.set(
-                loaded.modelPath,
-                flattenForInstancing(loaded.scene, materialLibrary)
-            );
         }
-
-        if (unavailablePaths.length > 0)
-            console.error(LOG_MESSAGES.propModelsFailed(unavailablePaths));
-
-        const preparedCharacterModel = prepareSkinnedModel(
-            characterModel,
-            clipLibraries,
-            materialLibrary
+        const clipLibraries = clipFiles.map(toClipLibrary);
+        const library = new AssetLibrary(
+            loader,
+            materialLibrary,
+            [toClipLibrary(characterModel), ...clipLibraries],
+            mannequinHeight,
+            groundSurfaces,
+            lookTier,
+            earlyLoads,
+            new StandInBaker(renderer, materialLibrary)
         );
-        library.skinnedModelsByPath.set(PLAYER_ASSETS.modelPath, preparedCharacterModel);
 
-        const creatureClipLibraries = [characterModel, ...clipLibraries];
-        const mannequinHeight =
-            clipLibraries
-                .map((library) => measureHeight(library.scene))
-                .find((height) => height > 0) ?? 0;
-
-        for (const [index, modelPath] of creatureModelPaths.entries()) {
-            const creatureModel = creatureModels[index];
-            if (!creatureModel) continue;
-
+        library.loader.hold(PLAYER_ASSETS.modelPath, characterModel);
+        for (const [index, clipPath] of PLAYER_ASSETS.clipLibraryPaths.entries())
+            library.loader.hold(clipPath, clipFiles[index]);
+        try {
+            await yieldToEventLoop(signal);
             library.skinnedModelsByPath.set(
-                modelPath,
-                prepareSkinnedModel(
-                    creatureModel,
-                    creatureClipLibraries,
-                    materialLibrary,
-                    true,
-                    mannequinHeight
+                PLAYER_ASSETS.modelPath,
+                await runSliced(
+                    prepareSkinnedModel(characterModel, clipLibraries, materialLibrary),
+                    WORLD_BUILD.sliceMs,
+                    signal
                 )
             );
+        } catch (error) {
+            library.dispose();
+            throw error;
         }
-
         return library;
     }
 
-    getTemplate(modelPath: string): IModelTemplate | null {
-        return this.templatesByPath.get(modelPath) ?? null;
+    prepare({ props, creatures }: IChapterModels, signal: AbortSignal): Promise<void> {
+        const requestedProps = [...props];
+        const requestedCreatures = [...creatures];
+        const preparation = this.lastPrepare
+            .then(() => this.prepareChapter(requestedProps, requestedCreatures, signal))
+            .finally(() => {
+                this.discardEarlyLoads();
+                this.loader.sweep();
+            });
+        this.lastPrepare = preparation.catch(() => undefined);
+        return preparation;
+    }
+
+    private async prepareChapter(
+        props: readonly string[],
+        creatures: readonly string[],
+        signal: AbortSignal
+    ): Promise<void> {
+        signal.throwIfAborted();
+        const propFiles = new Set<string>();
+        for (const key of props) propFiles.add(AssetLibrary.fileOf(key));
+        const creatureFiles = new Set(creatures);
+        const removed = this.releaseUnlisted(propFiles, creatureFiles);
+
+        const missingProps: string[] = [];
+        for (const path of propFiles)
+            if (!this.templateKeysByFile.has(path)) missingProps.push(path);
+        const missingCreatures: string[] = [];
+        for (const path of creatureFiles)
+            if (!this.skinnedModelsByPath.has(path)) missingCreatures.push(path);
+        if (
+            this.hasPrepared &&
+            !removed &&
+            missingProps.length === 0 &&
+            missingCreatures.length === 0
+        )
+            return;
+
+        const loadedProps = new Array<ILoadedProp>(missingProps.length);
+        const loadedCreatures = new Array<GLTF>(missingCreatures.length);
+        const loadedFiles: [string, GLTF][] = [];
+        const tasks: (() => Promise<void>)[] = [
+            ...missingProps.map((modelPath, index) => async () => {
+                const loaded =
+                    AssetLibrary.takeEarly(this.earlyLoads.props, modelPath) ??
+                    (await AssetLibrary.loadPropScene(this.loader, modelPath));
+                loadedProps[index] = loaded;
+                if (loaded.gltf) loadedFiles.push([modelPath, loaded.gltf]);
+            }),
+            ...missingCreatures.map((modelPath, index) => async () => {
+                const gltf =
+                    AssetLibrary.takeEarly(this.earlyLoads.creatures, modelPath) ??
+                    (await this.loader.loadAsync(modelPath));
+                loadedCreatures[index] = gltf;
+                loadedFiles.push([modelPath, gltf]);
+            }),
+        ];
+        try {
+            await AssetLibrary.runBounded(tasks);
+            signal.throwIfAborted();
+            await this.addPropTemplates(loadedProps, signal);
+            for (const [index, modelPath] of missingCreatures.entries()) {
+                const gltf = loadedCreatures[index];
+                this.skinnedModelsByPath.set(
+                    modelPath,
+                    await runSliced(
+                        prepareSkinnedModel(
+                            gltf,
+                            this.creatureClipLibraries,
+                            this.materialLibrary,
+                            true,
+                            this.mannequinHeight
+                        ),
+                        WORLD_BUILD.sliceMs,
+                        signal
+                    )
+                );
+                this.loader.hold(modelPath, gltf);
+            }
+        } catch (error) {
+            for (const [modelPath, gltf] of loadedFiles) this.loader.discard(modelPath, gltf);
+            throw error;
+        }
+
+        this.materialLibrary.disposeUnused(this.materialsInUse());
+        this.hasPrepared = true;
+    }
+
+    private static async runBounded(tasks: readonly (() => Promise<void>)[]): Promise<void> {
+        let nextTaskIndex = 0;
+        let failed = false;
+        const worker = async (): Promise<void> => {
+            while (!failed) {
+                const index = nextTaskIndex++;
+                if (index >= tasks.length) return;
+                try {
+                    await tasks[index]();
+                } catch (error) {
+                    failed = true;
+                    throw error;
+                }
+            }
+        };
+        const results = await Promise.allSettled(
+            Array.from({ length: Math.min(MODEL_LOAD_CONCURRENCY, tasks.length) }, worker)
+        );
+        for (const result of results) if (result.status === "rejected") throw result.reason;
+    }
+
+    getGroundSurface(surfaceId: GroundSurfaceId): Texture {
+        const texture = this.groundSurfaces.get(surfaceId);
+        if (!texture) throw new Error(ERRORS.assetNotLoaded("ground surface", surfaceId));
+        return texture;
+    }
+
+    getTemplate(modelKey: string): IModelTemplate | null {
+        return this.templatesByKey.get(modelKey) ?? null;
+    }
+
+    chainOf(modelKey: string): LodChain {
+        const cached = this.chainsByKey.get(modelKey);
+        if (cached) return cached;
+        const chain: IModelTemplate[] = [];
+        for (const key of AssetLibrary.chainKeysOf(modelKey)) {
+            const template = this.templatesByKey.get(key);
+            if (!template) break;
+            chain.push(template);
+        }
+        const entry = AssetLibrary.entryOf(modelKey);
+        const standIn =
+            entry?.lods && chain.length > 0 && this.standIns.standInOf(chain[0], entry.unitScale);
+        if (standIn) {
+            chain.length = Math.min(chain.length, LOD_DISTANCES.length);
+            while (chain.length < LOD_DISTANCES.length) chain.push(chain[chain.length - 1]);
+            chain.push(standIn);
+        }
+        this.chainsByKey.set(modelKey, chain);
+        return chain;
     }
 
     getSkinnedModel(modelPath: string): ISkinnedModel | null {
@@ -141,11 +534,135 @@ export class AssetLibrary {
     }
 
     dispose(): void {
-        for (const template of this.templatesByPath.values()) disposeModelTemplate(template);
+        this.discardEarlyLoads();
+        for (const template of this.templatesByKey.values()) disposeModelTemplate(template);
         for (const model of this.skinnedModelsByPath.values()) disposeSkinnedModel(model);
+        this.standIns.dispose();
 
-        this.templatesByPath.clear();
+        for (const texture of this.groundSurfaces.values()) texture.dispose();
+
+        this.loader.releaseAll();
+
+        this.templatesByKey.clear();
+        this.chainsByKey.clear();
+        this.templateKeysByFile.clear();
         this.skinnedModelsByPath.clear();
+    }
+
+    private static takeEarly<Entry>(
+        entries: Map<string, Entry>,
+        modelPath: string
+    ): Entry | undefined {
+        const entry = entries.get(modelPath);
+        entries.delete(modelPath);
+        return entry;
+    }
+
+    private discardEarlyLoads(): void {
+        for (const [path, { gltf }] of this.earlyLoads.props)
+            if (gltf) this.loader.discard(path, gltf);
+        for (const [path, gltf] of this.earlyLoads.creatures) this.loader.discard(path, gltf);
+        this.earlyLoads.props.clear();
+        this.earlyLoads.creatures.clear();
+    }
+
+    private releaseUnlisted(
+        propFiles: ReadonlySet<string>,
+        creatureFiles: ReadonlySet<string>
+    ): boolean {
+        let removed = false;
+        for (const [modelPath, keys] of this.templateKeysByFile) {
+            if (propFiles.has(modelPath)) continue;
+            for (const key of keys) {
+                const template = this.templatesByKey.get(key);
+                if (template) {
+                    this.standIns.release(template);
+                    disposeModelTemplate(template);
+                }
+                this.templatesByKey.delete(key);
+            }
+            this.templateKeysByFile.delete(modelPath);
+            this.loader.release(modelPath);
+            removed = true;
+        }
+        if (removed) this.chainsByKey.clear();
+        for (const [modelPath, model] of this.skinnedModelsByPath) {
+            if (modelPath === PLAYER_ASSETS.modelPath || creatureFiles.has(modelPath)) continue;
+            disposeSkinnedModel(model);
+            this.skinnedModelsByPath.delete(modelPath);
+            this.loader.release(modelPath);
+            removed = true;
+        }
+        return removed;
+    }
+
+    private async addPropTemplates(
+        loaded: readonly ILoadedProp[],
+        signal: AbortSignal
+    ): Promise<void> {
+        const slice = new TimeSlice(WORLD_BUILD.sliceMs);
+        const unavailablePaths: string[] = [];
+        for (const { modelPath, gltf } of loaded) {
+            if (!gltf) {
+                unavailablePaths.push(modelPath);
+                continue;
+            }
+            const templates = this.splitIntoTemplates(modelPath, gltf.scene);
+            for (const [key, template] of templates) this.templatesByKey.set(key, template);
+            this.chainsByKey.clear();
+            this.templateKeysByFile.set(
+                modelPath,
+                templates.map(([key]) => key)
+            );
+            this.loader.hold(modelPath, gltf);
+            if (slice.isDue) await slice.pause(signal);
+        }
+        if (unavailablePaths.length > 0)
+            console.error(LOG_MESSAGES.propModelsFailed(unavailablePaths));
+    }
+
+    private splitIntoTemplates(modelPath: string, scene: Object3D): [string, IModelTemplate][] {
+        const modules: { node: Object3D; extras: IKitModuleExtras }[] = [];
+        for (const node of scene.children) {
+            const extras = AssetLibrary.readModuleExtras(node);
+            if (extras) modules.push({ node, extras });
+        }
+        if (modules.length > 0) {
+            const entries: [string, IModelTemplate][] = [];
+            for (const { node, extras } of modules)
+                entries.push([
+                    `${modelPath}${MODEL_MODULE_SEPARATOR}${node.name}`,
+                    { ...flattenForInstancing(node, this.materialLibrary), extras },
+                ]);
+            return entries;
+        }
+
+        const [onlyNode] = scene.children;
+        const pieceNode = scene.children.length === 1 && onlyNode ? onlyNode : scene;
+        return [
+            [
+                modelPath,
+                {
+                    ...flattenForInstancing(scene, this.materialLibrary),
+                    extras: AssetLibrary.readExtras(pieceNode.userData),
+                },
+            ],
+        ];
+    }
+
+    private materialsInUse(): Set<Material> {
+        const materials = new Set<Material>();
+        const collect = (value: Material | Material[]) => {
+            if (Array.isArray(value)) for (const item of value) materials.add(item);
+            else materials.add(value);
+        };
+        for (const template of this.templatesByKey.values())
+            for (const part of template.parts) collect(part.material);
+        for (const model of this.skinnedModelsByPath.values())
+            model.scene.traverse((object) => {
+                if (object instanceof Mesh) collect(object.material);
+            });
+        return materials;
     }
 }
 
@@ -155,292 +672,25 @@ export function disposeModelTemplate(template: IModelTemplate): void {
 
 export function disposeSkinnedModel(model: ISkinnedModel): void {
     model.scene.traverse((object) => {
-        if (object instanceof SkinnedMesh) object.geometry.dispose();
+        if (object instanceof Mesh) object.geometry.dispose();
     });
 }
 
-const boundsHeight = (bounds: Box3): number => (bounds.isEmpty() ? 0 : bounds.max.y - bounds.min.y);
+function startMeshoptWorkers(): void {
+    if (areMeshoptWorkersStarted) return;
+    areMeshoptWorkersStarted = true;
 
-const measureHeight = (scene: Object3D): number => boundsHeight(new Box3().setFromObject(scene));
-
-export function prepareSkinnedModel(
-    gltf: GLTF,
-    clipLibraries: GLTF[],
-    materialLibrary: MaterialLibrary,
-    clipsAreForeign = false,
-    mannequinHeight = 0
-): ISkinnedModel {
-    gltf.scene.traverse((object) => {
-        if (!(object instanceof SkinnedMesh)) return;
-
-        object.material = toToonMaterial(object.material, materialLibrary);
-        object.castShadow = true;
-        object.frustumCulled = false;
-    });
-
-    const height = measureHeight(gltf.scene);
-    const foreignScaleFactor =
-        clipsAreForeign && mannequinHeight > 0 ? height / mannequinHeight : 1;
-    const modelPelvis = gltf.scene.getObjectByName(SKELETON_BONES.pelvis);
-    const mergedClips = [
-        ...gltf.animations,
-        ...clipLibraries.flatMap((library) => {
-            const libraryPelvis = library.scene.getObjectByName(SKELETON_BONES.pelvis);
-            const pelvisRatio =
-                clipsAreForeign ||
-                !modelPelvis ||
-                !libraryPelvis ||
-                libraryPelvis.position.length() < PELVIS_RATIO_EPSILON
-                    ? 1
-                    : modelPelvis.position.length() / libraryPelvis.position.length();
-            return library.animations.map((clip) => scalePelvisMotion(clip, pelvisRatio));
-        }),
-    ].filter((clip) => USED_CLIP_NAMES.has(clip.name));
-
-    const rootMotion = new Map<string, KeyframeTrack>();
-    const clipsWithoutRoot = mergedClips.map((clip) => {
-        const rootTrack = clip.tracks.find((track) => track.name === ROOT_POSITION_TRACK);
-        if (!rootTrack) return clip;
-
-        if (hasVaryingValues(rootTrack))
-            rootMotion.set(clip.name, scaleTrack(rootTrack, foreignScaleFactor));
-
-        return new AnimationClip(
-            clip.name,
-            clip.duration,
-            clip.tracks.filter((track) => track !== rootTrack)
-        );
-    });
-
-    return {
-        scene: gltf.scene,
-        animations: retargetClips(
-            clipsWithoutRoot,
-            gltf.scene,
-            clipsAreForeign,
-            foreignScaleFactor
-        ),
-        height,
-        rootMotion,
-    };
+    const { useWorkers: startWorkers } = MeshoptDecoder;
+    startWorkers(Math.max(1, navigator.hardwareConcurrency - 1));
 }
 
-function scalePelvisMotion(clip: AnimationClip, ratio: number): AnimationClip {
-    if (Math.abs(ratio - 1) < PELVIS_RATIO_EPSILON) return clip;
-    return new AnimationClip(
-        clip.name,
-        clip.duration,
-        clip.tracks.map((track) =>
-            track.name === PELVIS_POSITION_TRACK ? scaleTrack(track, ratio) : track
-        )
-    );
-}
-
-function scaleTrack(track: KeyframeTrack, scaleFactor: number): KeyframeTrack {
-    const scaled = track.clone();
-    for (let index = 0; index < scaled.values.length; index++) scaled.values[index] *= scaleFactor;
-    return scaled;
-}
-
-function hasVaryingValues(track: KeyframeTrack): boolean {
-    const values = track.values;
-    const stride = track.getValueSize();
-
-    if (!Number.isFinite(stride) || stride <= 0) return false;
-
-    for (let component = 0; component < stride; component += 1) {
-        const baseline = values[component];
-
-        for (let index = component; index < values.length; index += stride)
-            if (Math.abs(values[index] - baseline) > POSITION_VARIANCE_EPSILON) return true;
-    }
-
-    return false;
-}
-
-function retargetClips(
-    clips: AnimationClip[],
-    scene: Object3D,
-    clipsAreForeign: boolean,
-    foreignScaleFactor: number
-): AnimationClip[] {
-    const boneRestPositions = new Map<string, Vector3>();
-    scene.traverse((object) => {
-        if (object instanceof Bone) boneRestPositions.set(object.name, object.position.clone());
-    });
-
-    if (boneRestPositions.size === 0) return clips;
-
-    return clips.map((clip) => {
-        const tracks: KeyframeTrack[] = [];
-
-        for (const track of clip.tracks) {
-            const separatorIndex = track.name.lastIndexOf(".");
-            const boneName = track.name.slice(0, separatorIndex);
-            const restPosition = boneRestPositions.get(boneName);
-
-            if (!restPosition) continue;
-            if (track.name.slice(separatorIndex + 1) !== "position") {
-                tracks.push(track);
-                continue;
-            }
-            if (!hasVaryingValues(track)) continue;
-
-            tracks.push(
-                clipsAreForeign
-                    ? remapPositionTrack(track, restPosition, foreignScaleFactor)
-                    : track
-            );
-        }
-
-        return tracks.length === clip.tracks.length
-            ? clip
-            : new AnimationClip(clip.name, clip.duration, tracks);
-    });
-}
-
-function remapPositionTrack(
-    track: KeyframeTrack,
-    restPosition: Vector3,
-    scaleFactor: number
-): KeyframeTrack {
-    const rest = [restPosition.x, restPosition.y, restPosition.z];
-    const baseline = [track.values[0], track.values[1], track.values[2]];
-    const values = new Float32Array(track.values.length);
-
-    for (let index = 0; index < values.length; index += 1) {
-        const component = index % 3;
-        values[index] = rest[component] + (track.values[index] - baseline[component]) * scaleFactor;
-    }
-
-    return new VectorKeyframeTrack(track.name, track.times, values);
-}
-
-export function flattenForInstancing(
-    root: Object3D,
-    materialLibrary: MaterialLibrary
-): IModelTemplate {
-    const parts: IModelPart[] = [];
-    const bounds = new Box3();
-
-    root.updateWorldMatrix(false, true);
-    root.traverse((object) => {
-        if (!(object instanceof Mesh)) return;
-
-        const geometry = object.geometry.clone();
-        expandQuantizedAttributes(geometry);
-        geometry.applyMatrix4(object.matrixWorld);
-
-        const partIsFoliage = isFoliage(object.material);
-        if (partIsFoliage) applyCanopyNormals(geometry);
-
-        geometry.computeBoundingBox();
-        if (geometry.boundingBox) bounds.union(geometry.boundingBox);
-
-        parts.push({
-            geometry,
-            material: toToonMaterial(object.material, materialLibrary),
-            isFoliage: partIsFoliage,
-        });
-    });
-
-    const halfExtents = new Vector3();
-    const centerOffset = new Vector3();
-
-    if (!bounds.isEmpty()) {
-        bounds.getSize(halfExtents).multiplyScalar(0.5);
-        bounds.getCenter(centerOffset);
-    }
-
-    return {
-        parts,
-        height: boundsHeight(bounds),
-        halfExtents,
-        centerOffset,
-    };
-}
-
-function expandQuantizedAttributes(geometry: BufferGeometry): void {
-    for (const [name, attribute] of Object.entries(geometry.attributes)) {
-        if (!attribute.normalized && attribute.array instanceof Float32Array) continue;
-
-        const itemSize = attribute.itemSize;
-        const values = new Float32Array(attribute.count * itemSize);
-
-        for (let index = 0; index < attribute.count; index += 1)
-            for (let component = 0; component < itemSize; component += 1)
-                values[index * itemSize + component] = attribute.getComponent(index, component);
-
-        geometry.setAttribute(name, new BufferAttribute(values, itemSize));
-    }
-}
-
-function isFoliage(source: Material | Material[]): boolean {
-    return asArray(source).some((material) => FOLIAGE_MATERIAL_PATTERN.test(material.name));
-}
-
-function applyCanopyNormals(geometry: BufferGeometry): void {
-    geometry.computeBoundingSphere();
-    const canopyCenter = geometry.boundingSphere?.center ?? new Vector3();
-    const centerX = canopyCenter.x;
-    const centerY = canopyCenter.y;
-    const centerZ = canopyCenter.z;
-
-    const positions = geometry.getAttribute("position");
-    const normals = geometry.getAttribute("normal");
-    const positionArray = positions.array as Float32Array;
-    const normalArray = normals.array as Float32Array;
-
-    for (let index = 0; index < positions.count; index += 1) {
-        const offset = index * 3;
-        const radialX = positionArray[offset] - centerX;
-        const radialY = positionArray[offset + 1] - centerY;
-        const radialZ = positionArray[offset + 2] - centerZ;
-
-        const inverseLength =
-            1 / (Math.sqrt(radialX * radialX + radialY * radialY + radialZ * radialZ) || 1);
-
-        normalArray[offset] = radialX * inverseLength;
-        normalArray[offset + 1] = radialY * inverseLength;
-        normalArray[offset + 2] = radialZ * inverseLength;
-    }
-
-    normals.needsUpdate = true;
-}
-
-function toToonMaterial(
-    source: Material | Material[],
-    materialLibrary: MaterialLibrary
-): Material | Material[] {
-    const toonMaterials = asArray(source).map((material) =>
-        material instanceof MeshStandardMaterial
-            ? materialLibrary.getToonMaterialForSource(material)
-            : material
-    );
-
-    return toonMaterials.length === 1 ? toonMaterials[0] : toonMaterials;
-}
-
-function installImageBitmapCacheFix(): void {
-    if (isCacheFixInstalled) return;
-    isCacheFixInstalled = true;
-
-    const addToCache = Cache.add.bind(Cache);
-
-    Cache.add = (key: string, file: unknown): void => {
-        const isPendingImageBitmap =
-            key.startsWith(IMAGE_BITMAP_KEY_PREFIX) && file instanceof Promise;
-        addToCache(key, isPendingImageBitmap ? file.then(() => Cache.get(key)) : file);
-    };
-
-    Cache.enabled = true;
-}
-
-export function createGltfLoader(renderer: WebGLRenderer): GLTFLoader {
-    installImageBitmapCacheFix();
-
+function sharedKtx2Loader(renderer: WebGLRenderer): KTX2Loader {
     if (!ktx2Loader) ktx2Loader = new KTX2Loader().setTranscoderPath(TRANSCODER_PATH);
     ktx2Loader.detectSupport(renderer);
+    return ktx2Loader;
+}
 
-    return new GLTFLoader().setKTX2Loader(ktx2Loader).setMeshoptDecoder(MeshoptDecoder);
+export function createGltfLoader(renderer: WebGLRenderer): ModelLoader {
+    startMeshoptWorkers();
+    return new ModelLoader(sharedKtx2Loader(renderer));
 }

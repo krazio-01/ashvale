@@ -1,5 +1,8 @@
 import {
     CANOPY_TINT_UNIFORMS,
+    FADE_TRANSITION,
+    OBJECT_FADE_TRANSITION,
+    OBJECT_FADE_UNIFORM,
     SHARED_MATERIAL_PATCHES,
     STYLED_BASE,
     STYLED_FOG,
@@ -9,22 +12,29 @@ import {
     isCanopy,
     usesTreeOrigin,
 } from "@/shaders/materialPatches";
-import { CANOPY_ROLES, SHARED_MATERIALS, STYLE, TERRAIN_DETAIL, WIND } from "@/constants/world";
-import { GROUND_COVER } from "@/constants/placement";
+import {
+    CANOPY_ROLES,
+    CLOSED_HULL_EXTRAS_KEY,
+    SHARED_MATERIALS,
+    STYLE,
+    TERRAIN_DETAIL,
+    WIND,
+} from "@/constants/world";
+import { GROUND_COVER, TRANSITION } from "@/constants/placement";
 import { ERRORS } from "@/constants/strings";
 import type { IShaderPatch, IUnlitMaterialSpec, SharedMaterial, MaterialRole } from "@/types/world";
 import type { ISkyGradient, IThemeEnvironment } from "@/types/themes";
 import { oklabOf } from "@/lib/color";
-import { FULL_TURN, clamp, hashString } from "@/lib/helpers";
+import { FULL_TURN, clamp, focalPixelsOf, hashString } from "@/lib/helpers";
 import { fillOf, sunDirectionFromSky } from "@/themes/Environment";
 import {
     AdditiveBlending,
     Color,
     DataTexture,
+    DoubleSide,
     Material,
     MeshBasicMaterial,
     MeshStandardMaterial,
-    MathUtils,
     NormalBlending,
     PerspectiveCamera,
     Texture,
@@ -40,6 +50,9 @@ const ROLE_FEATURE_PATCHES: Record<string, readonly IShaderPatch[]> = Object.fro
         features.map((feature) => MATERIAL_FEATURES[feature]),
     ])
 );
+
+const NO_CUSTOM_PATCHES: readonly IShaderPatch[] = [];
+const UNLIT_PATCHES: readonly IShaderPatch[] = [STYLED_FOG];
 
 const SHARED_MATERIAL_SET: ReadonlySet<unknown> = new Set(SHARED_MATERIALS);
 const EMPTY_PATCH_KEY = hashString("[]");
@@ -69,7 +82,7 @@ export interface IStyleUniforms extends ISkyColorUniforms {
     styleRockDetail: IUniform<Texture | null>;
     styleRockTone: IUniform<Texture | null>;
     styleRockDetailScale: IUniform<Vector3>;
-    styleRockRepeatPixels: IUniform<number>;
+    styleFocalPixels: IUniform<number>;
     styleGroundField: IUniform<Texture | null>;
     styleGroundFieldFrame: IUniform<Vector4>;
     styleRockFootFade: IUniform<number>;
@@ -92,10 +105,14 @@ interface IGeometrySurface {
     hasVertexColors: boolean;
 }
 
+type VariantCopyKind = "plainMesh" | "fade";
+
 interface IStyleOptions {
     role?: MaterialRole;
     sharedMaterial?: SharedMaterial | null;
     hasTreeOrigin?: boolean;
+    fade?: boolean;
+    objectFade?: IUniform<number>;
     patches?: readonly IShaderPatch[];
 }
 
@@ -121,7 +138,7 @@ export class SkyColors {
 }
 
 export class WorldEnvironment {
-    static readonly WIND_DIRECTION = new Vector2(Math.sin(WIND.heading), Math.cos(WIND.heading));
+    static readonly WIND_DIRECTION = new Vector2(WIND.direction.x, WIND.direction.z);
 
     private static emptyTrail(): DataTexture {
         const texture = new DataTexture(Uint8Array.from(GROUND_COVER.trail.neutralTexel), 1, 1);
@@ -137,6 +154,7 @@ export class WorldEnvironment {
         grassTrail: IUniform<Texture>;
         grassTrailWindow: IUniform<Vector3>;
         grassTrailAgeShare: IUniform<number>;
+        transitionSeconds: IUniform<number>;
     };
 
     private readonly neutralTrail = WorldEnvironment.emptyTrail();
@@ -152,6 +170,7 @@ export class WorldEnvironment {
                 value: new Vector3(GROUND_COVER.trail.idleUnits, GROUND_COVER.trail.idleUnits, 1),
             },
             grassTrailAgeShare: { value: 0 },
+            transitionSeconds: { value: TRANSITION.fadeSeconds },
         };
     }
 
@@ -210,7 +229,7 @@ export class MaterialLibrary {
         styleRockDetail: { value: null },
         styleRockTone: { value: null },
         styleRockDetailScale: { value: new Vector3() },
-        styleRockRepeatPixels: { value: 0 },
+        styleFocalPixels: { value: 0 },
         styleGroundField: { value: null },
         styleGroundFieldFrame: { value: new Vector4(0, 0, 1, 1) },
         styleRockFootFade: { value: 0 },
@@ -223,23 +242,25 @@ export class MaterialLibrary {
 
     private readonly styledMaterials = new Set<Material>();
     private readonly styleArguments = new WeakMap<Material, [string, IStyleOptions]>();
-    private readonly plainMeshCopies = new Map<Material, Material>();
-    private readonly tintedCopies = new Map<Material, Material>();
+    private readonly variantCopies: Record<VariantCopyKind, Map<Material, Material>> = {
+        plainMesh: new Map(),
+        fade: new Map(),
+    };
     private readonly materialsByKey = new Map<string, MeshStandardMaterial>();
     private readonly unlitMaterialsByKey = new Map<string, MeshBasicMaterial>();
+    private readonly stylePatchesByVariant = new Map<string, readonly IShaderPatch[]>();
     private readonly compiledPatchesByKey = new Map<string, ICompiledShaderPatches>();
-    private readonly copyCaches = [this.plainMeshCopies, this.tintedCopies];
     private vertexColorMaterial: MeshStandardMaterial | null = null;
     private hasSpecular = true;
 
     applyEnvironment(environment: IThemeEnvironment, hasSpecular: boolean): void {
-        const { atmosphere } = environment;
+        const { atmosphere, sky, lighting, canopyTints, rockSurface } = environment;
         const uniforms = this.styleUniforms;
-        uniforms.styleSunDirection.value.copy(sunDirectionFromSky(environment.sky));
+        uniforms.styleSunDirection.value.copy(sunDirectionFromSky(sky));
         uniforms.styleSunColor.value
-            .set(environment.lighting.sunLightColor)
-            .multiplyScalar(environment.lighting.sunLightIntensity);
-        this.skyColors.apply(environment.sky);
+            .set(lighting.sunLightColor)
+            .multiplyScalar(lighting.sunLightIntensity);
+        this.skyColors.apply(sky);
         const fill = fillOf(environment);
         uniforms.styleSkyFill.value.set(fill.skyColor).multiplyScalar(fill.intensity);
         uniforms.styleFogDensity.value = atmosphere.density;
@@ -248,7 +269,7 @@ export class MaterialLibrary {
         uniforms.styleFogSunColor.value.set(atmosphere.sunColor);
         uniforms.styleFogSunStrength.value = atmosphere.sunStrength;
         for (const role of CANOPY_ROLES) {
-            const { color, strength } = environment.canopyTints[role];
+            const { color, strength } = canopyTints[role];
             const [, tintGreenRed, tintBlueYellow] = oklabOf(color);
             this.canopyTintUniforms[CANOPY_TINT_UNIFORMS[role]].value.set(
                 tintGreenRed,
@@ -257,7 +278,6 @@ export class MaterialLibrary {
             );
         }
 
-        const { rockSurface } = environment;
         MaterialLibrary.setColorAmount(
             uniforms.styleRockMoss.value,
             rockSurface.mossColor,
@@ -285,14 +305,11 @@ export class MaterialLibrary {
             previous?.apply(scene, renderArguments);
             const [renderer, , camera] = renderArguments;
             const uniforms = this.styleUniforms;
-            const detailRepeats = uniforms.styleRockDetailScale.value.x;
-            if (camera instanceof PerspectiveCamera && detailRepeats > 0) {
+            if (camera instanceof PerspectiveCamera) {
                 const pixelHeight =
                     renderer.getRenderTarget()?.height ??
                     renderer.getDrawingBufferSize(MaterialLibrary.drawingSize).y;
-                uniforms.styleRockRepeatPixels.value =
-                    pixelHeight /
-                    (2 * Math.tan(MathUtils.degToRad(camera.fov) / 2) * detailRepeats);
+                uniforms.styleFocalPixels.value = focalPixelsOf(pixelHeight, camera.fov);
             }
             uniforms.styleFogCameraTerm.value = Math.exp(
                 -clamp(
@@ -330,24 +347,33 @@ export class MaterialLibrary {
             role = "plain",
             sharedMaterial = null,
             hasTreeOrigin = false,
-            patches = [],
+            fade = false,
+            objectFade,
+            patches = NO_CUSTOM_PATCHES,
         } = options;
         this.styleArguments.set(material, [programKey, options]);
+        if (sharedMaterial) material.userData.sharedMaterial = sharedMaterial;
         const readsTreeOrigin = hasTreeOrigin && usesTreeOrigin(role);
-        const stylePatches: IShaderPatch[] = [STYLED_BASE, STYLED_FOG];
-        if (readsTreeOrigin) stylePatches.push(TREE_ORIGIN);
-        stylePatches.push(...ROLE_FEATURE_PATCHES[role]);
-        if (sharedMaterial) stylePatches.push(SHARED_MATERIAL_PATCHES[sharedMaterial]);
-        stylePatches.push(...patches);
-        const variantKey = `${role}|${sharedMaterial ?? "plain"}|${readsTreeOrigin}`;
-        const patchSetKey = patches.length === 0 ? variantKey : undefined;
-        this.patchOnCompile(material, stylePatches, patchSetKey);
-        const patchKey =
-            patches.length === 0
-                ? EMPTY_PATCH_KEY
-                : hashString(
-                      JSON.stringify(patches.map(({ vertex, fragment }) => [vertex, fragment]))
-                  );
+        const hasObjectFade = objectFade !== undefined;
+        const variantKey = `${role}|${sharedMaterial ?? "plain"}|${readsTreeOrigin}|${fade}|${hasObjectFade}`;
+        const variantPatches = this.patchesForVariant(
+            variantKey,
+            role,
+            sharedMaterial,
+            readsTreeOrigin,
+            fade,
+            hasObjectFade
+        );
+        const hasCustomPatches = patches.length > 0;
+        this.patchOnCompile(
+            material,
+            hasCustomPatches ? variantPatches.concat(patches) : variantPatches,
+            hasCustomPatches ? undefined : variantKey,
+            objectFade && { [OBJECT_FADE_UNIFORM]: objectFade }
+        );
+        const patchKey = !hasCustomPatches
+            ? EMPTY_PATCH_KEY
+            : hashString(JSON.stringify(patches.map(({ vertex, fragment }) => [vertex, fragment])));
         const programCacheKey = `style|${programKey}|${variantKey}|${patchKey}`;
         material.customProgramCacheKey = () => programCacheKey;
         this.styledMaterials.add(material);
@@ -355,10 +381,32 @@ export class MaterialLibrary {
         return material;
     }
 
+    private patchesForVariant(
+        key: string,
+        role: MaterialRole,
+        sharedMaterial: SharedMaterial | null,
+        readsTreeOrigin: boolean,
+        fades: boolean,
+        hasObjectFade: boolean
+    ): readonly IShaderPatch[] {
+        const cached = this.stylePatchesByVariant.get(key);
+        if (cached) return cached;
+
+        const patches = [STYLED_BASE, STYLED_FOG];
+        if (readsTreeOrigin) patches.push(TREE_ORIGIN);
+        patches.push(...ROLE_FEATURE_PATCHES[role]);
+        if (sharedMaterial) patches.push(SHARED_MATERIAL_PATCHES[sharedMaterial]);
+        if (fades) patches.push(FADE_TRANSITION);
+        if (hasObjectFade) patches.push(OBJECT_FADE_TRANSITION);
+        this.stylePatchesByVariant.set(key, patches);
+        return patches;
+    }
+
     private patchOnCompile(
         material: Material,
         patches: readonly IShaderPatch[],
-        patchSetKey?: string
+        patchSetKey?: string,
+        ownUniforms?: Record<string, IUniform>
     ): void {
         let cachedPatches: ICompiledShaderPatches | undefined;
         material.onBeforeCompile = (shader) => {
@@ -369,6 +417,7 @@ export class MaterialLibrary {
                 this.worldEnvironment.uniforms
             );
             for (const patch of patches) Object.assign(shader.uniforms, patch.uniforms);
+            if (ownUniforms) Object.assign(shader.uniforms, ownUniforms);
             if (!cachedPatches && patchSetKey)
                 cachedPatches = this.compiledPatchesByKey.get(patchSetKey);
             const vertex =
@@ -389,78 +438,87 @@ export class MaterialLibrary {
         stage: "vertex" | "fragment"
     ): CompiledStagePatches {
         const codeByChunk = new Map<string, string>();
-        for (const patch of patches)
-            for (const [chunk, code] of Object.entries(patch[stage]?.replace ?? {})) {
+        for (const patch of patches) {
+            const replacements = patch[stage]?.replace;
+            if (!replacements) continue;
+            for (const [chunk, code] of Object.entries(replacements)) {
                 if (codeByChunk.has(chunk)) throw new Error(ERRORS.shaderHookConflict(chunk));
                 codeByChunk.set(chunk, code);
             }
-        for (const patch of patches)
-            for (const [chunk, code] of Object.entries(patch[stage]?.after ?? {}))
+        }
+        for (const patch of patches) {
+            const additions = patch[stage]?.after;
+            if (!additions) continue;
+            for (const [chunk, code] of Object.entries(additions))
                 codeByChunk.set(
                     chunk,
                     `${codeByChunk.get(chunk) ?? `#include <${chunk}>`}\n${code}`
                 );
-        return [...codeByChunk].map(([chunk, code]): [string, string, string] => [
-            chunk,
-            `#include <${chunk}>`,
-            code,
-        ]);
+        }
+        const compiled: [string, string, string][] = [];
+        for (const [chunk, code] of codeByChunk)
+            compiled.push([chunk, `#include <${chunk}>`, code]);
+        return compiled;
     }
 
     private static patchStage(source: string, stagePatches: CompiledStagePatches): string {
         for (const [chunk, include, code] of stagePatches) {
-            if (!source.includes(include)) throw new Error(ERRORS.shaderHookMissing(chunk));
-            source = source.replace(include, () => code);
+            const start = source.indexOf(include);
+            if (start < 0) throw new Error(ERRORS.shaderHookMissing(chunk));
+            source = source.slice(0, start) + code + source.slice(start + include.length);
         }
         return source;
     }
 
-    private static readonly plainMeshOptions = (options: IStyleOptions): IStyleOptions | null =>
-        usesTreeOrigin(options.role ?? "plain") ? { ...options, hasTreeOrigin: true } : null;
+    private static readonly copyOptionsByKind = {
+        plainMesh: (options: IStyleOptions): IStyleOptions | null =>
+            usesTreeOrigin(options.role ?? "plain") ? { ...options, hasTreeOrigin: true } : null,
+        fade: (options: IStyleOptions): IStyleOptions | null => ({ ...options, fade: true }),
+    } satisfies Record<VariantCopyKind, (options: IStyleOptions) => IStyleOptions | null>;
 
-    private static readonly tintedOptions = (options: IStyleOptions): IStyleOptions => options;
-
-    private static readonly enableVertexColors = (copy: Material): void => {
-        copy.vertexColors = true;
-    };
-
-    private styledCopy<Source extends Material>(
-        material: Source,
-        copies: Map<Material, Material>,
-        copyOptionsOf: (options: IStyleOptions) => IStyleOptions | null,
-        finishCopy?: (copy: Material) => void
-    ): Source {
+    private variantCopy(kind: VariantCopyKind, material: Material): Material {
+        const copies = this.variantCopies[kind];
         let copy = copies.get(material);
         if (!copy) {
             const styleArguments = this.styleArguments.get(material);
             if (!styleArguments) return material;
 
             const [programKey, options] = styleArguments;
-            const copyOptions = copyOptionsOf(options);
+            const copyOptions = MaterialLibrary.copyOptionsByKind[kind](options);
             if (!copyOptions) return material;
 
             copy = this.style(material.clone(), programKey, copyOptions);
-            finishCopy?.(copy);
             copies.set(material, copy);
         }
-        return copy as Source;
+        return copy;
+    }
+
+    private variantCopiesOf(
+        kind: VariantCopyKind,
+        material: Material | Material[]
+    ): Material | Material[] {
+        return Array.isArray(material)
+            ? material.map((source) => this.variantCopy(kind, source))
+            : this.variantCopy(kind, material);
     }
 
     getPlainMeshCopies(material: Material | Material[]): Material | Material[] {
-        return Array.isArray(material)
-            ? material.map((source) =>
-                  this.styledCopy(source, this.plainMeshCopies, MaterialLibrary.plainMeshOptions)
-              )
-            : this.styledCopy(material, this.plainMeshCopies, MaterialLibrary.plainMeshOptions);
+        return this.variantCopiesOf("plainMesh", material);
     }
 
-    getTintedCopy<Source extends Material>(material: Source): Source {
-        return this.styledCopy(
-            material,
-            this.tintedCopies,
-            MaterialLibrary.tintedOptions,
-            MaterialLibrary.enableVertexColors
-        );
+    getFadeCopies(material: Material | Material[]): Material | Material[] {
+        return this.variantCopiesOf("fade", material);
+    }
+
+    createObjectFadeCopy(material: Material | Material[], objectFade: IUniform<number>): Material {
+        if (Array.isArray(material))
+            throw new Error(ERRORS.objectFadeUnsupported("material array"));
+
+        const styleArguments = this.styleArguments.get(material);
+        if (!styleArguments) throw new Error(ERRORS.objectFadeUnsupported(material.type));
+
+        const [programKey, options] = styleArguments;
+        return this.style(material.clone(), programKey, { ...options, objectFade });
     }
 
     track(material: Material): void {
@@ -486,6 +544,7 @@ export class MaterialLibrary {
     ): MeshStandardMaterial {
         const vertexColors = source.vertexColors && hasVertexColors;
         const sharedMaterial = MaterialLibrary.sharedMaterialOf(source);
+        const closedHull = source.userData[CLOSED_HULL_EXTRAS_KEY] === true;
         const map = hasUvs ? source.map : null;
         const normalMap = hasUvs ? source.normalMap : null;
         const isLeafCutout = isCanopy(role) && source.transparent;
@@ -503,6 +562,7 @@ export class MaterialLibrary {
             transparent,
             alphaTest,
             source.side,
+            closedHull,
             role,
             sharedMaterial,
         ].join("|");
@@ -523,6 +583,7 @@ export class MaterialLibrary {
                 alphaTest,
                 alphaToCoverage: alphaTest > 0,
                 side: source.side,
+                shadowSide: closedHull ? DoubleSide : null,
             }),
             "standard",
             { role, sharedMaterial }
@@ -551,7 +612,7 @@ export class MaterialLibrary {
             blending: isAdditive ? AdditiveBlending : NormalBlending,
         });
         if (isAdditive) material.defines = { STYLE_ADDITIVE: "" };
-        this.patchOnCompile(material, [STYLED_FOG], "unlit|fog");
+        this.patchOnCompile(material, UNLIT_PATCHES, "unlit|fog");
         const programKey = isAdditive ? "unlit|fog|additive" : "unlit|fog";
         material.customProgramCacheKey = () => programKey;
 
@@ -561,40 +622,17 @@ export class MaterialLibrary {
 
     private materialOrCopyInUse(material: Material, inUse: ReadonlySet<Material>): boolean {
         if (inUse.has(material)) return true;
-        for (const copies of this.copyCaches) {
+        for (const copies of Object.values(this.variantCopies)) {
             const copy = copies.get(material);
-            if (copy && this.materialOrCopyInUse(copy, inUse)) return true;
+            if (copy !== undefined && this.materialOrCopyInUse(copy, inUse)) return true;
         }
         return false;
     }
 
     disposeUnused(materialsInUse: ReadonlySet<Material>): void {
-        const texturesInUse = new Set<Texture>();
-        const discarded: [string, MeshStandardMaterial][] = [];
         for (const [key, material] of this.materialsByKey) {
-            if (this.materialOrCopyInUse(material, materialsInUse)) {
-                if (material.map) texturesInUse.add(material.map);
-                if (material.normalMap) texturesInUse.add(material.normalMap);
-            } else {
-                discarded.push([key, material]);
-            }
-        }
-        for (const material of materialsInUse)
-            if (material instanceof MeshStandardMaterial || material instanceof MeshBasicMaterial) {
-                if (material.map) texturesInUse.add(material.map);
-                if (material instanceof MeshStandardMaterial && material.normalMap)
-                    texturesInUse.add(material.normalMap);
-            }
-
-        const releasedTextures = new Set<Texture>();
-        for (const [key, material] of discarded) {
+            if (this.materialOrCopyInUse(material, materialsInUse)) continue;
             this.release(material);
-            for (const texture of [material.map, material.normalMap]) {
-                if (!texture || texturesInUse.has(texture) || releasedTextures.has(texture))
-                    continue;
-                texture.dispose();
-                releasedTextures.add(texture);
-            }
             this.materialsByKey.delete(key);
         }
     }
@@ -603,7 +641,7 @@ export class MaterialLibrary {
         this.styledMaterials.delete(material);
         material.dispose();
 
-        for (const copies of this.copyCaches) {
+        for (const copies of Object.values(this.variantCopies)) {
             const copy = copies.get(material);
             if (!copy) continue;
             copies.delete(material);
@@ -617,10 +655,11 @@ export class MaterialLibrary {
         this.unlitMaterialsByKey.clear();
         if (this.vertexColorMaterial) this.release(this.vertexColorMaterial);
         this.vertexColorMaterial = null;
-        for (const copies of this.copyCaches) {
+        for (const copies of Object.values(this.variantCopies)) {
             for (const copy of copies.values()) this.release(copy);
             copies.clear();
         }
+        this.stylePatchesByVariant.clear();
         this.compiledPatchesByKey.clear();
         this.worldEnvironment.dispose();
         this.styledMaterials.clear();
