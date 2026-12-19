@@ -77,7 +77,6 @@ export const SURFACE_FIELD = {
     bankSteepness: 0.55,
     bankDepthPerSteepness: metresToUnits(4),
     bankTileSize: metresToUnits(32),
-    crestHalfWidth: metresToUnits(3),
     refusedRetries: 2,
     refusedShrink: 0.6,
     skirtWidth: 0,
@@ -86,14 +85,13 @@ export const SURFACE_FIELD = {
 
 export const BOULDER_FACE = {
     segmentHalfLength: metresToUnits(14),
-    courseHeight: range(metresToUnits(7), metresToUnits(11)),
     bulge: metresToUnits(1),
     sink: 0.12,
     heightFit: range(0.8, 1),
     widthShare: range(0.85, 1.4),
     depthShare: range(0.8, 1.25),
+    maximumAspect: 2,
     spacingShare: 0.62,
-    yawJitter: degreesToRadians(8),
     tones: [
         [0.8, 0.78, 0.76],
         [1.1, 0.98, 0.84],
@@ -150,7 +148,6 @@ export const SURFACE_KINDS: Record<SurfaceKind, ISurfaceKindRule> = {
                 heightLimit: PLAYER_MOVEMENT.mantle.ground.maximum,
             },
             barrier: { acrossMetres: range(3, 7), heightLimit: null },
-            crest: { acrossMetres: range(6, 12), heightLimit: null },
         },
     },
 };
@@ -162,9 +159,7 @@ export const SCENE_LAYOUT = {
         sizeJitter: range(0.6, 1.25),
     },
     dressSocket: "goods",
-    fordReach: metresToUnits(15),
     trailFitShares: [0.5, 0.35, 0.65, 0.2, 0.8],
-    faceTopInset: 0.4,
     siteMargin: metresToUnits(2.5),
     sceneGap: metresToUnits(1.5),
     sceneSpacing: metresToUnits(10),
@@ -188,7 +183,6 @@ export const SCENE_LAYOUT = {
     landmarkShrink: 0.35,
     openAreaStep: metresToUnits(2),
     bandGap: metresToUnits(3.5),
-    maximumSettledRegions: 4,
     structureBaseSink: 0.05,
     cliffSteepness: Math.tan(degreesToRadians(60)),
     slopeSteepness: range(Math.tan(degreesToRadians(45)), Math.tan(degreesToRadians(60))),
@@ -405,8 +399,13 @@ export const GRASS = {
     },
 };
 
-export const LEDGE_STEPS = {
-    buriedDepth: 1.5,
+const MEASURED_GPU_NOISE_FLOOR_MS = 0.91;
+const MEASURED_HEAVIEST_GPU_MS = 19.87;
+
+export const TRANSITION = {
+    fadeSeconds: 0.45,
+    fadeBudget: MEASURED_GPU_NOISE_FLOOR_MS / MEASURED_HEAVIEST_GPU_MS,
+    gradientNoise: { scale: 52.9829189, directionX: 0.06711056, directionY: 0.00583715 },
 };
 
 export const PROP_SCATTER = {
@@ -538,6 +537,18 @@ export const PROP_SCATTER = {
     },
 };
 
+const LOD_DISTANCE_RATIO = 2;
+
+export const LOD_DISTANCES: readonly number[] = lodDistancesMetres();
+
+export const FAR_MESH_LEVEL = LOD_DISTANCES.length - 1;
+
+export const STAND_IN = {
+    views: 8,
+    boundsMargin: 1.02,
+    centerAttribute: "cardCenter",
+};
+
 export const GROUND_COVER = {
     trail: {
         windowMetres: 48,
@@ -585,6 +596,7 @@ export const GROUND_COVER = {
     seedSpan: 256,
     mapTexelSize: metresToUnits(0.5),
     mapMaxSide: 2048,
+    minimumBladePixels: 0.5,
     plantRoughness: 0.82,
 };
 
@@ -657,4 +669,14 @@ export function singleSpec(
         layer: PropLayer.Rock,
         ...options,
     };
+}
+
+function lodDistancesMetres(): number[] {
+    const firstMetres =
+        (PROP_SCATTER.activationRadius * (1 - PROP_SCATTER.activationJitter)) / SCALE.unitsPerMetre;
+    const viewMetres = VIEW_DISTANCE / SCALE.unitsPerMetre;
+    const distances: number[] = [];
+    for (let metres = firstMetres; metres < viewMetres; metres *= LOD_DISTANCE_RATIO)
+        distances.push(metres);
+    return distances;
 }

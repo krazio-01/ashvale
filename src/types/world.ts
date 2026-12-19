@@ -34,7 +34,7 @@ import type { ProjectileSystem } from "@/systems/combat/ProjectileSystem";
 import type { GameEvents } from "@/events/EventEmitter";
 import type { CombatRegistry } from "@/systems/combat/CombatRegistry";
 import type { TimeDilation } from "@/systems/combat/TimeDilation";
-import type { LandMap } from "@/world/terrain/LandMap";
+import type { LandMap } from "@/world/terrain/landMap/LandMap";
 import type { ColliderNeed } from "@/world/props/PropPlacement";
 import type { IGroundMaterials } from "@/world/terrain/TerrainMaterials";
 import type { IThemeEnvironment, IThemeBorder, IThemeConfig } from "@/types/themes";
@@ -98,6 +98,8 @@ export interface IModelTemplate {
     extras: ModelExtras | null;
 }
 
+export type LodChain = readonly IModelTemplate[];
+
 export interface IChapterModels {
     props: readonly string[];
     creatures: readonly string[];
@@ -108,6 +110,11 @@ export interface ISkinnedModel {
     animations: AnimationClip[];
     height: number;
     rootMotion: ReadonlyMap<string, KeyframeTrack>;
+}
+
+export interface IClipLibrary {
+    clips: readonly AnimationClip[];
+    pelvisLength: number;
 }
 
 export type SpawnProgressListener = (stageLabel: string) => void;
@@ -166,7 +173,7 @@ export type SharedMaterial = (typeof SHARED_MATERIALS)[number];
 
 export type SurfaceKind = (typeof SURFACE_KIND_NAMES)[number];
 
-export type FieldFooting = "walkable" | "barrier" | "crest";
+export type FieldFooting = "walkable" | "barrier";
 
 interface IFieldFootingRule {
     acrossMetres: [number, number];
@@ -184,7 +191,16 @@ export interface ISurfaceKindRule {
 export type CanopyRole = (typeof CANOPY_ROLES)[number];
 
 export type MaterialRole =
-    "plain" | "bark" | "cloth" | CanopyRole | "fallingLeaf" | "groundCover" | "character";
+    | "plain"
+    | "bark"
+    | "cloth"
+    | CanopyRole
+    | "fallingLeaf"
+    | "groundCover"
+    | "character"
+    | "foliageCard"
+    | "evergreenCard"
+    | "barkCard";
 
 interface IShaderStagePatch {
     after?: Record<string, string>;
@@ -202,12 +218,7 @@ export interface IModelEntry {
     name: string;
     unitScale: number;
     modules?: readonly string[];
-    far?: string;
-}
-
-export interface IRegionLink {
-    fromIndex: number;
-    toIndex: number;
+    lods?: readonly string[];
 }
 
 export interface IWaterPoint {
@@ -237,12 +248,14 @@ export interface IPlannedWater {
     band: readonly IFeatureClaim[];
     fords: readonly IFeatureClaim[];
     dryRegions: ReadonlySet<number>;
+    exitOutward: readonly [number, number] | null;
 }
 
 export interface ISurfaceHeightProbe {
     readonly border: IThemeBorder;
     readonly profileWidth: number;
     readonly crestWidth: number;
+    readonly openingFaceRun: number;
     elevationAt(localX: number, localZ: number): number;
     footprintDistanceAt(localX: number, localZ: number): number;
 }
@@ -268,6 +281,11 @@ export interface IBoxFrame extends IRegionBox {
 export interface IOrientedBox {
     box: IRegionBox;
     yaw: number;
+}
+
+export interface IEdgeLane {
+    lateral: number;
+    halfWidth: number;
 }
 
 export interface IEdgeStrip {
@@ -315,7 +333,6 @@ export interface ITraversalShape {
 export interface IHillEnd {
     floor: number;
     travel: number;
-    openRadius: number;
 }
 
 export interface ILinkHill {
@@ -348,16 +365,7 @@ export interface ILinkPath extends ILinkLane {
 
 export type RouteDirection = -1 | 0 | 1;
 
-export type StampRole =
-    | "wallRunGap"
-    | "linkGrade"
-    | "wallRunFace"
-    | "corridorBank"
-    | "sealRing"
-    | "sealTier"
-    | "gateOpening"
-    | "crossingGap"
-    | "crossingFlank";
+export type StampRole = "wallRunGap" | "wallRunFace" | "crossingGap";
 
 type ReliefProfile = "wall" | "ramp";
 
@@ -391,6 +399,9 @@ export interface ICutOutlineSpec {
     halfDepth: number;
     cornerRadius: number;
     growth: number;
+    outerGrowth: number;
+    outerNoiseScale: number;
+    faceSide: number;
     laneEdge: number;
     laneBlend: number;
 }
@@ -398,21 +409,16 @@ export interface ICutOutlineSpec {
 export interface IStampStyle {
     profile: ReliefProfile;
     opensTraversal: boolean;
-    onlyRaises: boolean;
-    isMassif: boolean;
-    isShapeless: boolean;
     growthMetres: number;
     growthWavelengthMetres: number;
+    outerGrowthShare: number;
+    outerWavelengthShare: number;
     cornerMetres: number;
     crownMetres: number;
     relief: IStampRelief | null;
 }
 
-type OpeningKind = "mouth" | "end";
-
 export interface IOpening {
-    kind: OpeningKind;
-    role: StampRole | null;
     linkIndex: number;
     regionId: string;
     x: number;
@@ -427,7 +433,7 @@ export interface IClaimStamp extends IRegionBox {
     elevation: number;
     faceWidth: number;
     role: StampRole;
-    linkIndex: number | null;
+    linkIndex: number;
     faceSide: number;
 }
 

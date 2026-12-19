@@ -1,6 +1,6 @@
 import type { Vector2Tuple } from "three";
 import type { IPreference } from "@/types/themes";
-import type { CorridorClimbStyle, IRegionBox } from "@/types/world";
+import type { CorridorClimbStyle, IEdgeLane, IRegionBox } from "@/types/world";
 
 export interface IResolvedRealm {
     repositoryFullName: string;
@@ -22,11 +22,11 @@ export interface IRealmChapter {
     spawnRegionId: string;
     bossRegionId: string;
     regions: IChapterRegion[];
-    pathways: IPlannedLink[];
+    links: IPlannedLink[];
     boss: IChapterBoss | null;
     hiddenBoss: IChapterBoss | null;
     hiddenBossRegionId: string | null;
-    plan?: IWorldPlan;
+    plan: IWorldPlan;
 }
 
 export interface IChapterRegion {
@@ -43,7 +43,6 @@ export interface IChapterRegion {
     changeShare: number;
     removedShare: number;
     level: number;
-    purpose: RegionPurpose;
     enemyCount: number;
     edge: IRegionEdge;
 }
@@ -51,24 +50,10 @@ export interface IChapterRegion {
 interface IRegionEdge {
     kind: EdgeKind;
     outward: [number, number];
+    lane: IEdgeLane | null;
 }
 
 type RegionRole = "start" | "route" | "side" | "boss";
-
-export type RegionPurpose =
-    | "start"
-    | "fight"
-    | "elite"
-    | "shrine"
-    | "lookout"
-    | "approach"
-    | "blockedPath"
-    | "storySpot"
-    | "dangerCrossing"
-    | "puzzle"
-    | "secretPath"
-    | "chase"
-    | "boss";
 
 export type EdgeKind = "layered" | "overlook" | "guarded";
 
@@ -114,6 +99,7 @@ export type CheckKind =
     | "overlap"
     | "levels"
     | "built"
+    | "guards"
     | "opening";
 
 export type RepairStep =
@@ -224,7 +210,7 @@ export interface IEraSignals {
 export interface IPlannedLink {
     fromRegionId: string;
     toRegionId: string;
-    corridorWidth: number;
+    laneWidth: number;
 }
 
 export interface IChapterBoss {
@@ -261,10 +247,6 @@ export interface IErrorResponse {
 export interface IChapterTier {
     upperBound: number;
     chapterCount: number;
-}
-
-export interface IChapterArcEntry {
-    title: string;
 }
 
 export interface IGithubCommit {

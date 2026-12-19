@@ -84,7 +84,7 @@ export interface IRockSurface {
     snowAmount: number;
 }
 
-export interface IFarHillsStyle {
+export interface ISkylineStyle {
     sharpness: number;
     heightScale: number;
 }
@@ -93,7 +93,7 @@ export interface IThemeEnvironment {
     sky: ISkyGradient;
     lighting: IThemeLighting;
     atmosphere: IThemeAtmosphere;
-    farHills: IFarHillsStyle;
+    skyline: ISkylineStyle;
     terrain: ITerrainProfile;
     water: IWaterProfile;
     rockSurface: IRockSurface;
@@ -253,7 +253,12 @@ export interface IThemeSound {
     cues: Partial<Record<keyof GameEventMap, string>>;
 }
 
-export interface IThemeConfig {
+export interface IThemeRecipes {
+    scenes: IThemeScenes;
+    concepts: readonly IConcept[];
+}
+
+export interface IBiomeTheme {
     zones: IThemeZones;
     trees: IThemeTrees;
     rocks: IThemeRocks;
@@ -262,12 +267,14 @@ export interface IThemeConfig {
     eraFit: IEraFit;
     landform: IThemeLandform;
     border: IThemeBorder;
-    scenes: IThemeScenes;
-    concepts: readonly IConcept[];
+    recipes: () => Promise<IThemeRecipes>;
     life: readonly LifeEffectId[];
     beacon: AnchoredEffectId;
     sound: IThemeSound;
-    extraPreloadModelPaths?: string[];
+}
+
+export interface IThemeConfig extends IBiomeTheme {
+    extraPreloadModelPaths: readonly string[];
 }
 
 interface ISoilTint extends ISeasonTint {

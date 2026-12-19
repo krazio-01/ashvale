@@ -1,10 +1,13 @@
-import { degreesToRadians, metresToUnits, range } from "@/lib/helpers";
+import { MOTOR_BASE_TUNING } from "@/constants/physics";
+import { metresToUnits } from "@/constants/world";
+import { degreesToRadians, range } from "@/lib/helpers";
 import type {
     IVitalsSpec,
     ArchetypeId,
     IEnemyAttack,
     IEnemyArchetype,
     IWanderTuning,
+    ILookProfile,
     EnemyArchetype,
 } from "@/types/combat";
 import {
@@ -20,25 +23,13 @@ import {
 import { CREATURE_MODELS, GAIT_SPEED_PER_HEIGHT } from "@/constants/characters";
 import { WEAPONS } from "@/constants/combat";
 import type { MotorTuning } from "@/types/physics";
+import type { RegionCue } from "@/types/realm";
+import type { IPreference } from "@/types/themes";
 import { ENEMY_NAMES } from "@/constants/strings";
 
 export const ENEMY_ARCHETYPES = ["sentinel", "wraith", "golem", "gremlin"] as const;
 
-export const REGION_ARCHETYPES: {
-    rules: readonly { directoryPattern: RegExp; archetype: EnemyArchetype }[];
-    fallback: EnemyArchetype;
-} = {
-    rules: [
-        { directoryPattern: /^(__tests__|tests?|specs?|e2e)$/i, archetype: "wraith" },
-        { directoryPattern: /^(dist|build|out|\.next|target|bin)$/i, archetype: "golem" },
-        { directoryPattern: /^(\.github|\.vscode|\.circleci|scripts|ci)$/i, archetype: "gremlin" },
-    ],
-    fallback: "sentinel",
-};
-
 export const SPAWNING = {
-    filesPerEnemy: 8,
-    maximumEnemiesPerRegion: 4,
     spawnClearanceBuffer: metresToUnits(0.15),
     playerSpawnHeight: 2,
 };
@@ -51,37 +42,36 @@ const BODY_SIZES = {
     boss: { height: metresToUnits(3), radius: metresToUnits(0.85) },
 };
 
+const CAMP_RADIUS = metresToUnits(3.2);
+
 export const ENEMY_PLACEMENT = {
     campProbability: 0.7,
     smallestCamp: 2,
     largestCamp: 3,
-    campRadius: metresToUnits(3.2),
+    campRadius: CAMP_RADIUS,
+    stairApronDepth: CAMP_RADIUS * 2,
     minimumMemberSpacing: metresToUnits(2.2),
     minimumCampSpacing: metresToUnits(8),
     regionEdgeMargin: metresToUnits(4),
     maximumSteepness: 0.6,
-    playerSpawnClearance: metresToUnits(12),
-    spawnClearanceRegionFraction: 0.5,
     propClearanceRadius: BODY_SIZES.golem.radius + metresToUnits(0.3),
-    samplingAttempts: 12,
+    samplingAttempts: 36,
     facingJitter: degreesToRadians(25),
     dominantArchetypeShare: 0.6,
 };
 
-const ENEMY_ACCELERATION = 18;
+const ENEMY_GROUND_RESPONSE = 18;
 
 export const ENEMY_MOVEMENT = {
     turnSmoothing: 8,
     motor: {
-        colliderOffset: 0.02,
+        ...MOTOR_BASE_TUNING,
         maxSlopeClimbAngle: degreesToRadians(50),
         minSlopeSlideAngle: degreesToRadians(40),
         autostepMaxHeight: metresToUnits(0.3),
         autostepMinWidth: metresToUnits(0.2),
         snapToGroundDistance: metresToUnits(0.25),
-        terminalVelocity: -45,
-        groundAcceleration: ENEMY_ACCELERATION,
-        airAcceleration: ENEMY_ACCELERATION * 0.5,
+        groundResponse: ENEMY_GROUND_RESPONSE,
     } satisfies MotorTuning,
 };
 
@@ -101,7 +91,7 @@ export const OBSTACLE_PROBE = {
 };
 
 export const AWARENESS = {
-    sightGainPerSecond: 1.6,
+    sightGainPerSecond: 0.7,
     searchingSightGainMultiplier: 2.5,
     noiseImpulse: 0.35,
     alarmLoudness: 0.7,
@@ -125,11 +115,35 @@ export const SIGHT = {
     proximitySenseRange: metresToUnits(1.8),
     proximitySenseStrength: 0.3,
     crouchedVisibility: 0.5,
+    upwardFade: range(degreesToRadians(20), degreesToRadians(50)),
     lineOfSightInterval: 1 / 8,
 };
 
+const CAMP_PREFERENCES: Record<EnemyArchetype, readonly IPreference<RegionCue>[]> = {
+    sentinel: [
+        { cue: "depth", target: 0.5, weight: 1 },
+        { cue: "sizeRatio", target: 0.5, weight: 0.5 },
+    ],
+    wraith: [
+        { cue: "changeShare", target: 1, weight: 1 },
+        { cue: "depth", target: 1, weight: 0.5 },
+    ],
+    golem: [
+        { cue: "sizeRatio", target: 1, weight: 1 },
+        { cue: "changeShare", target: 0, weight: 0.5 },
+    ],
+    gremlin: [
+        { cue: "sizeRatio", target: 0, weight: 1 },
+        { cue: "depth", target: 0, weight: 0.5 },
+    ],
+};
+
+export const ENCOUNTERS = {
+    safeRadius: Math.max(SIGHT.nearRange, AWARENESS.alarmRadius),
+    campPreferences: CAMP_PREFERENCES,
+};
+
 export const HEARING = {
-    footstepIntervalSeconds: 0.4,
     footstepRadius: { still: 0, crouch: 0, walk: metresToUnits(3.5), sprint: metresToUnits(10) },
     combatRadius: metresToUnits(12),
     deathCryRadius: metresToUnits(6),
@@ -143,9 +157,17 @@ export const PATROL: IWanderTuning = {
 };
 
 export const LOOK_AROUND = {
-    glanceSeconds: range(1.4, 2.8),
-    maxTurn: degreesToRadians(80),
-};
+    roaming: {
+        restSeconds: range(1, 2),
+        glanceSeconds: range(1.4, 2.8),
+        maxTurn: degreesToRadians(60),
+    },
+    holding: {
+        restSeconds: range(6, 10),
+        glanceSeconds: range(1.5, 2.5),
+        maxTurn: degreesToRadians(35),
+    },
+} satisfies Record<string, ILookProfile>;
 
 export const INVESTIGATE = {
     hesitateSeconds: 0.8,
@@ -251,8 +273,10 @@ export const ARCHETYPES: Readonly<Record<ArchetypeId, IEnemyArchetype>> = {
         counterAttackMove: SENTINEL_MOVE_IDS.slashA,
         ...movementSpeedsFor(BODY_SIZES.sentinel.height, 1),
         wanderRadius: metresToUnits(4),
+        look: LOOK_AROUND.roaming,
         counterKillable: true,
         alwaysAware: false,
+        rank: "ordinary",
     },
     golem: {
         label: ENEMY_NAMES.golem,
@@ -276,8 +300,10 @@ export const ARCHETYPES: Readonly<Record<ArchetypeId, IEnemyArchetype>> = {
         counterAttackMove: GOLEM_MOVE_IDS.backhand,
         ...movementSpeedsFor(BODY_SIZES.golem.height, 0.8),
         wanderRadius: metresToUnits(1.5),
+        look: LOOK_AROUND.roaming,
         counterKillable: false,
         alwaysAware: false,
+        rank: "ordinary",
     },
     gremlin: {
         label: ENEMY_NAMES.gremlin,
@@ -314,8 +340,10 @@ export const ARCHETYPES: Readonly<Record<ArchetypeId, IEnemyArchetype>> = {
         counterAttackMove: GREMLIN_MOVE_IDS.jab,
         ...movementSpeedsFor(BODY_SIZES.gremlin.height, 1.2),
         wanderRadius: metresToUnits(5),
+        look: LOOK_AROUND.roaming,
         counterKillable: true,
         alwaysAware: false,
+        rank: "ordinary",
     },
     wraith: {
         label: ENEMY_NAMES.wraith,
@@ -346,8 +374,10 @@ export const ARCHETYPES: Readonly<Record<ArchetypeId, IEnemyArchetype>> = {
         counterAttackMove: WRAITH_MOVE_IDS.scratch,
         ...movementSpeedsFor(BODY_SIZES.wraith.height, 1),
         wanderRadius: metresToUnits(3),
+        look: LOOK_AROUND.roaming,
         counterKillable: true,
         alwaysAware: false,
+        rank: "ordinary",
     },
     boss: {
         label: ENEMY_NAMES.boss,
@@ -371,8 +401,10 @@ export const ARCHETYPES: Readonly<Record<ArchetypeId, IEnemyArchetype>> = {
         counterAttackMove: GOLEM_MOVE_IDS.backhand,
         ...movementSpeedsFor(BODY_SIZES.boss.height, 1),
         wanderRadius: 0,
+        look: LOOK_AROUND.roaming,
         counterKillable: false,
         alwaysAware: true,
+        rank: "boss",
     },
 };
 

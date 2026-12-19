@@ -164,6 +164,10 @@ const WALL_RUN_GROWTH_METRES = 0.75;
 
 const WALL_RUN_GROWTH_WAVELENGTH_METRES = 16;
 
+const WALL_RUN_OUTER_GROWTH_SHARE = 0.6;
+
+const WALL_RUN_OUTER_WAVELENGTH_SHARE = 0.35;
+
 const WALL_RUN_CORNER_METRES = 3;
 
 const WALL_RUN_CROWN_METRES = 0.5;
@@ -216,6 +220,8 @@ const PLAIN_STAMP_STYLE: IStampStyle = {
     opensTraversal: false,
     growthMetres: 0,
     growthWavelengthMetres: 0,
+    outerGrowthShare: 0,
+    outerWavelengthShare: 0,
     cornerMetres: 0,
     crownMetres: 0,
     relief: null,
@@ -235,6 +241,8 @@ export const STAMP_STYLE: Record<StampRole, IStampStyle> = {
         profile: "wall",
         growthMetres: -WALL_RUN_GROWTH_METRES,
         growthWavelengthMetres: WALL_RUN_GROWTH_WAVELENGTH_METRES,
+        outerGrowthShare: WALL_RUN_OUTER_GROWTH_SHARE,
+        outerWavelengthShare: WALL_RUN_OUTER_WAVELENGTH_SHARE,
         cornerMetres: WALL_RUN_CORNER_METRES,
         crownMetres: WALL_RUN_CROWN_METRES,
     },

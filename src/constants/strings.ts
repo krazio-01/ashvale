@@ -51,6 +51,8 @@ export const INTERLUDE_TEXT = {
     endingBody: (realmTitle: string) =>
         `Every era of ${realmTitle} has been walked, and every keeper has fallen.`,
     returnHint: "Click to return to the gate of realms",
+    failedTitle: "The way is blocked",
+    failedBody: "This era could not be raised. Return to the gate and try the realm again.",
 };
 
 export const PAUSE_TEXT = {
@@ -94,6 +96,8 @@ export const OPTION_TEXT = {
     normal: "Normal",
     smaa: "SMAA",
     msaa2: "MSAA 2x",
+    multiplier: (value: number) => `${value.toFixed(1)}x`,
+    degrees: (value: number) => `${value}°`,
 };
 
 export const SETTINGS_TEXT = {
@@ -198,6 +202,8 @@ export const CONTROL_TEXT = {
 
 export const HUD_TEXT = {
     framesPerSecondUnit: "FPS",
+    gpuLabel: "GPU",
+    millisecondsUnit: "ms",
     vitality: "Vitality",
     stamina: "Stamina",
     finisherPrompts: {
@@ -250,15 +256,31 @@ export const ENEMY_NAMES = {
 
 export const CHAPTER_TEXT = {
     arc: [
-        { title: "The Founding" },
-        { title: "The First Expansion" },
-        { title: "The Long Climb" },
-        { title: "The Reckoning" },
-        { title: "The Great Refactor" },
-        { title: "The Widening" },
-        { title: "The Present Day" },
+        "The Founding",
+        "The First Expansion",
+        "The Long Climb",
+        "The Reckoning",
+        "The Great Refactor",
+        "The Widening",
+        "The Present Day",
     ],
-    fallback: { title: "The Untold Era" },
+    rootRegionName: "root",
+    story: {
+        foundingSmall: (repositoryName: string, timespan: string) =>
+            `In the beginning ${repositoryName} was small enough to hold in one hand. ${timespan}.`,
+        foundingVast: (repositoryName: string, timespan: string) =>
+            `${repositoryName} was already vast when this era opened. ${timespan}.`,
+        middle: (timespan: string) => `The realm had grown, and grown uneasy. ${timespan}.`,
+        present: (timespan: string) =>
+            `This is where the realm stands now. ${timespan}, and it has not stopped.`,
+        commits: (commitCount: number) =>
+            `${commitCount} commits reshaped the land in this chapter.`,
+        bossWill: (login: string, regionId: string) =>
+            `As it closed, its will belonged to ${login}, who waits at ${regionId}.`,
+        lasted: (year: number) => `It lasted through ${year}`,
+        stretched: (startYear: number, endYear: number) =>
+            `It stretched from ${startYear} to ${endYear}`,
+    },
 };
 
 export const API_MESSAGES = {
@@ -277,6 +299,8 @@ export const ERRORS = {
     reserveLaneRadius: "reserveLane radius must be greater than zero",
     animationFrameOutsideLoop: "useAnimationFrame must be used inside AnimationFrameLoop",
     assetNotLoaded: (kind: string, path: string) => `${kind} not loaded: ${path}`,
+    objectFadeUnsupported: (materialKind: string) =>
+        `object fade needs one styled material per mesh, got ${materialKind}`,
     shaderHookMissing: (chunk: string) =>
         `three shader chunk changed, style hook missing in ${chunk}`,
     shaderHookConflict: (chunk: string) => `two shader patches replace ${chunk}`,
@@ -288,7 +312,6 @@ export const ERRORS = {
     lookBudget: (kind: string, field: string, value: number, limit: number) =>
         `${kind} look cost ${field} is ${value}, over its budget of ${limit}`,
     repositoryEmpty: "this repository has no commits yet",
-    repositoryHasNoFiles: "this repository has no files to build a realm from",
     worldPlanFailed: "the world plan failed its checks after every re-plan",
     githubCommitTotalMissing: "github would not report a commit total",
     commitPositionMissing: (position: number) => `no commit at position ${position}`,

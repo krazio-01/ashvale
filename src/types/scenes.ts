@@ -1,7 +1,7 @@
 import type { Vector2Tuple } from "three";
 import type { ModelModuleKey, ModelPath } from "@/constants/models";
 import type { AnchoredEffectId } from "@/constants/effects";
-import type { IFeatureClaim } from "@/types/realm";
+import type { FeatureKind, IFeatureClaim } from "@/types/realm";
 import type {
     PropLayer,
     OccupancyKind,
@@ -24,7 +24,6 @@ export type SceneSlotKind =
     | "bossArena"
     | "arenaBand"
     | "settled"
-    | "massifFace"
     | "spring"
     | "outflow"
     | "pool"
@@ -219,7 +218,7 @@ export interface IFieldPieceSpec {
 export interface IBoulderFacePieceSpec {
     piece: "boulderFace";
     models: readonly SceneModel[];
-    crestShare: Vector2Tuple | null;
+    crestShare: Vector2Tuple;
     footModels?: readonly SceneModel[];
 }
 
@@ -306,6 +305,7 @@ interface IScenePose {
 
 export interface IOpenRoom {
     regionId: string;
+    kind: FeatureKind;
     claim: IFeatureClaim;
     radius: number;
     cameraRoom: number;
