@@ -4,17 +4,18 @@ import {
     templateShapeCollider,
 } from "@/systems/physics/RapierWorld";
 import type { RigidBody, World as PhysicsWorld } from "@dimforge/rapier3d-compat";
-import { Camera, Group } from "three";
+import { Group, type Camera } from "three";
 import type { IModelTemplate, IPropGroup, IWorldContext, IWorldEntity } from "@/types/world";
 import type { StaticCollider } from "@/types/physics";
 import type { IGameSettings } from "@/types/ui";
-import { AssetLibrary } from "@/world/assets/AssetLibrary";
 import { store } from "@/store/store";
 import { worldTierOf } from "@/store/settingsSlice";
 import { PROP_SCATTER, PROP_LAYER_RULES, PROP_TRANSFORM_STRIDE } from "@/constants/placement";
 import { createSeededRandom, hashString, lerp } from "@/lib/helpers";
 import { freezeTransform } from "@/lib/meshes";
-import { IPoolRange, InstancePool } from "@/world/props/InstancePool";
+import type { IPoolRange, InstancePool } from "@/world/props/InstancePool";
+
+const MATRIX_SIZE = 16;
 
 type ChunkDetail = "near" | "far" | "hidden";
 
@@ -37,7 +38,7 @@ export class PropChunk implements IWorldEntity {
         footprint: IFootprintBounds
     ): Float32Array {
         const { transforms, instanceCount, footprintRadius } = group;
-        const matrices = new Float32Array(template ? instanceCount * 16 : 0);
+        const matrices = new Float32Array(template ? instanceCount * MATRIX_SIZE : 0);
         const colliderShape = group.hasCollider ? group.colliderShape : null;
         const trunkHeight = template?.trunk?.height ?? template?.height ?? 0;
         const trunkRadius = Math.min(template?.trunk?.radius ?? footprintRadius, footprintRadius);
@@ -58,13 +59,13 @@ export class PropChunk implements IWorldEntity {
 
             const halfSine = Math.sin(yaw / 2);
             const doubleSine = halfSine + halfSine;
-            const turn = Math.cos(yaw / 2) * doubleSine;
+            const turn = Math.cos(yaw / 2) * doubleSine * scale;
             const diagonal = (1 - halfSine * doubleSine) * scale;
-            const element = instance * 16;
+            const element = instance * MATRIX_SIZE;
             matrices[element] = diagonal;
-            matrices[element + 2] = -turn * scale;
+            matrices[element + 2] = -turn;
             matrices[element + 5] = scale;
-            matrices[element + 8] = turn * scale;
+            matrices[element + 8] = turn;
             matrices[element + 10] = diagonal;
             matrices[element + 12] = x;
             matrices[element + 13] = y;
@@ -108,16 +109,15 @@ export class PropChunk implements IWorldEntity {
     private readonly rigidBody: RigidBody | null;
     private pendingColliders: readonly StaticCollider[];
     private readonly nearRanges: IPoolRange[] = [];
-    private readonly farRanges: IPoolRange[] = [];
+    private readonly distantRanges: IPoolRange[] = [];
     private readonly smallRanges: IPoolRange[] = [];
-    private readonly treelineRanges: IPoolRange[] = [];
 
+    private isDisposed = false;
     private detail: ChunkDetail = "hidden";
     private showsSmall = false;
     private footprintCenterX = 0;
     private footprintCenterZ = 0;
     private footprintReach = 0;
-    private nearDistance = Infinity;
     private readonly nearEnterSquared: number;
     private readonly nearKeepSquared: number;
     private readonly smallEnterSquared: number;
@@ -127,8 +127,7 @@ export class PropChunk implements IWorldEntity {
         context: IWorldContext,
         camera: Camera,
         groups: IPropGroup[],
-        private readonly nearPool: InstancePool,
-        private readonly farPool: InstancePool
+        private readonly pool: InstancePool
     ) {
         this.camera = camera;
         this.physicsWorld = context.physicsWorld;
@@ -143,40 +142,34 @@ export class PropChunk implements IWorldEntity {
         for (const group of groups) {
             if (group.instanceCount === 0) continue;
 
-            const template = context.assetLibrary.getTemplate(group.modelPath);
+            const chain = context.assetLibrary.chainOf(group.modelPath);
+            const template = chain.length > 0 ? chain[0] : null;
             const matrices = PropChunk.placeInstances(group, template, colliders, footprint);
             if (!template) continue;
 
             if (group.isSmall && !group.isTreeline) {
-                this.smallRanges.push(nearPool.register(template, matrices, false));
+                this.smallRanges.push(pool.register(chain, matrices, false, null));
                 continue;
             }
 
-            const farPath = AssetLibrary.entryOf(group.modelPath)?.far;
-            const farTemplate = farPath ? context.assetLibrary.getTemplate(farPath) : null;
-            if (group.isTreeline)
-                this.treelineRanges.push(
-                    farPool.register(farTemplate ?? template, matrices, false)
-                );
-            else {
-                this.nearRanges.push(
-                    nearPool.register(template, matrices, PROP_LAYER_RULES[group.layer].castsShadow)
-                );
-                if (farTemplate)
-                    this.farRanges.push(farPool.register(farTemplate, matrices, false));
-            }
+            const castsShadow = group.isTreeline
+                ? false
+                : PROP_LAYER_RULES[group.layer].castsShadow;
+            const range = pool.register(chain, matrices, castsShadow, null);
+            if (chain.length > 1 || group.isTreeline) this.distantRanges.push(range);
+            else this.nearRanges.push(range);
         }
 
         this.pendingColliders = colliders;
         this.rigidBody = colliders.length ? createStaticBody(this.physicsWorld) : null;
         freezeTransform(this.sceneObject);
 
-        this.settleFootprint(footprint);
+        const nearDistance = this.settleFootprint(footprint);
         const { deactivationMargin, smallProps } = PROP_SCATTER;
-        const nearKeep = this.nearDistance + deactivationMargin;
+        const nearKeep = nearDistance + deactivationMargin;
         const smallEnter = smallProps.viewDistance + this.footprintReach;
         const smallKeep = smallEnter + deactivationMargin;
-        this.nearEnterSquared = this.nearDistance * this.nearDistance;
+        this.nearEnterSquared = nearDistance * nearDistance;
         this.nearKeepSquared = nearKeep * nearKeep;
         this.smallEnterSquared = smallEnter * smallEnter;
         this.smallKeepSquared = smallKeep * smallKeep;
@@ -184,14 +177,20 @@ export class PropChunk implements IWorldEntity {
     }
 
     *attachColliders(): Generator<void> {
+        if (this.isDisposed || !this.rigidBody || this.pendingColliders.length === 0) return;
         const colliders = this.pendingColliders;
         this.pendingColliders = [];
-        if (!this.rigidBody) return;
-        yield* addStaticColliderSteps(this.physicsWorld, this.rigidBody, colliders);
+        for (const step of addStaticColliderSteps(this.physicsWorld, this.rigidBody, colliders)) {
+            yield step;
+            if (this.isDisposed) return;
+        }
         this.physicsWorld.step();
     }
 
     update(): void {
+        if (this.isDisposed) return;
+        if (!this.nearRanges.length && !this.distantRanges.length && !this.smallRanges.length)
+            return;
         const cameraElements = this.camera.matrixWorld.elements;
         const offsetX = cameraElements[12] - this.footprintCenterX;
         const offsetZ = cameraElements[14] - this.footprintCenterZ;
@@ -212,12 +211,18 @@ export class PropChunk implements IWorldEntity {
     }
 
     dispose(): void {
-        if (this.rigidBody) this.physicsWorld.removeRigidBody(this.rigidBody);
+        if (this.isDisposed) return;
+        this.isDisposed = true;
+        this.pendingColliders = [];
         this.showDetail("hidden", false);
+        this.nearRanges.length = 0;
+        this.distantRanges.length = 0;
+        this.smallRanges.length = 0;
+        if (this.rigidBody) this.physicsWorld.removeRigidBody(this.rigidBody);
     }
 
     private distantDetail(distanceSquared: number): ChunkDetail {
-        if (!this.farRanges.length && !this.treelineRanges.length) return "hidden";
+        if (!this.distantRanges.length) return "hidden";
         const settings = store.getState().settings.values;
         if (settings !== PropChunk.farTreeSettings) {
             PropChunk.farTreeSettings = settings;
@@ -232,20 +237,20 @@ export class PropChunk implements IWorldEntity {
 
     private showDetail(detail: ChunkDetail, showsSmall: boolean): void {
         const previous = this.detail;
+        const isNear = detail === "near";
+        const isVisible = detail !== "hidden";
         if (showsSmall !== this.showsSmall)
-            for (const range of this.smallRanges) this.nearPool.show(range, showsSmall);
-        if ((detail === "near") !== (previous === "near"))
-            for (const range of this.nearRanges) this.nearPool.show(range, detail === "near");
-        if ((detail === "far") !== (previous === "far"))
-            for (const range of this.farRanges) this.farPool.show(range, detail === "far");
-        if ((detail === "hidden") !== (previous === "hidden"))
-            for (const range of this.treelineRanges) this.farPool.show(range, detail !== "hidden");
+            for (const range of this.smallRanges) this.pool.show(range, showsSmall, true);
+        if (isNear !== (previous === "near"))
+            for (const range of this.nearRanges) this.pool.show(range, isNear, true);
+        if (isVisible !== (previous !== "hidden"))
+            for (const range of this.distantRanges) this.pool.show(range, isVisible, true);
         this.detail = detail;
         this.showsSmall = showsSmall;
     }
 
-    private settleFootprint({ minimumX, maximumX, minimumZ, maximumZ }: IFootprintBounds): void {
-        if (minimumX > maximumX) return;
+    private settleFootprint({ minimumX, maximumX, minimumZ, maximumZ }: IFootprintBounds): number {
+        if (minimumX > maximumX) return Infinity;
 
         this.footprintCenterX = (minimumX + maximumX) / 2;
         this.footprintCenterZ = (minimumZ + maximumZ) / 2;
@@ -255,13 +260,14 @@ export class PropChunk implements IWorldEntity {
             `${this.footprintCenterX.toFixed(1)},${this.footprintCenterZ.toFixed(1)}`
         );
         const jitterRatio = createSeededRandom(jitterSeed)();
-        this.nearDistance =
+        return (
             PROP_SCATTER.activationRadius *
                 lerp(
                     1 - PROP_SCATTER.activationJitter,
                     1 + PROP_SCATTER.activationJitter,
                     jitterRatio
                 ) +
-            this.footprintReach;
+            this.footprintReach
+        );
     }
 }

@@ -1,79 +1,130 @@
 import {
+    BufferGeometry,
     Camera,
-    DirectionalLight,
     DynamicDrawUsage,
     Frustum,
     Group,
     InstancedBufferAttribute,
     InstancedMesh,
     Matrix4,
-    Object3D,
+    Scene,
     Sphere,
+    Vector2,
+    WebGLRenderer,
 } from "three";
-import type { IModelPart, IModelTemplate, IWorldEntity } from "@/types/world";
-import { freezeTransform } from "@/lib/meshes";
+import type { IUniform, Material } from "three";
+import type { IModelPart, IModelTemplate, IWorldEntity, LodChain } from "@/types/world";
+import { FAR_MESH_LEVEL, LOD_DISTANCES, PROP_SCATTER, TRANSITION } from "@/constants/placement";
+import { LOD_REFERENCE_FOCAL_PIXELS } from "@/constants/ui";
+import { metresToUnits, SHARED_MATERIAL_RENDER_ORDER } from "@/constants/world";
+import { clamp, emptyArray, focalPixelsOf } from "@/lib/helpers";
+import { COLOR_SIZE, freezeTransform, templateTriangleCount } from "@/lib/meshes";
+import { FADE_ATTRIBUTE, FADE_DIRECTION } from "@/shaders/materialPatches";
+import { worldTierOf } from "@/store/settingsSlice";
+import { store } from "@/store/store";
+import { MaterialLibrary } from "@/world/assets/MaterialLibrary";
+import { ShadowLight } from "@/world/ShadowLight";
 
 const MATRIX_SIZE = 16;
 const BOUNDS_STRIDE = 4;
 const MIN_CAPACITY = 8;
 const UNSET_SOURCE = 0xffffffff;
-const NO_BOUNDS = new Float32Array(0);
+const MIXED_LEVEL = -1;
+const FADE_STATE_SIZE = 2;
+const NOT_DRAWN = 0xff;
+const NO_FADE = 0xfe;
 
 const OUTSIDE = -1;
 const INTERSECTING = 0;
 const INSIDE = 1;
 
 export interface IPoolRange {
-    readonly entry: IPoolEntry;
+    readonly slices: readonly IRangeSlice[];
     readonly matrices: Float32Array;
+    readonly colors: Float32Array | null;
     readonly bounds: Float32Array;
     readonly sphere: Sphere;
-    readonly start: number;
+    readonly levels: Uint8Array;
+    readonly transition: IRangeTransition | null;
+    uniformLevel: number;
     visible: boolean;
+    casting: boolean;
+}
+
+interface IRangeTransition {
+    readonly shown: Uint8Array;
+    readonly fadeFrom: Uint8Array;
+    readonly fadeStart: Float32Array;
+    shownUniform: number;
+    activeFades: number;
+    deferred: number;
+    appearing: boolean;
+    disappearing: boolean;
+}
+
+interface IRangeSlice {
+    readonly entry: IPoolEntry;
+    readonly start: number;
 }
 
 interface IPoolEntry {
     readonly template: IModelTemplate;
     readonly castsShadow: boolean;
-    readonly ranges: IPoolRange[];
+    readonly isTinted: boolean;
+    readonly triangles: number;
     batches: IPoolBatch[];
+    fading: IPoolBatch | null;
     capacity: number;
     total: number;
-    isDirty: boolean;
 }
 
 interface IPoolBatch {
     readonly meshes: PooledInstancedMesh[];
     readonly matrices: Float32Array;
+    readonly colors: Float32Array | null;
     readonly sources: Uint32Array;
+    readonly fadeState: Float32Array | null;
+    readonly fadeAttribute: InstancedBufferAttribute | null;
     count: number;
     firstChanged: number;
     lastChanged: number;
 }
 
 class PooledInstancedMesh extends InstancedMesh {
+    declare instanceColor: InstancedBufferAttribute;
+
     constructor(
         part: IModelPart,
         instanceMatrix: InstancedBufferAttribute,
-        castsShadow: boolean,
-        readonly entry: IPoolEntry
+        instanceColor: InstancedBufferAttribute,
+        castsShadow: boolean
     ) {
         super(part.geometry, part.material, 0);
         this.instanceMatrix = instanceMatrix;
+        this.instanceColor = instanceColor;
         this.count = instanceMatrix.count;
         this.receiveShadow = true;
         this.castShadow = castsShadow;
         this.frustumCulled = false;
         this.matrixAutoUpdate = false;
         this.matrixWorldAutoUpdate = false;
+        if (PooledInstancedMesh.hasSharedMaterial(part.material))
+            this.renderOrder = SHARED_MATERIAL_RENDER_ORDER;
+    }
+
+    private static hasSharedMaterial(material: IModelPart["material"]): boolean {
+        return Array.isArray(material)
+            ? material.some((item) => MaterialLibrary.sharedMaterialOf(item) !== null)
+            : MaterialLibrary.sharedMaterialOf(material) !== null;
     }
 }
 
 export class InstancePool implements IWorldEntity {
     private static readonly frustum = new Frustum();
-    private static readonly shadowFrustum = new Frustum();
     private static readonly viewProjection = new Matrix4();
     private static readonly instanceSphere = new Sphere();
+    private static readonly bufferSize = new Vector2();
+    private static largestRadius = 0;
 
     private static classifyBounds(
         planes: Frustum["planes"],
@@ -104,15 +155,14 @@ export class InstancePool implements IWorldEntity {
         bounds: Float32Array,
         offset: number
     ): boolean {
-        return (
-            InstancePool.classifyBounds(
-                planes,
-                bounds[offset],
-                bounds[offset + 1],
-                bounds[offset + 2],
-                bounds[offset + 3]
-            ) !== OUTSIDE
-        );
+        const x = bounds[offset];
+        const y = bounds[offset + 1];
+        const z = bounds[offset + 2];
+        const radius = bounds[offset + 3];
+        if (radius < 0) return false;
+        for (const { normal, constant } of planes)
+            if (normal.x * x + normal.y * y + normal.z * z + constant < -radius) return false;
+        return true;
     }
 
     private static measureBounds(
@@ -184,6 +234,7 @@ export class InstancePool implements IWorldEntity {
             bounds[boundsOffset + 1] = y;
             bounds[boundsOffset + 2] = z;
             bounds[boundsOffset + 3] = radius;
+            if (radius > InstancePool.largestRadius) InstancePool.largestRadius = radius;
             instanceSphere.center.set(
                 bounds[boundsOffset],
                 bounds[boundsOffset + 1],
@@ -198,6 +249,7 @@ export class InstancePool implements IWorldEntity {
     private static appendRun(
         batch: IPoolBatch,
         matrices: Float32Array,
+        colors: Float32Array | null,
         sourceStart: number,
         runStart: number,
         runEnd: number
@@ -217,284 +269,779 @@ export class InstancePool implements IWorldEntity {
         }
         if (unchanged === length) return;
 
+        let changedEnd = length;
+        while (
+            changedEnd > unchanged + 1 &&
+            sources[slot + changedEnd - 1] === sourceStart + runStart + changedEnd - 1
+        )
+            changedEnd -= 1;
+
         const firstChanged = slot + unchanged;
+        const sourceEnd = runStart + changedEnd;
         batch.matrices.set(
-            matrices.subarray((runStart + unchanged) * MATRIX_SIZE, runEnd * MATRIX_SIZE),
+            matrices.subarray((runStart + unchanged) * MATRIX_SIZE, sourceEnd * MATRIX_SIZE),
             firstChanged * MATRIX_SIZE
         );
-        for (let i = unchanged; i < length; i += 1) {
-            sources[slot + i] = sourceStart + runStart + i;
+        if (batch.colors && colors) {
+            batch.colors.set(
+                colors.subarray((runStart + unchanged) * COLOR_SIZE, sourceEnd * COLOR_SIZE),
+                firstChanged * COLOR_SIZE
+            );
         }
+        for (let index = unchanged; index < changedEnd; index += 1)
+            sources[slot + index] = sourceStart + runStart + index;
         if (batch.firstChanged < 0) batch.firstChanged = firstChanged;
-        batch.lastChanged = slot + length - 1;
+        batch.lastChanged = slot + changedEnd - 1;
+    }
+
+    private static createTransition(count: number): IRangeTransition {
+        return {
+            shown: new Uint8Array(count).fill(NOT_DRAWN),
+            fadeFrom: new Uint8Array(count).fill(NO_FADE),
+            fadeStart: new Float32Array(count),
+            shownUniform: NOT_DRAWN,
+            activeFades: 0,
+            deferred: 0,
+            appearing: false,
+            disappearing: false,
+        };
+    }
+
+    private static resetTransition(transition: IRangeTransition): void {
+        if (transition.shownUniform === NOT_DRAWN && transition.activeFades === 0) return;
+        transition.shown.fill(NOT_DRAWN);
+        transition.fadeFrom.fill(NO_FADE);
+        transition.shownUniform = NOT_DRAWN;
+        transition.activeFades = 0;
+    }
+
+    private static endFade(transition: IRangeTransition, index: number): void {
+        if (transition.fadeFrom[index] === NO_FADE) return;
+        transition.fadeFrom[index] = NO_FADE;
+        transition.activeFades -= 1;
+    }
+
+    private static writeFading(
+        batch: IPoolBatch,
+        range: IPoolRange,
+        index: number,
+        startTime: number,
+        direction: number
+    ): void {
+        const slot = batch.count;
+        batch.count += 1;
+        const matrixSource = index * MATRIX_SIZE;
+        const matrixTarget = slot * MATRIX_SIZE;
+        for (let element = 0; element < MATRIX_SIZE; element += 1)
+            batch.matrices[matrixTarget + element] = range.matrices[matrixSource + element];
+        if (batch.colors && range.colors) {
+            const colorSource = index * COLOR_SIZE;
+            const colorTarget = slot * COLOR_SIZE;
+            for (let element = 0; element < COLOR_SIZE; element += 1)
+                batch.colors[colorTarget + element] = range.colors[colorSource + element];
+        }
+        if (batch.fadeState) {
+            batch.fadeState[slot * FADE_STATE_SIZE] = startTime;
+            batch.fadeState[slot * FADE_STATE_SIZE + 1] = direction;
+        }
+        batch.firstChanged = 0;
+        batch.lastChanged = slot;
+    }
+
+    private static resetBatch(batch: IPoolBatch): void {
+        batch.count = 0;
+        batch.firstChanged = -1;
+        batch.lastChanged = -1;
+    }
+
+    private static isFadeCopy(source: Material | Material[], copy: Material | Material[]): boolean {
+        return Array.isArray(source) && Array.isArray(copy)
+            ? source.every((material, index) => material !== copy[index])
+            : source !== copy;
+    }
+
+    private static fadeGeometryOf(
+        source: BufferGeometry,
+        fadeAttribute: InstancedBufferAttribute
+    ): BufferGeometry {
+        const geometry = new BufferGeometry();
+        geometry.setIndex(source.index);
+        for (const [name, attribute] of Object.entries(source.attributes))
+            geometry.setAttribute(name, attribute);
+        geometry.morphAttributes = source.morphAttributes;
+        geometry.morphTargetsRelative = source.morphTargetsRelative;
+        for (const { start, count, materialIndex } of source.groups)
+            geometry.addGroup(start, count, materialIndex);
+        geometry.drawRange.start = source.drawRange.start;
+        geometry.drawRange.count = source.drawRange.count;
+        geometry.setAttribute(FADE_ATTRIBUTE, fadeAttribute);
+        return geometry;
+    }
+
+    private static disposeBatch(batch: IPoolBatch): void {
+        for (const mesh of batch.meshes) {
+            if (batch.fadeAttribute) {
+                const { geometry } = mesh;
+                for (const name of Object.keys(geometry.attributes))
+                    if (name !== FADE_ATTRIBUTE) geometry.deleteAttribute(name);
+                geometry.setIndex(null);
+                geometry.morphAttributes = {};
+                geometry.dispose();
+            }
+            mesh.dispose();
+        }
     }
 
     readonly sceneObject = new Group();
+    readonly casters = new Scene();
 
-    private readonly entries = new Map<IModelTemplate, Map<boolean, IPoolEntry>>();
+    private readonly entries = new Map<IModelTemplate, (IPoolEntry | undefined)[]>();
     private readonly orderedEntries: IPoolEntry[] = [];
+    private readonly ranges: IPoolRange[] = [];
+    private readonly pendingRanges: IPoolRange[] = [];
     private readonly lastCameraWorld = new Matrix4();
     private readonly lastProjection = new Matrix4();
+    private readonly switchDown = new Float64Array(LOD_DISTANCES.length);
+    private readonly switchUp = new Float64Array(LOD_DISTANCES.length);
+    private readonly switchDownSquared = new Float64Array(LOD_DISTANCES.length);
+    private readonly switchUpSquared = new Float64Array(LOD_DISTANCES.length);
+    private screenShare = 0;
     private hasNewEntries = false;
     private hasDirtyEntries = false;
-    private hasShadowCasters = false;
-    private shadowLight: DirectionalLight | null = null;
+    private shadowCasterVersion = 0;
+    private casterHeight = 0;
+    private shadowLight: ShadowLight | null = null;
+    private readonly fadesEnabled = TRANSITION.fadeSeconds > 0;
+    private readonly clock: IUniform<number>;
+    private readonly fadeSeconds: IUniform<number>;
+    private fadesAllowed = false;
+    private hasPackedView = false;
+    private fadeNow = 0;
+    private fadeBudgetLeft = 0;
+    private nextFadeEnd = 0;
+    private poolTriangles = 0;
 
     constructor(
         name: string,
         private readonly camera: Camera,
-        private readonly cullsEachInstance: boolean
+        private readonly renderer: WebGLRenderer,
+        private readonly materialLibrary: MaterialLibrary
     ) {
+        this.clock = materialLibrary.worldEnvironment.uniforms.time;
+        this.fadeSeconds = materialLibrary.worldEnvironment.uniforms.transitionSeconds;
         this.sceneObject.name = name;
         freezeTransform(this.sceneObject);
+        this.casters.visible = false;
+        freezeTransform(this.casters);
+        this.sceneObject.add(this.casters);
     }
 
-    register(template: IModelTemplate, matrices: Float32Array, castsShadow: boolean): IPoolRange {
-        let byShadow = this.entries.get(template);
-        if (!byShadow) {
-            byShadow = new Map<boolean, IPoolEntry>();
-            this.entries.set(template, byShadow);
+    get casterVersion(): number {
+        return this.shadowCasterVersion;
+    }
+
+    get tallestCaster(): number {
+        return this.casterHeight;
+    }
+
+    register(
+        chain: LodChain,
+        matrices: Float32Array,
+        castsShadow: boolean,
+        colors: Float32Array | null
+    ): IPoolRange {
+        const isTinted = colors !== null;
+        const count = matrices.length / MATRIX_SIZE;
+        const slices = chain.map((template) => {
+            const entry = this.entryOf(template, castsShadow, isTinted);
+            const slice = { entry, start: entry.total };
+            entry.total += count;
+            return slice;
+        });
+        const sphere = new Sphere();
+        InstancePool.largestRadius = 0;
+        const bounds = InstancePool.measureBounds(chain[0], matrices, sphere);
+        if (castsShadow)
+            this.casterHeight = Math.max(this.casterHeight, 2 * InstancePool.largestRadius);
+        const range: IPoolRange = {
+            slices,
+            matrices,
+            colors,
+            bounds,
+            sphere,
+            levels: new Uint8Array(count),
+            transition: this.fadesEnabled ? InstancePool.createTransition(count) : null,
+            uniformLevel: MIXED_LEVEL,
+            visible: false,
+            casting: false,
+        };
+        this.ranges.push(range);
+        this.hasDirtyEntries = true;
+        return range;
+    }
+
+    show(range: IPoolRange, visible: boolean, fades = false): void {
+        if (range.visible === visible) return;
+        range.visible = visible;
+        this.hasDirtyEntries = true;
+        const { transition } = range;
+        if (fades && transition) {
+            transition.appearing = visible;
+            transition.disappearing = !visible;
+            return;
         }
-        let entry = byShadow.get(castsShadow);
+        range.casting = visible;
+        if (transition) {
+            transition.appearing = false;
+            transition.disappearing = false;
+            if (!visible) InstancePool.resetTransition(transition);
+        }
+        this.refreshShadow(range);
+    }
+
+    syncToCamera(): void {
+        if (!this.shadowLight?.parent) this.attachToShadowLight();
+        const levelsChanged = this.updateSwitchDistances();
+        const { camera } = this;
+        const hasCameraMoved =
+            !this.lastCameraWorld.equals(camera.matrixWorld) ||
+            !this.lastProjection.equals(camera.projectionMatrix);
+        const isFadeEnding = this.nextFadeEnd > 0 && this.clock.value >= this.nextFadeEnd;
+        if (!levelsChanged && !hasCameraMoved && !this.hasDirtyEntries && !isFadeEnding) return;
+        this.hasDirtyEntries = false;
+
+        const { elements } = camera.matrixWorld;
+        const travelX = elements[12] - this.lastCameraWorld.elements[12];
+        const travelY = elements[13] - this.lastCameraWorld.elements[13];
+        const travelZ = elements[14] - this.lastCameraWorld.elements[14];
+        this.fadesAllowed =
+            this.fadesEnabled &&
+            this.hasPackedView &&
+            !levelsChanged &&
+            travelX * travelX + travelY * travelY + travelZ * travelZ <=
+                PROP_SCATTER.deactivationMargin * PROP_SCATTER.deactivationMargin;
+        this.hasPackedView = true;
+        this.lastCameraWorld.copy(camera.matrixWorld);
+        this.lastProjection.copy(camera.projectionMatrix);
+        InstancePool.viewProjection.multiplyMatrices(
+            camera.projectionMatrix,
+            camera.matrixWorldInverse
+        );
+        InstancePool.frustum.setFromProjectionMatrix(InstancePool.viewProjection);
+        this.pack(InstancePool.frustum, viewBatchOf, false);
+    }
+
+    packCasters(frustum: Frustum): void {
+        this.pack(frustum, casterBatchOf, true);
+    }
+
+    dispose(): void {
+        for (const entry of this.orderedEntries) {
+            for (const batch of entry.batches) InstancePool.disposeBatch(batch);
+            if (entry.fading) InstancePool.disposeBatch(entry.fading);
+        }
+        this.entries.clear();
+        this.orderedEntries.length = 0;
+        this.ranges.length = 0;
+        this.sceneObject.clear();
+        this.hasNewEntries = false;
+        this.hasDirtyEntries = false;
+        this.shadowLight?.clearStaticCasters(this);
+        this.shadowLight = null;
+    }
+
+    private static flush(batch: IPoolBatch): void {
+        const firstMesh = batch.meshes[0];
+        if (!firstMesh) return;
+        if (batch.firstChanged >= 0) {
+            const changed = batch.lastChanged - batch.firstChanged + 1;
+            firstMesh.instanceMatrix.addUpdateRange(
+                batch.firstChanged * MATRIX_SIZE,
+                changed * MATRIX_SIZE
+            );
+            firstMesh.instanceMatrix.needsUpdate = true;
+            if (batch.colors) {
+                firstMesh.instanceColor.addUpdateRange(
+                    batch.firstChanged * COLOR_SIZE,
+                    changed * COLOR_SIZE
+                );
+                firstMesh.instanceColor.needsUpdate = true;
+            }
+            if (batch.fadeAttribute) {
+                batch.fadeAttribute.addUpdateRange(
+                    batch.firstChanged * FADE_STATE_SIZE,
+                    changed * FADE_STATE_SIZE
+                );
+                batch.fadeAttribute.needsUpdate = true;
+            }
+        }
+        for (const mesh of batch.meshes) {
+            mesh.count = batch.count;
+            mesh.visible = batch.count > 0;
+        }
+    }
+
+    private pack(
+        frustum: Frustum,
+        batchOf: (entry: IPoolEntry) => IPoolBatch,
+        castersOnly: boolean
+    ): void {
+        if (this.hasNewEntries) {
+            this.hasNewEntries = false;
+            this.orderedEntries.length = 0;
+            for (const variants of this.entries.values()) {
+                for (const entry of variants) if (entry) this.orderedEntries.push(entry);
+            }
+        }
+
+        const isFading = !castersOnly && this.fadesEnabled;
+        if (isFading) {
+            this.fadeNow = this.clock.value;
+            this.fadeBudgetLeft = TRANSITION.fadeBudget * this.poolTriangles;
+            this.nextFadeEnd = 0;
+        }
+        for (const entry of this.orderedEntries) {
+            if (entry.total === 0 || (castersOnly && !entry.castsShadow)) continue;
+            this.ensureCapacity(entry);
+            InstancePool.resetBatch(batchOf(entry));
+            if (isFading && entry.fading) InstancePool.resetBatch(entry.fading);
+        }
+
+        const { elements } = this.camera.matrixWorld;
+        const cameraX = elements[12];
+        const cameraY = elements[13];
+        const cameraZ = elements[14];
+        for (const range of this.ranges) {
+            const isDrawn = castersOnly
+                ? range.casting && range.slices[0].entry.castsShadow
+                : range.visible || range.transition?.disappearing === true;
+            if (!isDrawn) continue;
+            const transition = isFading ? range.transition : null;
+            if (transition && (transition.appearing || transition.disappearing)) {
+                this.pendingRanges.push(range);
+                continue;
+            }
+            this.packRange(
+                range,
+                frustum,
+                batchOf,
+                cameraX,
+                cameraY,
+                cameraZ,
+                transition,
+                castersOnly
+            );
+        }
+        for (const range of this.pendingRanges)
+            this.packRange(
+                range,
+                frustum,
+                batchOf,
+                cameraX,
+                cameraY,
+                cameraZ,
+                range.transition,
+                castersOnly
+            );
+        emptyArray(this.pendingRanges);
+
+        let drawnTriangles = 0;
+        for (const entry of this.orderedEntries) {
+            if (entry.total === 0 || (castersOnly && !entry.castsShadow)) continue;
+            const batch = batchOf(entry);
+            InstancePool.flush(batch);
+            if (!isFading) continue;
+            let drawnInstances = batch.count;
+            if (entry.fading) {
+                InstancePool.flush(entry.fading);
+                drawnInstances += entry.fading.count;
+            }
+            drawnTriangles += drawnInstances * entry.triangles;
+        }
+        if (isFading) this.poolTriangles = drawnTriangles;
+    }
+
+    private entryOf(template: IModelTemplate, castsShadow: boolean, isTinted: boolean): IPoolEntry {
+        let variants = this.entries.get(template);
+        if (!variants) {
+            variants = [];
+            this.entries.set(template, variants);
+        }
+        const index = (castsShadow ? 2 : 0) + (isTinted ? 1 : 0);
+        let entry = variants[index];
         if (!entry) {
             entry = {
                 template,
                 castsShadow,
-                ranges: [],
+                isTinted,
+                triangles: templateTriangleCount(template),
                 batches: [],
+                fading: null,
                 capacity: 0,
                 total: 0,
-                isDirty: false,
             };
-            byShadow.set(castsShadow, entry);
+            variants[index] = entry;
             this.hasNewEntries = true;
         }
-
-        const sphere = new Sphere();
-        const range: IPoolRange = {
-            entry,
-            matrices,
-            bounds: this.cullsEachInstance
-                ? InstancePool.measureBounds(template, matrices, sphere)
-                : NO_BOUNDS,
-            sphere,
-            start: entry.total,
-            visible: false,
-        };
-        entry.ranges.push(range);
-        entry.total += matrices.length / MATRIX_SIZE;
-        entry.isDirty = true;
-        this.hasDirtyEntries = true;
-        if (castsShadow) this.hasShadowCasters = true;
-        return range;
-    }
-
-    show(range: IPoolRange, visible: boolean): void {
-        if (range.visible === visible) return;
-        range.visible = visible;
-        range.entry.isDirty = true;
-        this.hasDirtyEntries = true;
-    }
-
-    syncToCamera(): void {
-        const { camera, cullsEachInstance } = this;
-        const hasCameraMoved =
-            cullsEachInstance &&
-            (!this.lastCameraWorld.equals(camera.matrixWorld) ||
-                !this.lastProjection.equals(camera.projectionMatrix));
-        if (!hasCameraMoved && !this.hasDirtyEntries) return;
-        this.hasDirtyEntries = false;
-
-        if (this.hasNewEntries) {
-            this.hasNewEntries = false;
-            this.orderedEntries.length = 0;
-            for (const byShadow of this.entries.values()) {
-                for (const entry of byShadow.values()) this.orderedEntries.push(entry);
-            }
-        }
-
-        let castsShadows = false;
-        if (cullsEachInstance) {
-            this.lastCameraWorld.copy(camera.matrixWorld);
-            this.lastProjection.copy(camera.projectionMatrix);
-            InstancePool.viewProjection.multiplyMatrices(
-                camera.projectionMatrix,
-                camera.matrixWorldInverse
-            );
-            InstancePool.frustum.setFromProjectionMatrix(InstancePool.viewProjection);
-            if (this.hasShadowCasters) castsShadows = this.updateShadowFrustum();
-        }
-
-        for (const entry of this.orderedEntries) {
-            if (!cullsEachInstance && !entry.isDirty) continue;
-            entry.isDirty = false;
-            this.repack(entry, castsShadows);
-        }
-    }
-
-    dispose(): void {
-        for (const byShadow of this.entries.values()) {
-            for (const entry of byShadow.values()) {
-                for (const batch of entry.batches) {
-                    for (const mesh of batch.meshes) mesh.dispose();
-                }
-            }
-        }
-        this.entries.clear();
-        this.orderedEntries.length = 0;
-        this.sceneObject.clear();
-        this.hasNewEntries = false;
-        this.hasDirtyEntries = false;
-        this.hasShadowCasters = false;
-        this.shadowLight = null;
+        return entry;
     }
 
     private ensureCapacity(entry: IPoolEntry): void {
         const { total } = entry;
         if (entry.capacity >= total) return;
 
-        for (const batch of entry.batches) {
-            for (const mesh of batch.meshes) {
-                this.sceneObject.remove(mesh);
-                mesh.dispose();
-            }
+        for (const batch of [...entry.batches, ...(entry.fading ? [entry.fading] : [])]) {
+            for (const mesh of batch.meshes) mesh.removeFromParent();
+            InstancePool.disposeBatch(batch);
         }
         const capacity = Math.max(total, entry.capacity ? entry.capacity * 2 : MIN_CAPACITY);
         entry.capacity = capacity;
-        const batchShadows =
-            entry.castsShadow && this.cullsEachInstance ? [true, false] : [entry.castsShadow];
+        const batchShadows = entry.castsShadow ? [true, false] : [false];
         entry.batches = batchShadows.map((castsShadow) => {
             const matrices = new Float32Array(capacity * MATRIX_SIZE);
             const instanceMatrix = new InstancedBufferAttribute(matrices, MATRIX_SIZE);
             instanceMatrix.setUsage(DynamicDrawUsage);
+            const colors = new Float32Array(capacity * COLOR_SIZE);
+            const instanceColor = new InstancedBufferAttribute(colors, COLOR_SIZE);
+            if (entry.isTinted) instanceColor.setUsage(DynamicDrawUsage);
+            else colors.fill(1);
             const meshes = entry.template.parts.map((part) => {
-                const mesh = new PooledInstancedMesh(part, instanceMatrix, castsShadow, entry);
-                this.sceneObject.add(mesh);
+                const mesh = new PooledInstancedMesh(
+                    part,
+                    instanceMatrix,
+                    instanceColor,
+                    castsShadow
+                );
+                (castsShadow ? this.casters : this.sceneObject).add(mesh);
                 return mesh;
             });
             return {
                 meshes,
                 matrices,
+                colors: entry.isTinted ? colors : null,
                 sources: new Uint32Array(capacity).fill(UNSET_SOURCE),
+                fadeState: null,
+                fadeAttribute: null,
                 count: 0,
                 firstChanged: -1,
                 lastChanged: -1,
             };
         });
+        entry.fading = this.fadesEnabled ? this.createFadingBatch(entry, capacity) : null;
     }
 
-    private updateShadowFrustum(): boolean {
-        if (!this.shadowLight?.parent) {
-            this.shadowLight = null;
-            let root: Object3D = this.sceneObject;
-            while (root.parent) root = root.parent;
-            root.traverse((object) => {
-                if (!(object instanceof DirectionalLight)) return;
-                if (!this.shadowLight || (object.castShadow && !this.shadowLight.castShadow)) {
-                    this.shadowLight = object;
-                }
-            });
-        }
-        const light = this.shadowLight;
-        if (!light?.castShadow) return false;
-
-        light.updateMatrixWorld();
-        light.shadow.updateMatrices(light);
-        const shadowCamera = light.shadow.camera;
-        InstancePool.viewProjection.multiplyMatrices(
-            shadowCamera.projectionMatrix,
-            shadowCamera.matrixWorldInverse
+    private createFadingBatch(entry: IPoolEntry, capacity: number): IPoolBatch | null {
+        const { parts } = entry.template;
+        const fadeMaterials = parts.map((part) =>
+            this.materialLibrary.getFadeCopies(part.material)
         );
-        InstancePool.shadowFrustum.setFromProjectionMatrix(InstancePool.viewProjection);
+        if (
+            !parts.every((part, index) =>
+                InstancePool.isFadeCopy(part.material, fadeMaterials[index])
+            )
+        )
+            return null;
+
+        const matrices = new Float32Array(capacity * MATRIX_SIZE);
+        const instanceMatrix = new InstancedBufferAttribute(matrices, MATRIX_SIZE);
+        instanceMatrix.setUsage(DynamicDrawUsage);
+        const colors = new Float32Array(capacity * COLOR_SIZE);
+        const instanceColor = new InstancedBufferAttribute(colors, COLOR_SIZE);
+        if (entry.isTinted) instanceColor.setUsage(DynamicDrawUsage);
+        else colors.fill(1);
+        const fadeState = new Float32Array(capacity * FADE_STATE_SIZE);
+        const fadeAttribute = new InstancedBufferAttribute(fadeState, FADE_STATE_SIZE);
+        fadeAttribute.setUsage(DynamicDrawUsage);
+        const meshes = parts.map((part, index) => {
+            const mesh = new PooledInstancedMesh(
+                {
+                    ...part,
+                    geometry: InstancePool.fadeGeometryOf(part.geometry, fadeAttribute),
+                    material: fadeMaterials[index],
+                },
+                instanceMatrix,
+                instanceColor,
+                false
+            );
+            mesh.count = 0;
+            mesh.visible = false;
+            this.sceneObject.add(mesh);
+            return mesh;
+        });
+        return {
+            meshes,
+            matrices,
+            colors: entry.isTinted ? colors : null,
+            sources: new Uint32Array(0),
+            fadeState,
+            fadeAttribute,
+            count: 0,
+            firstChanged: -1,
+            lastChanged: -1,
+        };
+    }
+
+    private attachToShadowLight(): void {
+        this.shadowLight = ShadowLight.findIn(this.sceneObject);
+        this.shadowLight?.setStaticCasters(this);
+    }
+
+    private updateSwitchDistances(): boolean {
+        const height = this.renderer.getDrawingBufferSize(InstancePool.bufferSize).y;
+        const { values } = store.getState().settings;
+        const screenShare =
+            focalPixelsOf(height, values.fov) /
+            (LOD_REFERENCE_FOCAL_PIXELS * worldTierOf(values).lodErrorScale);
+        if (screenShare === this.screenShare) return false;
+        this.screenShare = screenShare;
+        for (let level = 0; level < LOD_DISTANCES.length; level += 1) {
+            const down = metresToUnits(LOD_DISTANCES[level]) * screenShare;
+            const up = down + PROP_SCATTER.deactivationMargin;
+            this.switchDown[level] = down;
+            this.switchUp[level] = up;
+            this.switchDownSquared[level] = down * down;
+            this.switchUpSquared[level] = up * up;
+        }
         return true;
     }
 
-    private repack(entry: IPoolEntry, castsShadows: boolean): void {
-        if (entry.total === 0) return;
-        this.ensureCapacity(entry);
-
-        const { frustum, shadowFrustum } = InstancePool;
-        const { batches, ranges } = entry;
-        const viewBatch = batches[batches.length - 1];
-        const casterBatch = batches.length > 1 ? batches[0] : viewBatch;
-        const testsShadow = castsShadows && entry.castsShadow;
-        const viewPlanes = frustum.planes;
-        const shadowPlanes = shadowFrustum.planes;
-
-        for (const batch of batches) {
-            batch.count = 0;
-            batch.firstChanged = -1;
-            batch.lastChanged = -1;
+    private uniformLevelOf(
+        range: IPoolRange,
+        cameraX: number,
+        cameraY: number,
+        cameraZ: number
+    ): number {
+        const lastLevel = range.slices.length - 1;
+        if (lastLevel === 0) return 0;
+        const { center, radius } = range.sphere;
+        const offsetX = center.x - cameraX;
+        const offsetY = center.y - cameraY;
+        const offsetZ = center.z - cameraZ;
+        const distance = Math.sqrt(offsetX * offsetX + offsetY * offsetY + offsetZ * offsetZ);
+        const nearest = distance - radius;
+        const farthest = distance + radius;
+        for (let level = 0; level <= lastLevel; level += 1) {
+            if (level > 0 && nearest <= this.switchUp[level - 1]) return MIXED_LEVEL;
+            if (level === lastLevel || farthest <= this.switchDown[level]) return level;
         }
-
-        for (const range of ranges) {
-            if (!range.visible) continue;
-            const { matrices, bounds, sphere, start } = range;
-            const instanceCount = matrices.length / MATRIX_SIZE;
-            if (instanceCount === 0) continue;
-
-            if (!this.cullsEachInstance) {
-                InstancePool.appendRun(viewBatch, matrices, start, 0, instanceCount);
-                continue;
-            }
-
-            const viewState = InstancePool.classifySphere(frustum, sphere);
-            const shadowState = testsShadow
-                ? InstancePool.classifySphere(shadowFrustum, sphere)
-                : OUTSIDE;
-            if (viewState === OUTSIDE && shadowState === OUTSIDE) continue;
-
-            if (shadowState === INSIDE) {
-                InstancePool.appendRun(casterBatch, matrices, start, 0, instanceCount);
-                continue;
-            }
-            if (shadowState === OUTSIDE && viewState === INSIDE) {
-                InstancePool.appendRun(viewBatch, matrices, start, 0, instanceCount);
-                continue;
-            }
-
-            let currentBatch: IPoolBatch | null = null;
-            let runStart = 0;
-            for (let i = 0; i < instanceCount; i += 1) {
-                const offset = i * BOUNDS_STRIDE;
-                const inShadow =
-                    shadowState === INSIDE ||
-                    (shadowState === INTERSECTING &&
-                        InstancePool.intersectsBounds(shadowPlanes, bounds, offset));
-                const batch = inShadow
-                    ? casterBatch
-                    : viewState === INSIDE ||
-                        (viewState === INTERSECTING &&
-                            InstancePool.intersectsBounds(viewPlanes, bounds, offset))
-                      ? viewBatch
-                      : null;
-
-                if (batch === currentBatch) continue;
-                if (currentBatch) {
-                    InstancePool.appendRun(currentBatch, matrices, start, runStart, i);
-                }
-                currentBatch = batch;
-                runStart = i;
-            }
-            if (currentBatch) {
-                InstancePool.appendRun(currentBatch, matrices, start, runStart, instanceCount);
-            }
-        }
-
-        for (const batch of batches) {
-            const firstMesh = batch.meshes[0];
-            if (!firstMesh) continue;
-            if (batch.firstChanged >= 0) {
-                firstMesh.instanceMatrix.addUpdateRange(
-                    batch.firstChanged * MATRIX_SIZE,
-                    (batch.lastChanged - batch.firstChanged + 1) * MATRIX_SIZE
-                );
-                firstMesh.instanceMatrix.needsUpdate = true;
-            }
-            for (const mesh of batch.meshes) {
-                mesh.count = batch.count;
-                mesh.visible = batch.count > 0;
-            }
-        }
+        return MIXED_LEVEL;
     }
+
+    private levelOf(distanceSquared: number, current: number, lastLevel: number): number {
+        let level = Math.min(current, lastLevel);
+        while (level < lastLevel && distanceSquared > this.switchUpSquared[level]) level += 1;
+        while (level > 0 && distanceSquared <= this.switchDownSquared[level - 1]) level -= 1;
+        return level;
+    }
+
+    private packRange(
+        range: IPoolRange,
+        frustum: Frustum,
+        batchOf: (entry: IPoolEntry) => IPoolBatch,
+        cameraX: number,
+        cameraY: number,
+        cameraZ: number,
+        transition: IRangeTransition | null,
+        castersOnly: boolean
+    ): void {
+        const { matrices, colors, bounds, sphere, levels, slices } = range;
+        const instanceCount = levels.length;
+        if (instanceCount === 0) return;
+
+        const rangeState = InstancePool.classifySphere(frustum, sphere);
+        if (rangeState === OUTSIDE) {
+            if (transition) {
+                InstancePool.resetTransition(transition);
+                if (transition.appearing || transition.disappearing)
+                    this.finishPending(range, transition);
+            }
+            return;
+        }
+        const isHiding = transition !== null && !range.visible;
+
+        const lastLevel = slices.length - 1;
+        const uniformLevel = castersOnly
+            ? Math.min(FAR_MESH_LEVEL, lastLevel)
+            : this.uniformLevelOf(range, cameraX, cameraY, cameraZ);
+        if (uniformLevel !== MIXED_LEVEL) {
+            if (!castersOnly) {
+                if (range.uniformLevel !== uniformLevel) levels.fill(uniformLevel);
+                range.uniformLevel = uniformLevel;
+            }
+            if (
+                rangeState === INSIDE &&
+                !isHiding &&
+                (!transition ||
+                    (!transition.appearing && this.settleUniform(transition, uniformLevel)))
+            ) {
+                const { entry, start } = slices[uniformLevel];
+                InstancePool.appendRun(batchOf(entry), matrices, colors, start, 0, instanceCount);
+                return;
+            }
+        } else range.uniformLevel = MIXED_LEVEL;
+
+        const { planes } = frustum;
+        let currentBatch: IPoolBatch | null = null;
+        let currentStart = 0;
+        let runStart = 0;
+        let commonShown = NOT_DRAWN;
+        if (transition) transition.deferred = 0;
+        for (let i = 0; i < instanceCount; i += 1) {
+            const offset = i * BOUNDS_STRIDE;
+            let level = uniformLevel;
+            if (uniformLevel === MIXED_LEVEL) {
+                const offsetX = bounds[offset] - cameraX;
+                const offsetY = bounds[offset + 1] - cameraY;
+                const offsetZ = bounds[offset + 2] - cameraZ;
+                level = this.levelOf(
+                    offsetX * offsetX + offsetY * offsetY + offsetZ * offsetZ,
+                    levels[i],
+                    lastLevel
+                );
+                levels[i] = level;
+            }
+            const isInView =
+                rangeState === INSIDE || InstancePool.intersectsBounds(planes, bounds, offset);
+            let drawnLevel = isInView && !isHiding ? level : NOT_DRAWN;
+            let isFading = false;
+            if (transition) {
+                isFading = this.stepTransition(range, transition, i, level, isInView);
+                drawnLevel = transition.shown[i];
+                if (i === 0) commonShown = drawnLevel;
+                else if (commonShown !== drawnLevel) commonShown = MIXED_LEVEL;
+            }
+            let batch: IPoolBatch | null = null;
+            let start = 0;
+            if (drawnLevel !== NOT_DRAWN && !isFading) {
+                const slice = slices[drawnLevel];
+                batch = batchOf(slice.entry);
+                start = slice.start;
+            }
+            if (batch === currentBatch && start === currentStart) continue;
+            if (currentBatch)
+                InstancePool.appendRun(currentBatch, matrices, colors, currentStart, runStart, i);
+            currentBatch = batch;
+            currentStart = start;
+            runStart = i;
+        }
+        if (currentBatch)
+            InstancePool.appendRun(
+                currentBatch,
+                matrices,
+                colors,
+                currentStart,
+                runStart,
+                instanceCount
+            );
+        if (!transition) return;
+        transition.shownUniform = commonShown;
+        if (transition.deferred > 0) this.hasDirtyEntries = true;
+        if (
+            (transition.appearing || transition.disappearing) &&
+            transition.activeFades === 0 &&
+            transition.deferred === 0
+        )
+            this.finishPending(range, transition);
+    }
+
+    private finishPending(range: IPoolRange, transition: IRangeTransition): void {
+        transition.appearing = false;
+        transition.disappearing = false;
+        if (range.casting === range.visible) return;
+        range.casting = range.visible;
+        this.refreshShadow(range);
+    }
+
+    private refreshShadow(range: IPoolRange): void {
+        if (range.slices[0].entry.castsShadow) this.shadowCasterVersion += 1;
+    }
+
+    private settleUniform(transition: IRangeTransition, level: number): boolean {
+        if (!this.fadesAllowed) {
+            transition.shown.fill(level);
+            transition.fadeFrom.fill(NO_FADE);
+            transition.activeFades = 0;
+            transition.shownUniform = level;
+            return true;
+        }
+        if (transition.activeFades > 0) return false;
+        if (transition.shownUniform === level) return true;
+        if (transition.shownUniform !== NOT_DRAWN) return false;
+        transition.shown.fill(level);
+        transition.shownUniform = level;
+        return true;
+    }
+
+    private stepTransition(
+        range: IPoolRange,
+        transition: IRangeTransition,
+        index: number,
+        level: number,
+        isInView: boolean
+    ): boolean {
+        const { shown, fadeFrom, fadeStart } = transition;
+        const previous = shown[index];
+        const origin = fadeFrom[index];
+        let target = isInView && range.visible ? level : NOT_DRAWN;
+        const isSwitch = previous !== NOT_DRAWN && target !== NOT_DRAWN;
+        const hasFade =
+            this.fadesAllowed &&
+            (target === NOT_DRAWN ? isInView : previous !== NOT_DRAWN || transition.appearing);
+        if (hasFade && isSwitch && previous !== target && this.fadeBudgetLeft <= 0) {
+            target = previous;
+            transition.deferred += 1;
+        }
+        shown[index] = target;
+        if (!hasFade) {
+            InstancePool.endFade(transition, index);
+            return false;
+        }
+        if (previous === target && origin === NO_FADE) return false;
+
+        const now = this.fadeNow;
+        const seconds = this.fadeSeconds.value;
+        let from = origin;
+        let startTime = fadeStart[index];
+        if (previous !== target) {
+            from = previous;
+            startTime = now;
+            if (origin !== NO_FADE && target === origin)
+                startTime = now - seconds * (1 - clamp((now - fadeStart[index]) / seconds, 0, 1));
+        }
+        if (now - startTime >= seconds) {
+            InstancePool.endFade(transition, index);
+            return false;
+        }
+
+        const { slices } = range;
+        const fadingOut = from === NOT_DRAWN ? null : slices[from].entry.fading;
+        const fadingIn = target === NOT_DRAWN ? null : slices[target].entry.fading;
+        const cost = slices[from === NOT_DRAWN ? target : from].entry.triangles;
+        if (
+            (from !== NOT_DRAWN && !fadingOut) ||
+            (target !== NOT_DRAWN && !fadingIn) ||
+            (!isSwitch && previous !== target && this.fadeBudgetLeft < cost)
+        ) {
+            InstancePool.endFade(transition, index);
+            return false;
+        }
+        this.fadeBudgetLeft -= cost;
+        if (origin === NO_FADE) transition.activeFades += 1;
+        fadeFrom[index] = from;
+        fadeStart[index] = startTime;
+        this.nextFadeEnd = Math.max(this.nextFadeEnd, startTime + seconds);
+        if (fadingOut)
+            InstancePool.writeFading(fadingOut, range, index, startTime, FADE_DIRECTION.out);
+        if (fadingIn)
+            InstancePool.writeFading(fadingIn, range, index, startTime, FADE_DIRECTION.in);
+        return true;
+    }
+}
+
+function casterBatchOf(entry: IPoolEntry): IPoolBatch {
+    return entry.batches[0];
+}
+
+function viewBatchOf(entry: IPoolEntry): IPoolBatch {
+    return entry.batches[entry.batches.length - 1];
 }

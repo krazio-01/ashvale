@@ -12,7 +12,7 @@ import {
     type Vector3Tuple,
 } from "three";
 import type { IWorldContext, IWorldEntity, IWaterCourse, IWaterPoint } from "@/types/world";
-import type { LandMap } from "@/world/terrain/LandMap";
+import type { LandMap } from "@/world/terrain/landMap/LandMap";
 import { CellIndex } from "@/lib/spatialGrid";
 import { shoreAllowanceAt } from "@/world/water/WaterChannel";
 import {
@@ -23,7 +23,7 @@ import {
 } from "@/constants/world";
 import { clamp, lerp, smoothstep, horizontalDistance, type IPlanarPoint } from "@/lib/helpers";
 import { freezeTransform, gridQuadIndices } from "@/lib/meshes";
-import { resampleSmoothPath, pathDirectionAt, accumulatePathLengths } from "@/lib/lineGeometry";
+import { resampleSmoothPath, pathDirectionAt } from "@/lib/lineGeometry";
 
 const RIBBON_ATTRIBUTES = [
     ["position", 3],
@@ -44,16 +44,18 @@ interface IWaterDrop {
     lower: number;
 }
 
-interface IWaterRibbon {
-    points: IWaterPoint[];
-    columnsPerSide: number;
-    startsCourse: boolean;
-    drop: IWaterDrop | null;
+interface IWaterRow extends IWaterPoint {
+    segment: number;
+    travelRatio: number;
+    cascade: IWaterDrop | null;
+    stream: number;
 }
 
-interface IRibbonPart {
-    indices: Uint32Array;
-    streamEnd: number;
+interface IWaterRibbon {
+    rows: readonly IWaterRow[];
+    first: number;
+    last: number;
+    columnsPerSide: number;
 }
 
 class WadingIndex {
@@ -63,11 +65,8 @@ class WadingIndex {
     private readonly courseHalfWidth: Float32Array;
     private readonly courseCells: CellIndex | null;
 
-    constructor(ribbons: readonly IWaterRibbon[]) {
-        const totalSmoothedCount = ribbons.reduce(
-            (total, ribbon) => total + ribbon.points.length,
-            0
-        );
+    constructor(runRows: readonly IWaterPoint[]) {
+        const totalSmoothedCount = runRows.length;
         this.courseX = new Float32Array(totalSmoothedCount);
         this.courseZ = new Float32Array(totalSmoothedCount);
         this.courseWaterline = new Float32Array(totalSmoothedCount);
@@ -80,19 +79,17 @@ class WadingIndex {
         let largestX = -Infinity;
         let largestZ = -Infinity;
 
-        for (const { points } of ribbons) {
-            for (const point of points) {
-                this.courseX[pointCursor] = point.x;
-                this.courseZ[pointCursor] = point.z;
-                this.courseWaterline[pointCursor] = point.waterlineElevation;
-                this.courseHalfWidth[pointCursor] = point.halfWidth;
-                widestHalfWidth = Math.max(widestHalfWidth, this.courseHalfWidth[pointCursor]);
-                smallestX = Math.min(smallestX, this.courseX[pointCursor]);
-                smallestZ = Math.min(smallestZ, this.courseZ[pointCursor]);
-                largestX = Math.max(largestX, this.courseX[pointCursor]);
-                largestZ = Math.max(largestZ, this.courseZ[pointCursor]);
-                pointCursor += 1;
-            }
+        for (const point of runRows) {
+            this.courseX[pointCursor] = point.x;
+            this.courseZ[pointCursor] = point.z;
+            this.courseWaterline[pointCursor] = point.waterlineElevation;
+            this.courseHalfWidth[pointCursor] = point.halfWidth;
+            widestHalfWidth = Math.max(widestHalfWidth, this.courseHalfWidth[pointCursor]);
+            smallestX = Math.min(smallestX, this.courseX[pointCursor]);
+            smallestZ = Math.min(smallestZ, this.courseZ[pointCursor]);
+            largestX = Math.max(largestX, this.courseX[pointCursor]);
+            largestZ = Math.max(largestZ, this.courseZ[pointCursor]);
+            pointCursor += 1;
         }
 
         if (totalSmoothedCount === 0) {
@@ -193,83 +190,130 @@ export class WaterSurface implements IWorldEntity {
 
     private static appendCourseRibbons(
         { points, falls }: IWaterCourse,
-        ribbons: IWaterRibbon[]
+        landMap: LandMap,
+        ribbons: IWaterRibbon[],
+        runRows: IWaterRow[]
     ): void {
-        let runStart = 0;
-        let startsCourse = true;
-        for (let fall = 0; fall <= falls.length; fall += 1) {
-            const runEnd = fall < falls.length ? falls[fall] : points.length - 1;
-            const run = WaterSurface.resampleCoursePoints(
-                points.slice(runStart, runEnd + 1),
-                WATER_SURFACE.splineResampleStep
-            );
-            if (run.length >= 2) {
-                ribbons.push(WaterSurface.ribbonOf(run, startsCourse, null));
-                startsCourse = false;
-            }
-            if (fall === falls.length) break;
-            const upper = points[runEnd];
-            const lower = points[runEnd + 1];
-            ribbons.push(
-                WaterSurface.ribbonOf(
-                    WaterSurface.resampleCoursePoints(
-                        [upper, lower],
-                        WATER_SURFACE.splineResampleStep
-                    ),
-                    startsCourse,
-                    { upper: upper.waterlineElevation, lower: lower.waterlineElevation }
-                )
-            );
-            startsCourse = false;
-            runStart = runEnd + 1;
+        const rows = WaterSurface.resampleCoursePoints(points, WATER_SURFACE.splineResampleStep);
+        if (rows.length < 2) return;
+        const cascadeBySegment = WaterSurface.cascadesOf(points, falls);
+        for (const row of rows) {
+            const cascade = cascadeBySegment.get(row.segment) ?? null;
+            const insideCascade =
+                cascade !== null && (row.travelRatio > 0 || cascadeBySegment.has(row.segment - 1));
+            if (insideCascade) row.cascade = cascade;
+            else runRows.push(row);
+        }
+        WaterSurface.accumulateStream(rows, landMap);
+
+        let pieceStart = 0;
+        for (let index = 1; index < rows.length; index += 1) {
+            const enters = rows[index].cascade !== null && rows[index - 1].cascade === null;
+            const leaves = rows[index].cascade === null && rows[index - 1].cascade !== null;
+            if (!enters && !leaves) continue;
+            const pieceEnd = enters ? index - 1 : index;
+            if (pieceEnd > pieceStart)
+                ribbons.push(WaterSurface.ribbonOf(rows, pieceStart, pieceEnd));
+            pieceStart = pieceEnd;
+        }
+        if (rows.length - 1 > pieceStart)
+            ribbons.push(WaterSurface.ribbonOf(rows, pieceStart, rows.length - 1));
+    }
+
+    private static cascadesOf(
+        points: IWaterCourse["points"],
+        falls: readonly number[]
+    ): Map<number, IWaterDrop> {
+        const cascadeBySegment = new Map<number, IWaterDrop>();
+        let chainStart = 0;
+        while (chainStart < falls.length) {
+            let chainEnd = chainStart;
+            while (chainEnd + 1 < falls.length && falls[chainEnd + 1] === falls[chainEnd] + 1)
+                chainEnd += 1;
+            const cascade = {
+                upper: points[falls[chainStart]].waterlineElevation,
+                lower: points[falls[chainEnd] + 1].waterlineElevation,
+            };
+            for (let fall = chainStart; fall <= chainEnd; fall += 1)
+                cascadeBySegment.set(falls[fall], cascade);
+            chainStart = chainEnd + 1;
+        }
+        return cascadeBySegment;
+    }
+
+    private static accumulateStream(rows: IWaterRow[], landMap: LandMap): void {
+        let travelled = 0;
+        let previousElevation = rows[0].waterlineElevation;
+        rows[0].stream = 0;
+        for (let index = 1; index < rows.length; index += 1) {
+            const row = rows[index];
+            const elevation = row.cascade
+                ? drapedElevation(landMap.surfaceElevationAt(row.x, row.z), row.cascade)
+                : row.waterlineElevation;
+            const run = horizontalDistance(rows[index - 1], row);
+            const rise = elevation - previousElevation;
+            travelled +=
+                row.cascade || rows[index - 1].cascade ? Math.sqrt(run * run + rise * rise) : run;
+            row.stream = travelled;
+            previousElevation = elevation;
         }
     }
 
-    private static ribbonOf(
-        points: IWaterPoint[],
-        startsCourse: boolean,
-        drop: IWaterDrop | null
-    ): IWaterRibbon {
-        const reach = WaterSurface.maximumHalfWidthOf(points) + WATER_CHANNEL.shoreReach;
-        const columnsPerSide = Math.max(Math.ceil(reach / WATER_SURFACE.lateralStep), 1);
-        return { points, columnsPerSide, startsCourse, drop };
-    }
-
-    private static maximumHalfWidthOf(points: IWaterPoint[]): number {
+    private static ribbonOf(rows: readonly IWaterRow[], first: number, last: number): IWaterRibbon {
         let widest = 0;
-        for (const point of points) widest = Math.max(widest, point.halfWidth);
-        return widest;
+        for (let index = first; index <= last; index += 1)
+            widest = Math.max(widest, rows[index].halfWidth);
+        const reach = widest + WATER_CHANNEL.shoreReach;
+        const columnsPerSide = Math.max(Math.ceil(reach / WATER_SURFACE.lateralStep), 1);
+        return { rows, first, last, columnsPerSide };
     }
 
     private static resampleCoursePoints(
         points: IWaterCourse["points"],
         targetStep: number
-    ): IWaterPoint[] {
+    ): IWaterRow[] {
+        let segment = -1;
+        let segmentStart: IWaterPoint | null = null;
         return resampleSmoothPath(
             points,
             targetStep,
-            (x, z, start, end, travelRatio) => ({
-                x,
-                z,
-                waterlineElevation: lerp(
-                    start.waterlineElevation,
-                    end.waterlineElevation,
-                    travelRatio
-                ),
-                halfWidth: lerp(start.halfWidth, end.halfWidth, travelRatio),
-                bedRatio: lerp(start.bedRatio, end.bedRatio, travelRatio),
-            }),
-            (last) => ({ ...last })
+            (x, z, start, end, travelRatio) => {
+                if (start !== segmentStart) {
+                    segmentStart = start;
+                    segment += 1;
+                }
+                return {
+                    x,
+                    z,
+                    waterlineElevation: lerp(
+                        start.waterlineElevation,
+                        end.waterlineElevation,
+                        travelRatio
+                    ),
+                    halfWidth: lerp(start.halfWidth, end.halfWidth, travelRatio),
+                    bedRatio: lerp(start.bedRatio, end.bedRatio, travelRatio),
+                    segment,
+                    travelRatio,
+                    cascade: null,
+                    stream: 0,
+                };
+            },
+            (last) => ({
+                ...last,
+                segment: points.length - 1,
+                travelRatio: 0,
+                cascade: null,
+                stream: 0,
+            })
         );
     }
 
     private static writeRibbon(
-        { points, columnsPerSide, startsCourse, drop }: IWaterRibbon,
+        { rows, first, last, columnsPerSide }: IWaterRibbon,
         landMap: LandMap,
         arrays: RibbonArrays,
-        firstVertex: number,
-        streamStart: number
-    ): IRibbonPart {
+        firstVertex: number
+    ): Uint32Array {
         const columnCount = columnCountOf(columnsPerSide);
         const {
             position: positions,
@@ -277,28 +321,24 @@ export class WaterSurface implements IWorldEntity {
             flowDirection: flowDirections,
             streamCoord: streamCoords,
         } = arrays;
-        const accumulatedDistances = new Float64Array(points.length);
-        const streamLength = drop
-            ? WaterSurface.accumulateDropLengths(points, drop, landMap, accumulatedDistances)
-            : accumulatePathLengths(points, accumulatedDistances);
-        for (let index = 0; index < points.length; index += 1) {
-            const point = points[index];
+        for (let index = first; index <= last; index += 1) {
+            const row = rows[index];
             const { x: downstreamX, z: downstreamZ } = pathDirectionAt(
-                points,
+                rows,
                 index,
                 WaterSurface.scratchDirection
             );
 
-            const reach = point.halfWidth + WATER_CHANNEL.shoreReach;
-            const rowStart = firstVertex + index * columnCount;
+            const reach = row.halfWidth + WATER_CHANNEL.shoreReach;
+            const rowStart = firstVertex + (index - first) * columnCount;
             const rowInfluence = (WATER_SURFACE.headRows - index) / WATER_SURFACE.headRows;
-            const shapesHead = startsCourse && index < WATER_SURFACE.headRows;
+            const shapesHead = index < WATER_SURFACE.headRows;
 
             for (let column = 0; column < columnCount; column += 1) {
                 const normalizedCross = (column - columnsPerSide) / columnsPerSide;
                 const offset = normalizedCross * reach;
-                let localX = point.x + downstreamZ * offset;
-                let localZ = point.z - downstreamX * offset;
+                let localX = row.x + downstreamZ * offset;
+                let localZ = row.z - downstreamX * offset;
 
                 if (shapesHead) {
                     const headCurvature =
@@ -314,62 +354,32 @@ export class WaterSurface implements IWorldEntity {
                 positions[vertex * 3] = localX;
                 positions[vertex * 3 + 2] = localZ;
 
-                if (drop) {
-                    const elevation = drapedElevation(surfaceElevation, drop);
-                    positions[vertex * 3 + 1] = elevation;
-                    waterDepths[vertex] = Math.min(
-                        elevation - surfaceElevation,
-                        shoreAllowanceAt(Math.abs(offset), point.halfWidth)
-                    );
-                } else {
-                    positions[vertex * 3 + 1] = point.waterlineElevation;
-                    const dropBelowWater = point.waterlineElevation - surfaceElevation;
-                    waterDepths[vertex] =
-                        dropBelowWater > WATER_CHANNEL.bedDepth + WATER_CHANNEL.cutoffBelowBed ||
-                        landMap.pitDepthAt(localX, localZ) > 0
-                            ? WATER_SURFACE.outsideDepth
-                            : Math.min(
-                                  dropBelowWater,
-                                  shoreAllowanceAt(Math.abs(offset), point.halfWidth)
-                              );
-                }
+                const waterline = row.cascade
+                    ? drapedElevation(surfaceElevation, row.cascade)
+                    : row.waterlineElevation;
+                positions[vertex * 3 + 1] = waterline;
+                const dropBelowWater = waterline - surfaceElevation;
+                waterDepths[vertex] =
+                    dropBelowWater > WATER_CHANNEL.bedDepth + WATER_CHANNEL.cutoffBelowBed ||
+                    landMap.pitDepthAt(localX, localZ) > 0
+                        ? WATER_SURFACE.outsideDepth
+                        : Math.min(
+                              dropBelowWater,
+                              shoreAllowanceAt(Math.abs(offset), row.halfWidth)
+                          );
                 flowDirections[vertex * 2] = downstreamX;
                 flowDirections[vertex * 2 + 1] = downstreamZ;
                 streamCoords[vertex * 2] = normalizedCross;
-                streamCoords[vertex * 2 + 1] = streamStart + accumulatedDistances[index];
+                streamCoords[vertex * 2 + 1] = row.stream;
             }
         }
 
-        return {
-            indices: WaterSurface.buildWetIndices(
-                firstVertex,
-                points.length,
-                columnCount,
-                waterDepths
-            ),
-            streamEnd: streamStart + streamLength,
-        };
-    }
-
-    private static accumulateDropLengths(
-        points: readonly IWaterPoint[],
-        drop: IWaterDrop,
-        landMap: LandMap,
-        out: Float64Array
-    ): number {
-        let travelled = 0;
-        let previousElevation = drop.upper;
-        out[0] = 0;
-        for (let index = 1; index < points.length; index += 1) {
-            const point = points[index];
-            const elevation = drapedElevation(landMap.surfaceElevationAt(point.x, point.z), drop);
-            const rise = elevation - previousElevation;
-            const run = horizontalDistance(points[index - 1], point);
-            travelled += Math.sqrt(run * run + rise * rise);
-            out[index] = travelled;
-            previousElevation = elevation;
-        }
-        return travelled;
+        return WaterSurface.buildWetIndices(
+            firstVertex,
+            last - first + 1,
+            columnCount,
+            waterDepths
+        );
     }
 
     private static buildGeometry(
@@ -388,20 +398,12 @@ export class WaterSurface implements IWorldEntity {
         };
         let firstVertex = 0;
         let indexCount = 0;
-        let streamStart = 0;
         const parts: Uint32Array[] = [];
         for (const ribbon of ribbons) {
-            const { indices, streamEnd } = WaterSurface.writeRibbon(
-                ribbon,
-                landMap,
-                arrays,
-                firstVertex,
-                ribbon.startsCourse ? 0 : streamStart
-            );
+            const indices = WaterSurface.writeRibbon(ribbon, landMap, arrays, firstVertex);
             parts.push(indices);
             indexCount += indices.length;
             firstVertex += vertexCountOf(ribbon);
-            streamStart = streamEnd;
         }
 
         const usesSmallIndices = vertexCount <= MAX_SMALL_INDEX_VERTEX_COUNT;
@@ -485,9 +487,11 @@ export class WaterSurface implements IWorldEntity {
         this.centerZ = center[2];
 
         const ribbons: IWaterRibbon[] = [];
-        for (const course of courses) WaterSurface.appendCourseRibbons(course, ribbons);
+        const runRows: IWaterRow[] = [];
+        for (const course of courses)
+            WaterSurface.appendCourseRibbons(course, landMap, ribbons, runRows);
 
-        this.wadingIndex = new WadingIndex(ribbons.filter((ribbon) => ribbon.drop === null));
+        this.wadingIndex = new WadingIndex(runRows);
         const geometry = WaterSurface.buildGeometry(ribbons, landMap);
         this.uniforms = WaterSurface.surfaceUniforms(context);
         this.material = new ShaderMaterial({
@@ -563,5 +567,5 @@ const columnCountOf = (columnsPerSide: number): number => columnsPerSide * 2 + 1
 const drapedElevation = (surfaceElevation: number, { upper, lower }: IWaterDrop): number =>
     clamp(surfaceElevation + WATER_CHANNEL.bedDepth, lower, upper);
 
-const vertexCountOf = ({ points, columnsPerSide }: IWaterRibbon): number =>
-    points.length * columnCountOf(columnsPerSide);
+const vertexCountOf = ({ first, last, columnsPerSide }: IWaterRibbon): number =>
+    (last - first + 1) * columnCountOf(columnsPerSide);

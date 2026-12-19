@@ -1,112 +1,207 @@
-import type { ISpeciesByLayer, IPropFieldInput } from "@/types/world";
-import { type IPropGroup, type IThemeProp } from "@/types/world";
-import { createGridSample } from "@/world/terrain/TerrainGeneration";
-import { PropOccupancy, PropCollector } from "@/world/props/PropPlacement";
+import type { Vector3Tuple } from "three";
 import {
-    fillClump,
+    PropLayer,
+    type IModelTemplate,
+    type IPropFieldInput,
+    type IPropGroup,
+} from "@/types/world";
+import type { IThemeConfig } from "@/types/themes";
+import type { ICanopyCrown } from "@/types/effects";
+import type { ISceneMesh } from "@/world/composition/pieces/ScenePieceKind";
+import { createGridSample } from "@/world/terrain/landMap/TerrainGrid";
+import { PropCollector } from "@/world/props/PropPlacement";
+import {
+    GroveFamilyChooser,
+    plantGrove,
+    reseedScatter,
     scatterDebris,
     scatterDistantTreeline,
-    scatterGroundcoverPatches,
-    seedClumps,
+    scatterRockClusters,
+    seedGroves,
 } from "@/world/props/PropScatter";
-import { decorateWaterCourse } from "@/world/props/WaterEdgeDecor";
 import type { IPropScatterContext } from "@/world/props/PropPlacement";
-import { PROP_SCATTER } from "@/constants/placement";
-import { createSeededRandom } from "@/lib/helpers";
+import { AssetLibrary } from "@/world/assets/AssetLibrary";
+import { perchSeatsOf } from "@/world/assets/ModelPreparation";
+import { PROP_SCATTER, PROP_TRANSFORM_STRIDE } from "@/constants/placement";
+import { createSeededRandom, derivedSeed } from "@/lib/helpers";
 
-interface IPropFieldResult {
-    chunks: IPropGroup[][];
-    occupancy: PropOccupancy;
+const GROVE_FAMILY_SEED_OFFSET = 59;
+
+interface ICrownShape {
+    trunkHeight: number;
+    height: number;
+    reach: number;
+    seats: Float32Array;
 }
 
-export function buildPropField(input: IPropFieldInput): IPropFieldResult {
-    const nextRandom = createSeededRandom(input.seed);
-    const speciesByLayer = groupSpeciesByLayer(input.manifest.props);
+export function* scatterProps(input: IPropFieldInput): Generator<void, IPropScatterContext> {
+    const scatter = createScatterContext(input);
+    reserveGameplayZones(scatter, input);
+    addPlacedPieces(scatter, input);
 
-    const scatter: IPropScatterContext = {
-        sampleGrid: input.sampleGrid,
-        center: input.center,
-        occupancy: new PropOccupancy(input.fieldRadius, PROP_SCATTER.occupancyCellSize),
-        collector: new PropCollector(),
-        scratchSample: createGridSample(),
-        remainingColliderBudget: PROP_SCATTER.collidingPropBudget,
-        nextRandom,
-        clutterSpecies: speciesByLayer.groundcover,
+    const chooser = new GroveFamilyChooser(input, input.seed + GROVE_FAMILY_SEED_OFFSET);
+    const groves = yield* seedGroves(input, scatter.nextRandom, chooser);
+    for (let index = 0; index < groves.length; index += 1) {
+        reseedScatter(scatter, input.seed, "grove", index);
+        plantGrove(groves[index], input, scatter);
+        yield;
+    }
+
+    reseedScatter(scatter, input.seed, "rocks");
+    yield* scatterRockClusters(input, scatter);
+    reseedScatter(scatter, input.seed, "debris");
+    scatterDebris(input, scatter);
+    reseedScatter(scatter, input.seed, "treeline");
+    yield* scatterDistantTreeline(input, scatter, chooser);
+
+    return scatter;
+}
+
+export function scatterModelsOf({ trees, rocks, groundCover }: IThemeConfig): string[] {
+    const modelPaths = new Set<string>();
+    const append = (props: readonly { modelPath: string }[]) => {
+        for (const prop of props) modelPaths.add(prop.modelPath);
+    };
+    for (const family of trees.families) append(family.species);
+    append(trees.understory);
+    append(rocks.boulders);
+    append(rocks.debris);
+    for (const row of groundCover.species) append(row.props);
+    append(groundCover.hostClutter);
+    return AssetLibrary.withChainFiles([...modelPaths]);
+}
+
+export function canopyCrownsOf(
+    groups: Iterable<IPropGroup>,
+    sceneMeshes: Iterable<ISceneMesh>,
+    center: Vector3Tuple,
+    assetLibrary: AssetLibrary
+): ICanopyCrown[] {
+    const crowns: ICanopyCrown[] = [];
+    const shapes = new Map<string, ICrownShape | null>();
+    const shapeFor = (modelPath: string): ICrownShape | null => {
+        const cached = shapes.get(modelPath);
+        if (cached !== undefined) return cached;
+        const shape = crownShapeOf(assetLibrary.getTemplate(modelPath));
+        shapes.set(modelPath, shape);
+        return shape;
     };
 
-    reserveGameplayZones(scatter, input);
-    reserveSettlementZones(scatter, input);
+    for (const group of groups) {
+        if (group.isTreeline || group.instanceCount === 0) continue;
+        const shape = shapeFor(group.modelPath);
+        if (!shape) continue;
+        const { transforms } = group;
+        const end = group.instanceCount * PROP_TRANSFORM_STRIDE;
+        for (let offset = 0; offset < end; offset += PROP_TRANSFORM_STRIDE)
+            crowns.push(
+                crownAt(
+                    shape,
+                    [transforms[offset], transforms[offset + 1], transforms[offset + 2]],
+                    transforms[offset + 3],
+                    transforms[offset + 4]
+                )
+            );
+    }
 
-    for (const course of input.waterCourses ?? [])
-        decorateWaterCourse(course, speciesByLayer, scatter);
-
-    for (const clump of seedClumps(input, speciesByLayer, nextRandom)) fillClump(clump, scatter);
-
-    scatterGroundcoverPatches(input, speciesByLayer.groundcover, scatter);
-    scatterDebris(input, speciesByLayer.debris, scatter);
-    scatterDistantTreeline(input, speciesByLayer.canopy, scatter);
-
-    const [fieldCenterX, , fieldCenterZ] = scatter.center;
-
-    for (const placement of input.settlement?.placements ?? [])
-        scatter.collector.add(
-            placement.prop,
-            placement.hasCollider,
-            fieldCenterX + placement.localX,
-            placement.elevation,
-            fieldCenterZ + placement.localZ,
-            placement.rotationY,
-            placement.scale
+    let previousModel: string | undefined;
+    let sceneShape: ICrownShape | null = null;
+    for (const { model, matrix } of sceneMeshes) {
+        if (model !== previousModel) {
+            previousModel = model;
+            sceneShape = shapeFor(model);
+        }
+        const shape = sceneShape;
+        if (!shape) continue;
+        const { elements } = matrix;
+        crowns.push(
+            crownAt(
+                shape,
+                [elements[12] + center[0], elements[13], elements[14] + center[2]],
+                Math.atan2(elements[8], elements[0]),
+                matrix.getMaxScaleOnAxis()
+            )
         );
-
-    return { chunks: scatter.collector.toChunks(), occupancy: scatter.occupancy };
+    }
+    return crowns;
 }
 
-function reserveSettlementZones(scatter: IPropScatterContext, input: IPropFieldInput): void {
-    const settlement = input.settlement;
-    if (!settlement) return;
+function createScatterContext(input: IPropFieldInput): IPropScatterContext {
+    return {
+        landMap: input.landMap,
+        center: input.center,
+        collector: new PropCollector(),
+        scratchSample: createGridSample(),
+        nextRandom: createSeededRandom(derivedSeed(input.seed, "groves")),
+        clutterSpecies: input.manifest.groundCover.hostClutter,
+        templateOf: input.templateOf,
+    };
+}
 
-    for (const disc of settlement.keepOutDiscs)
-        scatter.occupancy.reserve(disc.localX, disc.localZ, disc.radius);
-
-    for (const lane of settlement.keepOutLanes)
-        scatter.occupancy.reserveLane(lane.fromX, lane.fromZ, lane.toX, lane.toZ, lane.halfWidth);
+function addPlacedPieces(scatter: IPropScatterContext, input: IPropFieldInput): void {
+    const [centerX, , centerZ] = input.center;
+    for (const {
+        modelPath,
+        transform,
+        footprintRadius,
+        trailDistance,
+        collider,
+    } of input.placedPieces) {
+        const [x, y, z, yaw, scale] = transform;
+        scatter.collector.add(
+            {
+                modelPath,
+                layer: PropLayer.Rock,
+                footprintRadius: footprintRadius / scale,
+                scaleRange: [scale, scale],
+            },
+            [x + centerX, y, z + centerZ, yaw, scale],
+            { collider, isTreeline: false, trailDistance }
+        );
+    }
 }
 
 function reserveGameplayZones(scatter: IPropScatterContext, input: IPropFieldInput): void {
-    const { combatArenaRatio, laneClearanceRatio, chapterSpawnClearance } = PROP_SCATTER.keepOut;
+    const { combatArenaRatio, laneClearanceRatio } = PROP_SCATTER.keepOut;
 
-    for (const site of input.sites) {
-        const shortestSpan = Math.min(site.halfWidth, site.halfDepth) * 2;
-
-        scatter.occupancy.reserve(site.centerX, site.centerZ, shortestSpan * combatArenaRatio);
-    }
+    for (const site of input.sites)
+        scatter.landMap.occupancy.reserve(
+            "keepOut",
+            site.centerX,
+            site.centerZ,
+            Math.min(site.halfWidth, site.halfDepth) * 2 * combatArenaRatio
+        );
 
     for (const lane of input.lanes)
-        scatter.occupancy.reserveLane(
+        scatter.landMap.occupancy.reserveLane(
+            "keepOut",
             lane.fromX,
             lane.fromZ,
             lane.toX,
             lane.toZ,
             lane.halfWidth * laneClearanceRatio
         );
-
-    for (const point of input.chapterSpawnPoints)
-        scatter.occupancy.reserve(point[0], point[1], chapterSpawnClearance);
 }
 
-function groupSpeciesByLayer(props: IThemeProp[]): ISpeciesByLayer {
-    const speciesByLayer: ISpeciesByLayer = {
-        canopy: [],
-        rock: [],
-        understory: [],
-        groundcover: [],
-        debris: [],
+function crownShapeOf(template: IModelTemplate | null): ICrownShape | null {
+    if (!template?.trunk || !template.parts.some((part) => part.role === "foliage")) return null;
+    const { halfExtents } = template;
+    return {
+        trunkHeight: template.trunk.height,
+        height: template.height,
+        reach: Math.max(halfExtents.x, halfExtents.z) * PROP_SCATTER.crownSpawnShare,
+        seats: perchSeatsOf(template),
     };
+}
 
-    for (const prop of props) {
-        speciesByLayer[prop.layer].push(prop);
-    }
-
-    return speciesByLayer;
+function crownAt(shape: ICrownShape, base: Vector3Tuple, yaw: number, scale: number): ICanopyCrown {
+    return {
+        base,
+        bottom: shape.trunkHeight * scale,
+        top: shape.height * scale,
+        radius: shape.reach * scale,
+        seats: shape.seats,
+        yaw,
+        scale,
+    };
 }
