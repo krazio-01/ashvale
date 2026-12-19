@@ -1,5 +1,6 @@
 import type { Vector2Tuple } from "three";
-import type { IClaimStamp, ISolidSize } from "@/types/world";
+import type { ISolidSize } from "@/types/world";
+import type { LandMap } from "@/world/terrain/landMap/LandMap";
 import type {
     IClutterPieceSpec,
     IFieldPieceSpec,
@@ -12,7 +13,7 @@ import type {
     ScenePieceSpec,
 } from "@/types/scenes";
 import { singleSpec, SURFACE_FIELD, SURFACE_KINDS } from "@/constants/placement";
-import { STAMP_STYLE, WATER_CHANNEL } from "@/constants/world";
+import { isWetDepth } from "@/constants/world";
 import { boundsOfBand, boxReach, boxYawAlong } from "@/lib/groundBoxes";
 import {
     createSeededRandom,
@@ -22,9 +23,10 @@ import {
     pickRandomOrNull,
     valueInRange,
 } from "@/lib/helpers";
-import { segmentFrame, yawFrame } from "@/lib/lineGeometry";
+import { segmentFrame } from "@/lib/lineGeometry";
 import { ScenePieceKind, SinglePiece } from "@/world/composition/pieces/ScenePieceKind";
 import type {
+    ISceneOutput,
     ISceneTemplate,
     SceneTemplateSource,
     IPieceFrame,
@@ -49,26 +51,26 @@ class ClutterPiece extends ScenePieceKind<IClutterPieceSpec> {
     }
 
     place(spec: IClutterPieceSpec, frame: IPieceFrame): void {
-        const { nextRandom } = frame;
+        const { nextRandom, landMap } = frame;
+        const [aroundX, aroundZ] = spec.around;
+        const siteReach = spec.outsideSite ? frame.site.halfWidth : 0;
+        const candidatePoint: Vector2Tuple = [0, 0];
         for (let item = 0; item < spec.count; item += 1) {
             const model = pickRandomOrNull(spec.models, nextRandom);
             if (!model) return;
 
             const angle = nextRandom() * FULL_TURN;
-            const distance =
-                lerp(spec.reach[0], spec.reach[1], nextRandom()) +
-                (spec.outsideSite ? frame.site.halfWidth : 0);
+            const distance = lerp(spec.reach[0], spec.reach[1], nextRandom()) + siteReach;
             const scale = valueInRange(spec.scaleRange, nextRandom());
-            const [x, z] = ScenePieceKind.toLocal(frame, [
-                spec.around[0] + Math.sin(angle) * distance,
-                spec.around[1] + Math.cos(angle) * distance,
-            ]);
-            if (frame.landMap.waterDepthAt(x, z) > -WATER_CHANNEL.propBankMargin) continue;
+            candidatePoint[0] = aroundX + Math.sin(angle) * distance;
+            candidatePoint[1] = aroundZ + Math.cos(angle) * distance;
+            const [x, z] = ScenePieceKind.toLocal(frame, candidatePoint);
+            if (isWetDepth(landMap.waterDepthAt(x, z))) continue;
             const source = frame.templates(model);
             if (
                 spec.collides &&
                 source &&
-                !frame.landMap.occupancy.isClear(
+                !landMap.occupancy.isClear(
                     x,
                     z,
                     ScenePieceKind.horizontalReach(source, scale),
@@ -83,7 +85,7 @@ class ClutterPiece extends ScenePieceKind<IClutterPieceSpec> {
                     x,
                     ScenePieceKind.groundedHeight(
                         source,
-                        ScenePieceKind.baseGround(frame.landMap, source, x, z, scale) - spec.sink,
+                        ScenePieceKind.baseGround(landMap, source, x, z, scale) - spec.sink,
                         scale
                     ),
                     z,
@@ -149,49 +151,67 @@ class RowPiece extends ScenePieceKind<IRowPieceSpec> {
         const [fromX, fromZ] = spec.from;
         const { alongX, alongZ, length } = segmentFrame(fromX, fromZ, spec.to[0], spec.to[1]);
         if (length === 0) return;
-        const along: Vector2Tuple = [alongX, alongZ];
-
         const slots: {
             model: SceneModel;
             source: ISceneTemplate;
             centre: number;
             yaw: number;
+            cosine: number;
+            sine: number;
             scale: number;
         }[] = [];
-        const candidates = spec.models.flatMap((model) => {
+        const candidates: {
+            model: SceneModel;
+            source: ISceneTemplate;
+            scale: number;
+            width: number;
+        }[] = [];
+        const baseCosine = Math.cos(spec.yaw);
+        const baseSine = Math.sin(spec.yaw);
+        let widest = 0;
+        for (const model of spec.models) {
             const source = frame.templates(model);
-            if (!source) return [];
+            if (!source) continue;
             const scale = RowPiece.scaleOf(spec, source);
-            const width = RowPiece.halfAlong(source, scale, spec.yaw, along) * 2;
-            return [{ model, source, scale, width }];
-        });
+            const width =
+                RowPiece.halfAlong(source, scale, baseCosine, baseSine, alongX, alongZ) * 2;
+            candidates.push({ model, source, scale, width });
+            widest = Math.max(widest, width);
+        }
         const fitting: typeof candidates = [];
         let cursor = 0;
+        let lastHalf = 0;
         for (;;) {
-            fitting.length = 0;
-            for (const candidate of candidates)
-                if (cursor + candidate.width <= length) fitting.push(candidate);
-            const picked = pickRandomOrNull(fitting, frame.nextRandom);
+            let choices = candidates;
+            if (!(cursor + widest <= length)) {
+                fitting.length = 0;
+                for (const candidate of candidates)
+                    if (cursor + candidate.width <= length) fitting.push(candidate);
+                choices = fitting;
+            }
+            const picked = pickRandomOrNull(choices, frame.nextRandom);
             if (!picked) break;
             const { model, source, scale } = picked;
             const yaw = spec.yaw + (frame.nextRandom() - 0.5) * spec.yawJitter;
-            const half = RowPiece.halfAlong(source, scale, yaw, along);
+            const aligned = yaw === spec.yaw;
+            const cosine = aligned ? baseCosine : Math.cos(yaw);
+            const sine = aligned ? baseSine : Math.sin(yaw);
+            const half = aligned
+                ? picked.width / 2
+                : RowPiece.halfAlong(source, scale, cosine, sine, alongX, alongZ);
             const next = cursor + (half * 2 + valueInRange(spec.gap, frame.nextRandom()));
             if (!(next > cursor)) break;
-            slots.push({ model, source, centre: cursor + half, yaw, scale });
+            slots.push({ model, source, centre: cursor + half, yaw, cosine, sine, scale });
+            lastHalf = half;
             cursor = next;
         }
         const last = slots.at(-1);
         if (!last) return;
-        const shift =
-            (length - last.centre - RowPiece.halfAlong(last.source, last.scale, last.yaw, along)) /
-            2;
+        const shift = (length - last.centre - lastHalf) / 2;
 
-        for (const { model, source, centre, yaw, scale } of slots) {
-            const cosYaw = Math.cos(yaw);
-            const sinYaw = Math.sin(yaw);
+        for (const { model, source, centre, yaw, cosine: cosYaw, sine: sinYaw, scale } of slots) {
             const depth = spec.alignsFront
-                ? RowPiece.halfAlong(source, scale, yaw, [sinYaw, cosYaw])
+                ? RowPiece.halfAlong(source, scale, cosYaw, sinYaw, sinYaw, cosYaw)
                 : 0;
             const toUnits = source.unitScale * scale;
             const { x: offsetX, z: offsetZ } = source.template.centerOffset;
@@ -200,11 +220,11 @@ class RowPiece extends ScenePieceKind<IRowPieceSpec> {
                     model,
                     [
                         fromX +
-                            along[0] * (shift + centre) -
+                            alongX * (shift + centre) -
                             sinYaw * depth -
                             (offsetX * cosYaw + offsetZ * sinYaw) * toUnits,
                         fromZ +
-                            along[1] * (shift + centre) -
+                            alongZ * (shift + centre) -
                             cosYaw * depth -
                             (offsetZ * cosYaw - offsetX * sinYaw) * toUnits,
                     ],
@@ -235,11 +255,11 @@ class RowPiece extends ScenePieceKind<IRowPieceSpec> {
     private static halfAlong(
         { template, unitScale }: ISceneTemplate,
         scale: number,
-        yaw: number,
-        [alongX, alongZ]: Vector2Tuple
+        cosYaw: number,
+        sinYaw: number,
+        alongX: number,
+        alongZ: number
     ): number {
-        const cosYaw = Math.cos(yaw);
-        const sinYaw = Math.sin(yaw);
         return (
             (Math.abs(alongX * cosYaw - alongZ * sinYaw) * template.halfExtents.x +
                 Math.abs(alongX * sinYaw + alongZ * cosYaw) * template.halfExtents.z) *
@@ -328,48 +348,13 @@ class FieldPiece extends ScenePieceKind<IFieldPieceSpec> {
         footing: "barrier",
     };
 
-    private static readonly crestRock: IFieldFill = { ...FieldPiece.barrierRock, footing: "crest" };
-
-    static *fillCrests(
-        barrierFrame: IBarrierFrame,
-        stamps: readonly IClaimStamp[],
-        seed: number
-    ): Generator<void> {
-        const { crestHalfWidth } = SURFACE_FIELD;
-        for (const relief of stamps) {
-            if (!STAMP_STYLE[relief.role].isMassif) continue;
-            const frame = {
-                ...barrierFrame,
-                nextRandom: createSeededRandom(
-                    derivedSeed(
-                        seed,
-                        "crest",
-                        `${relief.centerX.toFixed(1)}:${relief.centerZ.toFixed(1)}`
-                    )
-                ),
-            };
-            const { alongX, alongZ, acrossX, acrossZ } = yawFrame(relief.yaw);
-            const across = Math.max(0, relief.halfWidth - crestHalfWidth);
-            const along = Math.max(0, relief.halfDepth - crestHalfWidth);
-            const corner = (sideAcross: number, sideAlong: number): Vector2Tuple => [
-                relief.centerX + acrossX * across * sideAcross + alongX * along * sideAlong,
-                relief.centerZ + acrossZ * across * sideAcross + alongZ * along * sideAlong,
-            ];
-            yield* ScenePieceKind.fillFieldSteps(
-                frame,
-                FieldPiece.crestRock,
-                ScenePieceKind.bandOutline(
-                    [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1), corner(-1, -1)],
-                    crestHalfWidth
-                ),
-                ScenePieceKind.noCells
-            );
-        }
-    }
-
     static *fillSteepGround(frame: IFieldFrame): Generator<void> {
         const { landMap } = frame;
         const { bankSteepness, bankDepthPerSteepness, bankTileSize } = SURFACE_FIELD;
+        const distanceOutside = (x: number, z: number): number =>
+            landMap.occupancy.isClear(x, z, 0, "groundCover")
+                ? (bankSteepness - landMap.steepnessAt(x, z)) * bankDepthPerSteepness
+                : Infinity;
         for (const bounds of landMap.tilesWhere("steepness", bankSteepness, bankTileSize))
             yield* ScenePieceKind.fillFieldSteps(
                 frame,
@@ -377,10 +362,7 @@ class FieldPiece extends ScenePieceKind<IFieldPieceSpec> {
                 {
                     bounds,
                     edgeWidth: bankDepthPerSteepness,
-                    distanceOutside: (x, z) =>
-                        landMap.occupancy.isClear(x, z, 0, "groundCover")
-                            ? (bankSteepness - landMap.steepnessAt(x, z)) * bankDepthPerSteepness
-                            : Infinity,
+                    distanceOutside,
                 },
                 ScenePieceKind.noCells
             );
@@ -414,16 +396,15 @@ export function pieceGuardSpots(
     return pieceKindOf(spec.piece).guardSpots(spec, templates);
 }
 
-export function* placeBarrierFields(
-    frame: IBarrierFrame,
-    stamps: readonly IClaimStamp[],
-    seed: number
-): Generator<void> {
+export function* placeBarrierFields(frame: IBarrierFrame, seed: number): Generator<void> {
     yield* FieldPiece.fillSteepGround({
         ...frame,
         nextRandom: createSeededRandom(derivedSeed(seed, "steepGround")),
     });
-    yield* FieldPiece.fillCrests(frame, stamps, seed);
+}
+
+export function settleCrestRocks(landMap: LandMap, crestRocks: ISceneOutput["crestRocks"]): void {
+    BoulderFacePiece.settleCrests(landMap, crestRocks);
 }
 
 export function placePiece(spec: ScenePieceSpec, frame: IPieceFrame): void {

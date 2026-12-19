@@ -3,30 +3,28 @@ import type {
     IClaimStamp,
     IEyeSpot,
     IFeatureRules,
-    ILinkPath,
     ILookCost,
     IRuleShape,
     RuleShapeKind,
     StampRole,
 } from "@/types/world";
 import { EYE_SPOTS, LOOK_BUDGETS } from "@/constants/world";
-import { CROSSING_SPAN, PLAYER } from "@/constants/player";
+import { PLAYER } from "@/constants/player";
 import { ERRORS } from "@/constants/strings";
-import { cutShapeOf, distanceOutsideOrientedBox } from "@/lib/groundBoxes";
-import { createSeededRandom, derivedSeed, yawFromDirection } from "@/lib/helpers";
+import { cutShapeOf, distanceOutsideOrientedBox, isInsideOrientedBox } from "@/lib/groundBoxes";
+import { createSeededRandom, derivedSeed, keysOf, yawFromDirection } from "@/lib/helpers";
 import { yawFrame } from "@/lib/lineGeometry";
 import {
     crossingHalfDepthOf,
     forEachStampSample,
     gapWalkElevationOf,
     STAMP_SAMPLE_SPACING,
+    TRAVERSAL_LANE_HALF_WIDTH,
     TRAVERSAL_SHAPES,
-    traversalCutOf,
     type GroundSampler,
 } from "@/world/ChapterGeometry";
 
 interface IRuleInput {
-    linkPaths: readonly ILinkPath[];
     cellSize: number;
     seed: number;
 }
@@ -46,39 +44,40 @@ abstract class RuleEmitter {
     protected abstract shapesOf(stamp: IClaimStamp, input: IRuleInput): IRuleShape[];
 
     protected static killOf(stamp: IClaimStamp, takeOff: number): IRuleShape {
-        return {
-            kind: "kill",
-            centerX: stamp.centerX,
-            centerZ: stamp.centerZ,
-            halfWidth: stamp.halfWidth,
-            halfDepth: stamp.halfDepth,
-            yaw: stamp.yaw,
-            bottom: stamp.elevation,
-            top: takeOff,
-            rim: takeOff,
-            collides: false,
-            lookBand: {
-                inward: Math.min(stamp.halfWidth, stamp.halfDepth),
-                outward:
-                    stamp.faceWidth +
-                    cutShapeOf(stamp.role, stamp.halfWidth, stamp.halfDepth).outerReach,
-            },
-        };
+        return RuleEmitter.gapShapeOf(stamp, "kill", stamp.elevation, takeOff, {
+            inward: Math.min(stamp.halfWidth, stamp.halfDepth),
+            outward:
+                stamp.faceWidth +
+                cutShapeOf(stamp.role, stamp.halfWidth, stamp.halfDepth).outerReach,
+        });
     }
 
     protected static jumpOf(stamp: IClaimStamp, takeOff: number): IRuleShape {
+        return RuleEmitter.gapShapeOf(stamp, "jump", takeOff, takeOff, {
+            inward: PLAYER.radius,
+            outward: 0,
+        });
+    }
+
+    private static gapShapeOf(
+        stamp: IClaimStamp,
+        kind: RuleShapeKind,
+        bottom: number,
+        takeOff: number,
+        lookBand: IRuleShape["lookBand"]
+    ): IRuleShape {
         return {
-            kind: "jump",
+            kind,
             centerX: stamp.centerX,
             centerZ: stamp.centerZ,
             halfWidth: stamp.halfWidth,
             halfDepth: stamp.halfDepth,
             yaw: stamp.yaw,
-            bottom: takeOff,
+            bottom,
             top: takeOff,
             rim: takeOff,
             collides: false,
-            lookBand: { inward: PLAYER.radius, outward: 0 },
+            lookBand,
         };
     }
 }
@@ -90,32 +89,25 @@ class PlainRules extends RuleEmitter {
 }
 
 class CrossingGapRules extends RuleEmitter {
-    protected shapesOf(stamp: IClaimStamp, { linkPaths, cellSize }: IRuleInput): IRuleShape[] {
+    protected shapesOf(stamp: IClaimStamp, { cellSize }: IRuleInput): IRuleShape[] {
         const takeOff = gapWalkElevationOf(stamp.elevation);
-        const shapes = [RuleEmitter.killOf(stamp, takeOff), RuleEmitter.jumpOf(stamp, takeOff)];
-        const corridor = stamp.linkIndex === null ? undefined : linkPaths[stamp.linkIndex];
-        if (!corridor) return shapes;
-        const { laneHalfWidth } = traversalCutOf(corridor, CROSSING_SPAN);
-        shapes.push({
-            kind: "walk",
-            centerX: stamp.centerX,
-            centerZ: stamp.centerZ,
-            halfWidth: Math.max(laneHalfWidth, cellSize),
-            halfDepth: crossingHalfDepthOf(stamp.halfDepth),
-            yaw: stamp.yaw,
-            bottom: takeOff - cellSize,
-            top: takeOff,
-            rim: takeOff,
-            collides: false,
-            lookBand: { inward: 0, outward: 0 },
-        });
-        return shapes;
-    }
-}
-
-class CrossingFlankRules extends RuleEmitter {
-    protected shapesOf(stamp: IClaimStamp): IRuleShape[] {
-        return [RuleEmitter.killOf(stamp, gapWalkElevationOf(stamp.elevation))];
+        return [
+            RuleEmitter.killOf(stamp, takeOff),
+            RuleEmitter.jumpOf(stamp, takeOff),
+            {
+                kind: "walk",
+                centerX: stamp.centerX,
+                centerZ: stamp.centerZ,
+                halfWidth: Math.max(TRAVERSAL_LANE_HALF_WIDTH, cellSize),
+                halfDepth: crossingHalfDepthOf(stamp.halfDepth),
+                yaw: stamp.yaw,
+                bottom: takeOff - cellSize,
+                top: takeOff,
+                rim: takeOff,
+                collides: false,
+                lookBand: { inward: 0, outward: 0 },
+            },
+        ];
     }
 }
 
@@ -141,17 +133,7 @@ export function ruleShapeAt(
 ): IRuleShape {
     for (const { shapes } of rules)
         for (const shape of shapes)
-            if (
-                shape.kind === kind &&
-                distanceOutsideOrientedBox(
-                    localX - shape.centerX,
-                    localZ - shape.centerZ,
-                    Math.cos(shape.yaw),
-                    Math.sin(shape.yaw),
-                    shape.halfWidth,
-                    shape.halfDepth
-                ) <= 0
-            )
+            if (shape.kind === kind && isInsideOrientedBox(localX, localZ, shape, shape.yaw))
                 return shape;
     throw new Error(ERRORS.missingRuleShape(kind, localX, localZ));
 }
@@ -207,13 +189,14 @@ function eyeSpotsOf(shapes: readonly IRuleShape[], seed: number): IEyeSpot[] {
                 ),
                 role,
             });
-        if (shape.kind === "jump")
-            for (const end of [-1, 1])
+        if (shape.kind === "jump") {
+            for (let end = -1; end <= 1; end += 2)
                 for (const share of EYE_SPOTS.lipAcrossShares)
                     spotAt(share * shape.halfWidth, end * shape.halfDepth, "lip", 0, -end);
-        if (shape.kind === "jump") continue;
-        for (const acrossSide of [-1, 1])
-            for (const alongSide of [-1, 1])
+            continue;
+        }
+        for (let acrossSide = -1; acrossSide <= 1; acrossSide += 2)
+            for (let alongSide = -1; alongSide <= 1; alongSide += 2)
                 spotAt(
                     acrossSide * shape.halfWidth,
                     alongSide * shape.halfDepth,
@@ -232,15 +215,11 @@ function eyeSpotsOf(shapes: readonly IRuleShape[], seed: number): IEyeSpot[] {
 
 export function lookBudgetOverruns(costs: readonly ILookCost[]): string[] {
     const overruns: string[] = [];
-    for (const { look, nearTriangles, farTriangles, instances } of costs) {
-        const budget = LOOK_BUDGETS[look];
-        const checks: [string, number, number][] = [
-            ["nearTriangles", nearTriangles, budget.nearTriangles],
-            ["farTriangles", farTriangles, budget.farTriangles],
-            ["instances", instances, budget.instances],
-        ];
-        for (const [field, value, limit] of checks)
-            if (value > limit) overruns.push(ERRORS.lookBudget(look, field, value, limit));
+    for (const cost of costs) {
+        const budget = LOOK_BUDGETS[cost.look];
+        for (const field of keysOf(budget))
+            if (cost[field] > budget[field])
+                overruns.push(ERRORS.lookBudget(cost.look, field, cost[field], budget[field]));
     }
     return overruns;
 }
@@ -249,12 +228,6 @@ const PLAIN_RULES = new PlainRules();
 
 const RULE_EMITTERS: Record<StampRole, RuleEmitter> = {
     wallRunGap: new WallRunGapRules(),
-    linkGrade: PLAIN_RULES,
     wallRunFace: PLAIN_RULES,
-    corridorBank: PLAIN_RULES,
-    sealRing: PLAIN_RULES,
-    sealTier: PLAIN_RULES,
-    gateOpening: PLAIN_RULES,
     crossingGap: new CrossingGapRules(),
-    crossingFlank: new CrossingFlankRules(),
 };

@@ -1,6 +1,7 @@
 import { Matrix4, Quaternion, Vector3 } from "three";
 import type { Vector2Tuple, Vector3Tuple } from "three";
 import type {
+    IBoxFrame,
     ILocalPoint,
     IModelTemplate,
     FieldFooting,
@@ -25,10 +26,12 @@ import type {
 } from "@/types/scenes";
 import { PropLayer as Layer } from "@/types/world";
 import type { StaticCollider } from "@/types/physics";
-import type { IGridSample, LandMap } from "@/world/terrain/LandMap";
+import type { IGridSample } from "@/world/terrain/landMap/TerrainGrid";
+import type { LandMap } from "@/world/terrain/landMap/LandMap";
 import type { FractalNoise } from "@/lib/noise";
 import { deriveColliderShape, templateShapeCollider } from "@/systems/physics/RapierWorld";
 import {
+    BLOCKER_BAND,
     LIP_ROCK,
     ROCK_EMBED,
     SCENE_LAYOUT,
@@ -41,11 +44,11 @@ import {
     SPAN_CLEARANCE,
     SPAN_CLEARANCE_SLACK,
 } from "@/constants/player";
-import { PROP_SCALE, TRAIL, WATER_CHANNEL, metresToUnits } from "@/constants/world";
+import { PROP_SCALE, TRAIL, isWetDepth, metresToUnits } from "@/constants/world";
 import { PERCHED_EFFECTS, SOCKET_EFFECTS } from "@/constants/effects";
 import { perchPointsOf, perchSeatsOf } from "@/world/assets/ModelPreparation";
 import { ENEMY_PLACEMENT } from "@/constants/enemies";
-import { boundsOfBand, BOX_CORNERS } from "@/lib/groundBoxes";
+import { boundsOfBand, BOX_CORNERS, yawedPointX, yawedPointZ } from "@/lib/groundBoxes";
 import {
     drain,
     FULL_TURN,
@@ -78,12 +81,23 @@ interface IDressingRock {
     collider: StaticCollider;
 }
 
+interface ICrestSeat {
+    mesh: ISceneMesh;
+    collider: StaticCollider;
+    footing: Vector2Tuple;
+    halfAlong: number;
+    halfDepth: number;
+    yaw: number;
+    crest: number;
+}
+
 export interface ISceneOutput {
     meshes: ISceneMesh[];
     placedPieces: IPlacedPiece[];
     detachedMeshes: ISceneMesh[];
     colliders: StaticCollider[];
     dressingRocks: IDressingRock[];
+    crestRocks: ICrestSeat[];
     markers: ISceneMarker[];
     effectAnchors: IEffectAnchor[];
 }
@@ -115,7 +129,7 @@ interface IRockSeat {
 }
 
 interface IFieldTargets {
-    keys: number[];
+    slots: number[];
     slotByKey: Map<number, number>;
     places: Float64Array;
     deepest: number;
@@ -157,6 +171,15 @@ export abstract class ScenePieceKind<TSpec extends ScenePieceSpec> {
     private static readonly scratchPosition = new Vector3();
 
     private static readonly scratchScale = new Vector3();
+
+    private static readonly footprint: IBoxFrame = {
+        centerX: 0,
+        centerZ: 0,
+        halfWidth: 0,
+        halfDepth: 0,
+        cosine: 1,
+        sine: 0,
+    };
 
     protected static readonly noCells = new Int32Array(0);
 
@@ -213,8 +236,8 @@ export abstract class ScenePieceKind<TSpec extends ScenePieceSpec> {
             const across = acrossSide * halfAcross,
                 along = alongSide * halfAlong;
             const elevation = landMap.surfaceElevationAt(
-                centreX + across * cosYaw + along * sinYaw,
-                centreZ - across * sinYaw + along * cosYaw
+                yawedPointX(centreX, across, along, cosYaw, sinYaw),
+                yawedPointZ(centreZ, across, along, cosYaw, sinYaw)
             );
             lowest = Math.min(lowest, elevation);
             highest = Math.max(highest, elevation);
@@ -295,7 +318,7 @@ export abstract class ScenePieceKind<TSpec extends ScenePieceSpec> {
                 : null;
         if (layer === Layer.Rock && !seat) return;
         const seated = seat ? seat.position : position;
-        ScenePieceKind.emitMesh(frame, model, seated, yaw, scale, layer);
+        if (!ScenePieceKind.emitMesh(frame, model, seated, yaw, scale, layer)) return;
         if (seat) ScenePieceKind.surroundWithField(frame, model, seat, scale[0]);
         if (collides)
             ScenePieceKind.emitCollider(frame, model, seated, yaw, scale, colliderShape, null);
@@ -458,17 +481,20 @@ export abstract class ScenePieceKind<TSpec extends ScenePieceSpec> {
         );
         let covered = 0;
         let hanging = 0;
-        for (let row = 0; row < rows; row += 1)
+        for (let row = 0; row < rows; row += 1) {
+            const rowStart = row * columns;
+            const z = (firstRow + row + 0.5) * cellSize;
             for (let column = 0; column < columns; column += 1) {
-                const height = heights[row * columns + column];
+                const height = heights[rowStart + column];
                 if (height === Infinity) continue;
                 covered += 1;
                 const ground = landMap.surfaceElevationAt(
                     (firstColumn + column + 0.5) * cellSize,
-                    (firstRow + row + 0.5) * cellSize
+                    z
                 );
                 if (height - ground > LIP_ROCK.hangHeight) hanging += 1;
             }
+        }
         return covered > 0 ? hanging / covered : 0;
     }
 
@@ -571,17 +597,16 @@ export abstract class ScenePieceKind<TSpec extends ScenePieceSpec> {
                 distanceOutside(x, z) + ScenePieceKind.fieldEdgeAt(frame, x, z, edgeWidth),
         };
         frame.landMap.paintSurface(fill.surface, outline.bounds, outline.distanceOutside);
-        const { keys, slotByKey, places, deepest } = ScenePieceKind.fieldTargets(
+        const { slots, slotByKey, places, deepest } = ScenePieceKind.fieldTargets(
             frame.landMap,
             outline
         );
-        const covered = new Uint8Array(keys.length);
+        const covered = new Uint8Array(slots.length);
         let coveredCount = ScenePieceKind.markCovered(alreadyCovered, slotByKey, covered);
-        const goal = keys.length * SURFACE_KINDS[fill.surface].coverage;
-        for (const key of pickRandomSubset(keys, keys.length, frame.nextRandom)) {
+        const goal = slots.length * SURFACE_KINDS[fill.surface].coverage;
+        for (const slot of pickRandomSubset(slots, slots.length, frame.nextRandom)) {
             if (coveredCount >= goal) return;
-            const slot = slotByKey.get(key);
-            if (slot === undefined || covered[slot] !== 0) continue;
+            if (covered[slot] !== 0) continue;
             const seat = ScenePieceKind.placeFieldRock(
                 frame,
                 fill,
@@ -637,7 +662,7 @@ export abstract class ScenePieceKind<TSpec extends ScenePieceSpec> {
     private static fieldEdgeAt(frame: IFieldFrame, x: number, z: number, width: number): number {
         const { edgeWavelength, edgeShare } = SURFACE_FIELD;
         return (
-            frame.edgeNoise.sampleSigned(x / edgeWavelength, z / edgeWavelength, 2, 0.5) *
+            frame.edgeNoise.sampleSigned(x / edgeWavelength, z / edgeWavelength, 2) *
             width *
             edgeShare
         );
@@ -654,7 +679,7 @@ export abstract class ScenePieceKind<TSpec extends ScenePieceSpec> {
         const firstRow = Math.floor((bounds.centerZ - bounds.halfDepth) / cellSize);
         const lastRow = Math.floor((bounds.centerZ + bounds.halfDepth) / cellSize);
         const targets: IFieldTargets = {
-            keys: [],
+            slots: [],
             slotByKey: new Map(),
             places: new Float64Array(
                 Math.max(0, lastColumn - firstColumn + 1) * Math.max(0, lastRow - firstRow + 1) * 3
@@ -662,25 +687,25 @@ export abstract class ScenePieceKind<TSpec extends ScenePieceSpec> {
             deepest: 0,
         };
         const trailReach = ScenePieceKind.trailReachOf(landMap);
-        for (let row = firstRow; row <= lastRow; row += 1)
+        for (let row = firstRow; row <= lastRow; row += 1) {
+            const z = (row + 0.5) * cellSize;
             for (let column = firstColumn; column <= lastColumn; column += 1) {
                 const x = (column + 0.5) * cellSize;
-                const z = (row + 0.5) * cellSize;
                 const outside = distanceOutside(x, z);
                 if (outside > 0) continue;
                 landMap.sampleAt(x, z, sample);
                 if (sample.trailDistance <= trailReach) continue;
-                if (sample.waterDepth > -WATER_CHANNEL.propBankMargin) continue;
+                if (isWetDepth(sample.waterDepth)) continue;
                 if (sample.footprintDistance > landMap.outerReach) continue;
-                const slot = targets.keys.length;
-                const key = landMap.undersideCellKey(column, row);
-                targets.keys.push(key);
-                targets.slotByKey.set(key, slot);
+                const slot = targets.slots.length;
+                targets.slots.push(slot);
+                targets.slotByKey.set(landMap.undersideCellKey(column, row), slot);
                 targets.places[slot * 3] = x;
                 targets.places[slot * 3 + 1] = z;
                 targets.places[slot * 3 + 2] = -outside;
                 targets.deepest = Math.max(targets.deepest, -outside);
             }
+        }
         return targets;
     }
 
@@ -750,11 +775,17 @@ export abstract class ScenePieceKind<TSpec extends ScenePieceSpec> {
         layer: PropLayer,
         tint: Vector3Tuple | null = null,
         tilt: Quaternion | null = null
-    ): void {
+    ): boolean {
         const source = frame.templates(model);
-        if (!source) return;
+        if (!source) return false;
 
         const fullScale = ScenePieceKind.unitScaled(scale, source.unitScale);
+        if (
+            layer !== Layer.Rock &&
+            layer !== Layer.Structure &&
+            ScenePieceKind.reachesPit(frame.landMap, source.template, position, yaw, fullScale)
+        )
+            return false;
         const rotation = ScenePieceKind.rotation.setFromAxisAngle(ScenePieceKind.upAxis, yaw);
         if (tilt) rotation.premultiply(tilt);
         const matrix = new Matrix4().compose(
@@ -771,6 +802,31 @@ export abstract class ScenePieceKind<TSpec extends ScenePieceSpec> {
             fullScale,
             matrix
         );
+        return true;
+    }
+
+    private static reachesPit(
+        landMap: LandMap,
+        template: IModelTemplate,
+        [x, , z]: Vector3Tuple,
+        yaw: number,
+        [scaleX, , scaleZ]: Vector3Tuple
+    ): boolean {
+        if (landMap.pits.length === 0) return false;
+        const footprint = ScenePieceKind.footprint;
+        const cosine = Math.cos(yaw);
+        const sine = Math.sin(yaw);
+        const offsetX = template.centerOffset.x * scaleX;
+        const offsetZ = template.centerOffset.z * scaleZ;
+        footprint.centerX = yawedPointX(x, offsetX, offsetZ, cosine, sine);
+        footprint.centerZ = yawedPointZ(z, offsetX, offsetZ, cosine, sine);
+        footprint.halfWidth = template.halfExtents.x * scaleX;
+        footprint.halfDepth = template.halfExtents.z * scaleZ;
+        footprint.cosine = cosine;
+        footprint.sine = sine;
+        for (const pit of landMap.pits)
+            if (pit.outline.reachesBox(footprint, BLOCKER_BAND.pitSampleSpacing)) return true;
+        return false;
     }
 
     protected static emitCollider(
@@ -1016,7 +1072,17 @@ export class SinglePiece extends ScenePieceKind<ISinglePieceSpec> {
                     centreY,
                     centreZ - shift * Math.sin(yaw),
                 ];
-                if (spec.collides)
+                if (
+                    ScenePieceKind.emitMesh(
+                        frame,
+                        spec.model,
+                        position,
+                        yaw,
+                        tileScale,
+                        spec.layer
+                    ) &&
+                    spec.collides
+                )
                     ScenePieceKind.emitCollider(
                         frame,
                         spec.model,
@@ -1026,14 +1092,15 @@ export class SinglePiece extends ScenePieceKind<ISinglePieceSpec> {
                         spec.colliderShape,
                         null
                     );
-                ScenePieceKind.emitMesh(frame, spec.model, position, yaw, tileScale, spec.layer);
             }
             return;
         }
 
         const [x, z] = ScenePieceKind.toLocal(frame, spec.at);
-        const host = spec.perch?.on;
-        if (host && !frame.out.meshes.some(({ model }) => model === host)) return;
+        const hostMatrix = spec.perch
+            ? SinglePiece.nearestMatrix(frame, spec.perch.on, x, z)
+            : null;
+        if (spec.perch && !hostMatrix) return;
         const perchSource = spec.perch ? frame.templates(spec.perch.on) : null;
         const lift =
             spec.perch && perchSource
@@ -1047,12 +1114,12 @@ export class SinglePiece extends ScenePieceKind<ISinglePieceSpec> {
             x,
             ScenePieceKind.groundedHeight(
                 source,
-                (spec.perch && perchSource
+                (spec.perch && perchSource && hostMatrix
                     ? ScenePieceKind.baseGround(
                           frame.landMap,
                           perchSource,
-                          frame.originX,
-                          frame.originZ,
+                          hostMatrix.elements[12],
+                          hostMatrix.elements[14],
                           spec.perch.scale
                       )
                     : ScenePieceKind.baseGround(frame.landMap, source, x, z, spec.scale)) -
@@ -1096,15 +1163,42 @@ export class SinglePiece extends ScenePieceKind<ISinglePieceSpec> {
         if (source) SinglePiece.emitDress(frame, spec, source, position, yaw);
     }
 
+    private static nearestMatrix(
+        frame: IPieceFrame,
+        model: SceneModel,
+        x: number,
+        z: number
+    ): Matrix4 | null {
+        let nearest: Matrix4 | null = null;
+        let nearestSquared = Infinity;
+        for (const mesh of frame.out.meshes) {
+            if (mesh.model !== model) continue;
+            const gapX = mesh.matrix.elements[12] - x;
+            const gapZ = mesh.matrix.elements[14] - z;
+            const gapSquared = gapX * gapX + gapZ * gapZ;
+            if (gapSquared < nearestSquared) {
+                if (gapSquared === 0) return mesh.matrix;
+                nearest = mesh.matrix;
+                nearestSquared = gapSquared;
+            }
+        }
+        return nearest;
+    }
+
     private static markSockets(
         frame: IPieceFrame,
         kind: SceneMarkerKind,
         firstAnchor: number,
         yaw: number
     ): void {
+        const anchors = frame.out.effectAnchors;
+        if (firstAnchor === anchors.length) return;
         const points = new Map<string, ILocalPoint>();
-        for (const anchor of frame.out.effectAnchors.splice(firstAnchor))
+        for (let index = firstAnchor; index < anchors.length; index++) {
+            const anchor = anchors[index];
             points.set(`${anchor.localX},${anchor.elevation},${anchor.localZ}`, anchor);
+        }
+        anchors.length = firstAnchor;
         for (const { localX, elevation, localZ } of points.values())
             ScenePieceKind.emitMarker(frame, kind, [localX, localZ], elevation, yaw);
     }

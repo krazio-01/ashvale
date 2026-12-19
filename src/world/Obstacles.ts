@@ -2,6 +2,7 @@ import {
     Box3,
     CatmullRomCurve3,
     InstancedBufferAttribute,
+    DynamicDrawUsage,
     LineCurve3,
     Euler,
     Group,
@@ -28,7 +29,13 @@ import {
 } from "@/lib/helpers";
 import { COLOR_SIZE, freezeTransform, worldPointOf } from "@/lib/meshes";
 import { yawFrame, type ISegmentFrame } from "@/lib/lineGeometry";
-import { metresToUnits, GATE_RULES, GAP_CROSSING, TERRAIN, WORLD } from "@/constants/world";
+import {
+    metresToUnits,
+    GATE_RULES,
+    GAP_CROSSING,
+    TERRAIN,
+    GRAVITY_MAGNITUDE,
+} from "@/constants/world";
 import { HITSTOP } from "@/constants/combat";
 import { PROP_LAYER_RULES } from "@/constants/placement";
 import type { EffectCueId } from "@/constants/effects";
@@ -62,15 +69,9 @@ import type {
     IWorldEntity,
     PropColliderShape,
 } from "@/types/world";
+import { yawedPointX, yawedPointZ } from "@/lib/groundBoxes";
 import type { StaticCollider } from "@/types/physics";
 import type { ISceneMarker, SceneMarkerKind } from "@/types/scenes";
-
-export const OBSTACLES: Partial<Record<SceneMarkerKind, ObstacleFactory>> = {
-    puzzleGate: (spawn) => new PuzzleGate(spawn),
-    secretWall: (spawn) => new SecretWall(spawn),
-    gorgeLedge: (spawn) => new GorgeLedge(spawn),
-    collapsingBridge: (spawn) => new CollapsingBridge(spawn),
-};
 
 interface IObstacleSpawn {
     context: IWorldContext;
@@ -208,9 +209,9 @@ abstract class GateBarrier extends Obstacle {
                 {
                     kind: "cuboid",
                     at: [
-                        x + middle.x * cos + middle.z * sin,
+                        yawedPointX(x, middle.x, middle.z, cos, sin),
                         y + this.doorHeight / 2,
-                        z - middle.x * sin + middle.z * cos,
+                        yawedPointZ(z, middle.x, middle.z, cos, sin),
                     ],
                     halfExtents: [size.x / 2, this.doorHeight / 2, size.z / 2],
                     yaw: marker.yaw,
@@ -342,10 +343,11 @@ class PlacedPieces {
     private static readonly scratchOffset = new Vector3();
     private static readonly scratchOrigin = new Vector3();
     private static readonly scratchScale = new Vector3();
-    private static readonly fallReach =
-        (Math.abs(WORLD.gravity) * GAP_CROSSING.fallSeconds ** 2) / 2;
+    private static readonly fallReach = (GRAVITY_MAGNITUDE * GAP_CROSSING.fallSeconds ** 2) / 2;
 
-    private matricesDirty = false;
+    private readonly matrices: InstancedBufferAttribute;
+    private firstChanged = Infinity;
+    private lastChanged = -1;
     readonly meshes: InstancedMesh[];
     private readonly bodies: (RigidBody | null)[];
 
@@ -360,15 +362,21 @@ class PlacedPieces {
         for (const [index, { tint = 1 }] of placements.entries())
             tints.fill(tint, index * COLOR_SIZE, (index + 1) * COLOR_SIZE);
         const instanceColor = new InstancedBufferAttribute(tints, COLOR_SIZE);
+        this.matrices = new InstancedBufferAttribute(
+            new Float32Array(placements.length * 16),
+            16
+        ).setUsage(DynamicDrawUsage);
         this.meshes = template.parts.map((part) => {
-            const mesh = new InstancedMesh(part.geometry, part.material, placements.length);
+            const mesh = new InstancedMesh(part.geometry, part.material, 0);
+            mesh.instanceMatrix = this.matrices;
+            mesh.count = placements.length;
             mesh.instanceColor = instanceColor;
             mesh.castShadow = true;
             mesh.receiveShadow = true;
             freezeTransform(mesh);
             return mesh;
         });
-        this.bodies = placements.map(() => null);
+        this.bodies = new Array<RigidBody | null>(placements.length).fill(null);
         for (const index of placements.keys()) this.restore(index);
         this.flushMatrices();
         for (const mesh of this.meshes) {
@@ -445,14 +453,19 @@ class PlacedPieces {
     }
 
     show(index: number, matrix: Matrix4): void {
-        for (const mesh of this.meshes) mesh.setMatrixAt(index, matrix);
-        this.matricesDirty = true;
+        matrix.toArray(this.matrices.array, index * 16);
+        this.firstChanged = Math.min(this.firstChanged, index);
+        this.lastChanged = Math.max(this.lastChanged, index);
     }
 
     flushMatrices(): void {
-        if (!this.matricesDirty) return;
-        for (const mesh of this.meshes) mesh.instanceMatrix.needsUpdate = true;
-        this.matricesDirty = false;
+        if (this.lastChanged < 0) return;
+        const start = this.firstChanged * 16;
+        const end = (this.lastChanged + 1) * 16;
+        this.matrices.addUpdateRange(start, end - start);
+        this.matrices.needsUpdate = true;
+        this.firstChanged = Infinity;
+        this.lastChanged = -1;
     }
 
     hide(index: number): void {
@@ -642,20 +655,21 @@ class GorgeLedge extends GapCrossing {
         const placements: IPiecePlacement[] = [];
         const colliders: StaticCollider[] = [];
         for (const end of [-1, 1]) {
-            const run = this.poses.filter(({ along }) => along * end > 0);
-            if (!run.length) continue;
-            const alongs = run.map(({ along }) => Math.abs(along));
-            const innerEdge = Math.min(...alongs) - this.footLength / 2;
+            let nearest = Infinity;
+            let stoneTop = -Infinity;
+            let floor = Infinity;
+            for (const { along, across } of this.poses) {
+                if (along * end <= 0) continue;
+                nearest = Math.min(nearest, Math.abs(along));
+                stoneTop = Math.max(stoneTop, this.walkElevationAt(along));
+                for (let share = -0.5; share <= 0.5; share += 0.5) {
+                    const point = this.pointAt(along + share * this.footLength, across);
+                    floor = Math.min(floor, groundAt(point.x, point.z));
+                }
+            }
+            if (nearest === Infinity) continue;
+            const innerEdge = nearest - this.footLength / 2;
             const span = this.reach / 2 - innerEdge;
-            const stoneTop = Math.max(...run.map(({ along }) => this.walkElevationAt(along)));
-            const floor = Math.min(
-                ...run.flatMap(({ along, across }) =>
-                    [-0.5, 0, 0.5].map((share) => {
-                        const point = this.pointAt(along + share * this.footLength, across);
-                        return groundAt(point.x, point.z);
-                    })
-                )
-            );
             if (stoneTop - floor <= this.footHeight * support.groundedOfFoot) continue;
             const shelfTop = stoneTop - this.footHeight * support.topBelowStone;
             const rootDepth = Math.min(shelfTop - floor, support.rootDepthOfSpan * span);
@@ -1122,7 +1136,7 @@ class CollapsingBridge extends GapCrossing {
             return;
         }
         const placement = footholds.placementOf(index);
-        const fallen = (Math.abs(WORLD.gravity) * seconds * seconds) / 2;
+        const fallen = (GRAVITY_MAGNITUDE * seconds * seconds) / 2;
         CollapsingBridge.drop.makeTranslation(0, -fallen, 0).multiply(placement.matrix);
         CollapsingBridge.spin.makeRotationX(seconds * GAP_CROSSING.plankSpinRadians);
         footholds.show(index, CollapsingBridge.drop.multiply(CollapsingBridge.spin));
@@ -1184,3 +1198,10 @@ function spreadAlong(
     if (count === 1) return start + run / 2;
     return start + footLength / 2 + (index * (run - footLength)) / (count - 1);
 }
+
+export const OBSTACLES: Partial<Record<SceneMarkerKind, ObstacleFactory>> = {
+    puzzleGate: (spawn) => new PuzzleGate(spawn),
+    secretWall: (spawn) => new SecretWall(spawn),
+    gorgeLedge: (spawn) => new GorgeLedge(spawn),
+    collapsingBridge: (spawn) => new CollapsingBridge(spawn),
+};

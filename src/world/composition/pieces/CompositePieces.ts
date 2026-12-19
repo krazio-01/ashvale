@@ -12,7 +12,7 @@ import type {
     StructureCellKind,
 } from "@/types/scenes";
 import { PropLayer as Layer } from "@/types/world";
-import type { LandMap } from "@/world/terrain/LandMap";
+import type { LandMap } from "@/world/terrain/landMap/LandMap";
 import { walkRiseLimit } from "@/world/terrain/ReachabilityChecker";
 import { templateBoxCollider } from "@/systems/physics/RapierWorld";
 import {
@@ -24,8 +24,8 @@ import {
     SCENE_LAYOUT,
     singleSpec,
 } from "@/constants/placement";
-import { PLAYER_MOTOR_TUNING, UNCLIMBABLE_RISE, PLAYER_REACH } from "@/constants/player";
-import { WATER_CHANNEL } from "@/constants/world";
+import { PLAYER, PLAYER_MOTOR_TUNING, UNCLIMBABLE_RISE, PLAYER_REACH } from "@/constants/player";
+import { isWetDepth } from "@/constants/world";
 import {
     stairsHalfReachOf,
     stairsHalfWidthAt,
@@ -33,7 +33,7 @@ import {
     stairsRiseShareAt,
     stairsSwayAt,
 } from "@/constants/realm";
-import { boxFrameOf } from "@/lib/groundBoxes";
+import { boxFrameOf, yawedPointX, yawedPointZ } from "@/lib/groundBoxes";
 import {
     clamp,
     FULL_TURN,
@@ -47,6 +47,7 @@ import {
 import { segmentFrame } from "@/lib/lineGeometry";
 import { ScenePieceKind, SinglePiece } from "@/world/composition/pieces/ScenePieceKind";
 import type {
+    ISceneOutput,
     ISceneTemplate,
     SceneTemplateSource,
     IPieceFrame,
@@ -432,11 +433,12 @@ export class FlightPiece extends ScenePieceKind<IFlightPieceSpec> {
             for (let sample = 0; !isWet && sample <= SCENE_LAYOUT.baseGroundSamples; sample += 1) {
                 const angle = (sample / SCENE_LAYOUT.baseGroundSamples) * FULL_TURN;
                 const distance = sample === SCENE_LAYOUT.baseGroundSamples ? 0 : reach;
-                isWet =
+                isWet = isWetDepth(
                     frame.landMap.waterDepthAt(
                         x + Math.sin(angle) * distance,
                         z + Math.cos(angle) * distance
-                    ) > -WATER_CHANNEL.propBankMargin;
+                    )
+                );
             }
             if (isWet || plannedGround - ground > (naturalHeight * plannedScale) / 2) continue;
             ScenePieceKind.emitModel(
@@ -453,6 +455,8 @@ export class FlightPiece extends ScenePieceKind<IFlightPieceSpec> {
 }
 
 export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
+    private static readonly passage = PLAYER.radius * 2;
+
     footprint(): IFootprint {
         return {
             at: [0, 0],
@@ -468,85 +472,15 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
     }
 
     place(spec: IBoulderFacePieceSpec, frame: IPieceFrame): void {
-        if (spec.crestShare === null) BoulderFacePiece.placeCourses(spec, frame);
-        else BoulderFacePiece.placeCrest(spec, spec.crestShare, frame);
+        BoulderFacePiece.placeCrest(spec, frame);
     }
 
     models({ models, footModels = [] }: IBoulderFacePieceSpec): readonly SceneModel[] {
         return [...models, ...footModels];
     }
 
-    private static placeCourses(spec: IBoulderFacePieceSpec, frame: IPieceFrame): void {
-        const { site, nextRandom } = frame;
-        if (site.baseElevation === null || site.topElevation === null) return;
-        const rise = site.topElevation - site.baseElevation;
-        if (!(rise > 0)) return;
-        const courses = Math.max(
-            1,
-            Math.round(rise / valueInRange(BOULDER_FACE.courseHeight, nextRandom()))
-        );
-        const courseRise = rise / courses;
-        const collides = layerCollides(Layer.Rock, null);
-
-        for (let course = 0; course < courses; course += 1) {
-            const heightShare = (course + 0.5) / courses;
-            let travelled = -site.halfWidth;
-            while (travelled < site.halfWidth) {
-                const model = pickRandomOrNull(spec.models, nextRandom);
-                const source = model ? frame.templates(model) : null;
-                if (!model || !source) return;
-                const { halfExtents } = source.template;
-                const fitted =
-                    (courseRise *
-                        (1 + BOULDER_FACE.sink) *
-                        valueInRange(BOULDER_FACE.heightFit, nextRandom())) /
-                    (halfExtents.y * 2 * source.unitScale);
-                const scale: Vector3Tuple = [
-                    fitted * valueInRange(BOULDER_FACE.widthShare, nextRandom()),
-                    fitted,
-                    fitted * valueInRange(BOULDER_FACE.depthShare, nextRandom()),
-                ];
-                const halfAlong = halfExtents.x * source.unitScale * scale[0];
-                const next = travelled + halfAlong * 2 * BOULDER_FACE.spacingShare;
-                if (!(next > travelled && Number.isFinite(next))) return;
-                const halfDepth = halfExtents.z * source.unitScale * scale[2];
-                const lean = randomOffset(nextRandom, BOULDER_FACE.yawJitter);
-                const yaw = frame.yaw + (nextRandom() < 0.5 ? Math.PI : 0) + lean;
-                const reachBack =
-                    Math.abs(Math.cos(lean)) * halfDepth + Math.abs(Math.sin(lean)) * halfAlong;
-                const room = Math.max(0, site.halfWidth - halfAlong);
-                const along = clamp(travelled + halfAlong, -room, room);
-                const [x, z] = ScenePieceKind.toLocal(frame, [
-                    along,
-                    BOULDER_FACE.bulge - reachBack,
-                ]);
-                const ground =
-                    site.baseElevation + course * courseRise - courseRise * BOULDER_FACE.sink;
-                const position: Vector3Tuple = [
-                    x,
-                    ScenePieceKind.groundedHeight(source, ground, scale[1]),
-                    z,
-                ];
-                BoulderFacePiece.emitBoulder(
-                    frame,
-                    model,
-                    position,
-                    yaw,
-                    scale,
-                    heightShare,
-                    collides,
-                    null
-                );
-                travelled = next;
-            }
-        }
-    }
-
-    private static placeCrest(
-        spec: IBoulderFacePieceSpec,
-        crestShare: Vector2Tuple,
-        frame: IPieceFrame
-    ): void {
+    private static placeCrest(spec: IBoulderFacePieceSpec, frame: IPieceFrame): void {
+        const { crestShare } = spec;
         const { site, nextRandom, landMap } = frame;
         const { sink, heightFit, widthShare, depthShare, spacingShare } = BOULDER_FACE;
         const { crestSkew, crestStagger, crestYawJitter, alongPerDepth, groundFits } = BLOCKER_BAND;
@@ -556,6 +490,8 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
         const crestRocks: ICrestRock[] = [];
         let staggerSide = nextRandom() < 0.5 ? 1 : -1;
         let travelled = -site.halfWidth;
+        let startShift = 0;
+        let endsAtPit = false;
         while (travelled < site.halfWidth) {
             const model = pickRandomOrNull(spec.models, nextRandom);
             const source = model ? frame.templates(model) : null;
@@ -572,8 +508,6 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
             let turnCosine = Math.abs(Math.cos(turn));
             let turnSine = Math.abs(Math.sin(turn));
             let yaw = baseYaw + turn;
-            let cosYaw = Math.cos(yaw);
-            let sinYaw = Math.sin(yaw);
             const [highX, highZ] = ScenePieceKind.toLocal(frame, [travelled, site.halfDepth]);
             const [lowX, lowZ] = ScenePieceKind.toLocal(frame, [travelled, -site.halfDepth]);
             const terraceRise =
@@ -613,19 +547,13 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
                     (halfDepth + Math.abs(offsetZ)) * turnSine;
                 const room = Math.max(0, site.halfWidth - reachAlong);
                 spot = [clamp(travelled + halfAlong, -room, room), stagger * halfDepth];
-                const [x, z] = ScenePieceKind.toLocal(frame, spot);
-                const footing: Vector2Tuple = [
-                    x + offsetX * cosYaw + offsetZ * sinYaw,
-                    z - offsetX * sinYaw + offsetZ * cosYaw,
-                ];
+                const footing = BoulderFacePiece.footingOf(frame, source, scale, yaw, spot);
                 pitShift = BoulderFacePiece.pitShift(frame, footing, halfAlong, halfDepth, yaw);
                 if (pitShift !== 0 && turn !== 0) {
                     turn = 0;
                     turnCosine = 1;
                     turnSine = 0;
                     yaw = baseYaw;
-                    cosYaw = Math.cos(yaw);
-                    sinYaw = Math.sin(yaw);
                     fit = -1;
                     continue;
                 }
@@ -649,12 +577,10 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
                 ).lowest;
                 rise = (highest - lowest + crest) / topShare;
             }
+            if (crestRocks.length === 0) startShift = pitShift;
             const start = pitShift > 0 ? spot[0] - halfAlong : travelled;
             const next = start + halfAlong * 2 * spacingShare;
             if (!(next > travelled && Number.isFinite(next))) break;
-            const [x, z] = ScenePieceKind.toLocal(frame, spot);
-            const offsetX = centerOffset.x * unitScale * scale[0];
-            const offsetZ = centerOffset.z * unitScale * scale[2];
             const crestTop =
                 ScenePieceKind.groundedHeight(source, lowest - rise * sink, scale[1]) +
                 (centerOffset.y + halfExtents.y) * unitScale * scale[1];
@@ -667,17 +593,17 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
                 drop: highest - lowest,
                 model,
                 source,
-                footing: [
-                    x + offsetX * cosYaw + offsetZ * sinYaw,
-                    z - offsetX * sinYaw + offsetZ * cosYaw,
-                ],
+                footing: BoulderFacePiece.footingOf(frame, source, scale, yaw, spot),
                 yaw,
                 scale,
                 crest,
                 heightShare,
                 topShare,
             });
-            if (pitShift < 0) break;
+            if (pitShift < 0) {
+                endsAtPit = true;
+                break;
+            }
             travelled = next;
         }
         if (crestRocks.length === 0) return;
@@ -685,14 +611,178 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
         for (const crestRock of crestRocks)
             BoulderFacePiece.placeFootRocks(frame, footModels, crestRock, crestRocks);
         BoulderFacePiece.foldEnd(frame, footModels, crestRocks[crestRocks.length - 1], crestRocks);
-        for (const crestRock of crestRocks) BoulderFacePiece.seatCrest(frame, crestRock, collides);
+        const wedgeRocks = [
+            ...(startShift > 0 ? BoulderFacePiece.fillPitWedge(frame, crestRocks[0], -1) : []),
+            ...(endsAtPit
+                ? BoulderFacePiece.fillPitWedge(frame, crestRocks[crestRocks.length - 1], 1)
+                : []),
+        ];
+        for (const crestRock of [...crestRocks, ...wedgeRocks])
+            BoulderFacePiece.seatCrest(frame, crestRock, collides);
     }
 
-    private static seatCrest(frame: IPieceFrame, crestRock: ICrestRock, collides: boolean): void {
+    private static footingOf(
+        frame: IPieceFrame,
+        { template, unitScale }: ICrestRock["source"],
+        scale: Vector3Tuple,
+        yaw: number,
+        spot: Vector2Tuple
+    ): Vector2Tuple {
+        const [x, z] = ScenePieceKind.toLocal(frame, spot);
+        const offsetX = template.centerOffset.x * unitScale * scale[0];
+        const offsetZ = template.centerOffset.z * unitScale * scale[2];
+        const cosYaw = Math.cos(yaw);
+        const sinYaw = Math.sin(yaw);
+        return [
+            yawedPointX(x, offsetX, offsetZ, cosYaw, sinYaw),
+            yawedPointZ(z, offsetX, offsetZ, cosYaw, sinYaw),
+        ];
+    }
+
+    private static fillPitWedge(
+        frame: IPieceFrame,
+        rock: Readonly<ICrestRock>,
+        side: number
+    ): ICrestRock[] {
         const { landMap } = frame;
-        const { sink } = BOULDER_FACE;
-        const { model, source, footing, yaw, scale, halfAlong, halfDepth } = crestRock;
-        const { halfExtents } = source.template;
+        const raggedness = landMap.pits.reduce(
+            (widest, pit) => Math.max(widest, pit.outline.growth),
+            0
+        );
+        if (raggedness <= BoulderFacePiece.passage) return [];
+
+        const slices = Math.ceil((rock.halfDepth * 2) / raggedness);
+        const sliceHalf = rock.halfDepth / slices;
+        const wedgeRocks: ICrestRock[] = [];
+        for (let slice = 0; slice < slices; slice += 1) {
+            const across = rock.spot[1] + (slice * 2 + 1 - slices) * sliceHalf;
+            const thin = BoulderFacePiece.wedgeAt(frame, rock, side, across, sliceHalf);
+            if (thin)
+                wedgeRocks.push(BoulderFacePiece.thickenWedge(frame, rock, side, across, thin));
+        }
+        return wedgeRocks;
+    }
+
+    private static thickenWedge(
+        frame: IPieceFrame,
+        rock: Readonly<ICrestRock>,
+        side: number,
+        across: number,
+        thin: ICrestRock
+    ): ICrestRock {
+        let widest = Math.min(
+            BoulderFacePiece.heightOf(thin) / BOULDER_FACE.maximumAspect / 2,
+            rock.halfDepth
+        );
+        let narrowest = thin.halfDepth;
+        let half = widest;
+        let wedge = thin;
+        for (let refine = 0; refine <= BLOCKER_BAND.pitFlushRefinements; refine += 1) {
+            if (half <= narrowest) break;
+            const room = rock.halfDepth - half;
+            const candidate = BoulderFacePiece.wedgeAt(
+                frame,
+                rock,
+                side,
+                clamp(across, rock.spot[1] - room, rock.spot[1] + room),
+                half
+            );
+            if (candidate) {
+                wedge = candidate;
+                if (half === widest) break;
+                narrowest = half;
+            } else widest = half;
+            half = (narrowest + widest) / 2;
+        }
+        return wedge;
+    }
+
+    private static wedgeAt(
+        frame: IPieceFrame,
+        rock: Readonly<ICrestRock>,
+        side: number,
+        across: number,
+        thickHalf: number
+    ): ICrestRock | null {
+        const { site } = frame;
+        const { pitSampleSpacing } = BLOCKER_BAND;
+        const probe = ScenePieceKind.toLocal(frame, [
+            side * (site.halfWidth - pitSampleSpacing),
+            across,
+        ]);
+        const flushEdge =
+            side * site.halfWidth +
+            BoulderFacePiece.pitShift(frame, probe, pitSampleSpacing, thickHalf, rock.yaw);
+        const gap = side * (flushEdge - (rock.spot[0] + side * rock.halfAlong));
+        if (gap <= BoulderFacePiece.passage) return null;
+
+        let halfAlong = gap / BOULDER_FACE.spacingShare / 2;
+        let wedge = BoulderFacePiece.wedgeSlice(
+            frame,
+            rock,
+            flushEdge,
+            side,
+            across,
+            halfAlong,
+            thickHalf
+        );
+        const tallHalfAlong = BoulderFacePiece.heightOf(wedge) / BOULDER_FACE.maximumAspect / 2;
+        if (tallHalfAlong > halfAlong) {
+            halfAlong = tallHalfAlong;
+            wedge = BoulderFacePiece.wedgeSlice(
+                frame,
+                rock,
+                flushEdge,
+                side,
+                across,
+                halfAlong,
+                thickHalf
+            );
+        }
+        return BoulderFacePiece.pitShift(frame, wedge.footing, halfAlong, thickHalf, rock.yaw) === 0
+            ? wedge
+            : null;
+    }
+
+    private static heightOf({ scale, source }: Readonly<ICrestRock>): number {
+        return scale[1] * source.template.halfExtents.y * 2 * source.unitScale;
+    }
+
+    private static wedgeSlice(
+        frame: IPieceFrame,
+        rock: Readonly<ICrestRock>,
+        flushEdge: number,
+        side: number,
+        across: number,
+        halfAlong: number,
+        sliceHalf: number
+    ): ICrestRock {
+        const { halfExtents } = rock.source.template;
+        const { unitScale } = rock.source;
+        const spot: Vector2Tuple = [flushEdge - side * halfAlong, across];
+        const scale: Vector3Tuple = [
+            halfAlong / (halfExtents.x * unitScale),
+            rock.scale[1],
+            sliceHalf / (halfExtents.z * unitScale),
+        ];
+        const wedge = {
+            ...rock,
+            spot,
+            halfAlong,
+            halfDepth: sliceHalf,
+            scale,
+            footing: BoulderFacePiece.footingOf(frame, rock.source, scale, rock.yaw, spot),
+        };
+        scale[1] = BoulderFacePiece.crestFitOf(frame, wedge).heightScale;
+        return wedge;
+    }
+
+    private static crestFitOf(
+        frame: IPieceFrame,
+        crestRock: ICrestRock
+    ): { rise: number; lowest: number; heightScale: number } {
+        const { landMap } = frame;
+        const { source, footing, yaw, halfAlong, halfDepth } = crestRock;
         const highest = BoulderFacePiece.highestGroundAround(
             landMap,
             footing,
@@ -708,9 +798,20 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
             yaw
         );
         const rise = (highest - lowest + crestRock.crest) / crestRock.topShare;
-        scale[1] =
-            (rise * (1 + sink) * crestRock.heightShare) / (halfExtents.y * 2 * source.unitScale);
+        const heightScale =
+            (rise * (1 + BOULDER_FACE.sink) * crestRock.heightShare) /
+            (source.template.halfExtents.y * 2 * source.unitScale);
+        return { rise, lowest, heightScale };
+    }
+
+    private static seatCrest(frame: IPieceFrame, crestRock: ICrestRock, collides: boolean): void {
+        const { sink } = BOULDER_FACE;
+        const { model, source, footing, yaw, scale, halfAlong, halfDepth } = crestRock;
+        const { rise, lowest, heightScale } = BoulderFacePiece.crestFitOf(frame, crestRock);
+        scale[1] = heightScale;
         const [x, z] = ScenePieceKind.toLocal(frame, crestRock.spot);
+        const { meshes, colliders, crestRocks } = frame.out;
+        const colliderCount = colliders.length;
         BoulderFacePiece.emitBoulder(
             frame,
             model,
@@ -721,6 +822,40 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
             collides,
             "cuboid"
         );
+        if (colliders.length > colliderCount)
+            crestRocks.push({
+                mesh: meshes[meshes.length - 1],
+                collider: colliders[colliders.length - 1],
+                footing,
+                halfAlong,
+                halfDepth,
+                yaw,
+                crest: crestRock.crest,
+            });
+    }
+
+    static settleCrests(landMap: LandMap, crestRocks: ISceneOutput["crestRocks"]): void {
+        const ring = PLAYER_REACH.leapReach;
+        for (const { mesh, collider, footing, halfAlong, halfDepth, yaw, crest } of crestRocks) {
+            if (collider.kind !== "cuboid") continue;
+            const highest = BoulderFacePiece.highestGroundAround(
+                landMap,
+                footing,
+                halfAlong + ring,
+                halfDepth + ring,
+                yaw
+            );
+            const halfHeight = collider.halfExtents[1];
+            const bottom = collider.at[1] - halfHeight;
+            const shortfall = highest + crest - (bottom + halfHeight * 2);
+            if (shortfall <= 0) continue;
+            const ratio = 1 + shortfall / (halfHeight * 2);
+            const { elements } = mesh.matrix;
+            elements[5] *= ratio;
+            elements[13] = bottom - (bottom - elements[13]) * ratio;
+            collider.halfExtents[1] = halfHeight * ratio;
+            collider.at[1] = bottom + halfHeight * ratio;
+        }
     }
 
     private static pitShift(
@@ -730,29 +865,32 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
         halfDepth: number,
         yaw: number
     ): number {
+        if (landMap.pits.length === 0) return 0;
         const rock = boxFrameOf(
             { centerX: footingX, centerZ: footingZ, halfWidth: halfAlong, halfDepth },
             yaw
         );
         let shift = 0;
+        let originX = footingX;
+        let originZ = footingZ;
+        const isOverlapping = (pit: LandMap["pits"][number], offset: number): boolean => {
+            rock.centerX = originX + yawCosine * offset;
+            rock.centerZ = originZ - yawSine * offset;
+            return pit.outline.reachesBox(rock, BLOCKER_BAND.pitSampleSpacing);
+        };
         for (const pit of landMap.pits) {
+            if (!pit.outline.reachesBox(rock, BLOCKER_BAND.pitSampleSpacing)) continue;
             const ahead =
                 (pit.centerX - rock.centerX) * yawCosine - (pit.centerZ - rock.centerZ) * yawSine;
             const step = ahead > 0 ? -pit.lookBand.outward : pit.lookBand.outward;
-            const originX = rock.centerX;
-            const originZ = rock.centerZ;
-            const isOverlapping = (offset: number): boolean => {
-                rock.centerX = originX + yawCosine * offset;
-                rock.centerZ = originZ - yawSine * offset;
-                return pit.outline.reachesBox(rock, BLOCKER_BAND.pitSampleSpacing);
-            };
-            if (!isOverlapping(0)) continue;
+            originX = rock.centerX;
+            originZ = rock.centerZ;
             let clear = step;
-            while (isOverlapping(clear)) clear += step;
+            while (isOverlapping(pit, clear)) clear += step;
             let overlapping = clear - step;
             for (let refine = 0; refine < BLOCKER_BAND.pitFlushRefinements; refine += 1) {
                 const middle = (overlapping + clear) / 2;
-                if (isOverlapping(middle)) overlapping = middle;
+                if (isOverlapping(pit, middle)) overlapping = middle;
                 else clear = middle;
             }
             rock.centerX = originX + yawCosine * clear;
@@ -886,11 +1024,7 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
         const source = model ? frame.templates(model) : null;
         if (!model || !source) return;
         const [x, z] = ScenePieceKind.toLocal(frame, spot);
-        if (
-            landMap.waterDepthAt(x, z) > -WATER_CHANNEL.propBankMargin ||
-            landMap.pitDepthAt(x, z) > 0
-        )
-            return;
+        if (isWetDepth(landMap.waterDepthAt(x, z)) || landMap.pitDepthAt(x, z) > 0) return;
         const { template, unitScale } = source;
         const { sinkShare } = BLOCKER_BAND.foot;
         const unitHeight = template.height * unitScale;
@@ -933,7 +1067,7 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
         scale: Vector3Tuple,
         heightShare: number,
         collides: boolean,
-        colliderShape: PropColliderShape | null
+        colliderShape: PropColliderShape
     ): void {
         ScenePieceKind.emitMesh(
             frame,
@@ -945,15 +1079,7 @@ export class BoulderFacePiece extends ScenePieceKind<IBoulderFacePieceSpec> {
             BoulderFacePiece.tintAt(heightShare, frame.nextRandom)
         );
         if (collides)
-            ScenePieceKind.emitCollider(
-                frame,
-                model,
-                position,
-                yaw,
-                scale,
-                colliderShape,
-                colliderShape === null ? null : false
-            );
+            ScenePieceKind.emitCollider(frame, model, position, yaw, scale, colliderShape, false);
     }
 
     private static tintAt(heightShare: number, nextRandom: () => number): Vector3Tuple {
@@ -987,6 +1113,20 @@ export class StructurePiece extends ScenePieceKind<IStructurePieceSpec> {
         southWest: QUARTER_TURN,
         southEast: Math.PI,
     };
+
+    private static cornerYaw(
+        north: boolean,
+        south: boolean,
+        west: boolean,
+        east: boolean
+    ): number | null {
+        const angles = StructurePiece.CORNER_YAWS;
+        if (north && west) return angles.northWest;
+        if (north && east) return angles.northEast;
+        if (south && west) return angles.southWest;
+        if (south && east) return angles.southEast;
+        return null;
+    }
 
     private static measure(
         structure: IStructureRecipe,
@@ -1149,7 +1289,7 @@ export class StructurePiece extends ScenePieceKind<IStructurePieceSpec> {
                 const isEast = columnIndex === widthCells - 1;
                 [isNorth, isSouth, isWest, isEast].forEach((onEdge, edgeIndex) => {
                     const edge = StructurePiece.EDGES[edgeIndex];
-                    if (!onEdge || !edge) return;
+                    if (!onEdge) return;
                     const edgeX = edge.outwardX === 0 ? centreX : edge.outwardX < 0 ? 0 : width;
                     const edgeZ = edge.outwardZ === 0 ? centreZ : edge.outwardZ < 0 ? 0 : depth;
                     structure.courses.forEach((course, courseIndex) => {
@@ -1183,19 +1323,7 @@ export class StructurePiece extends ScenePieceKind<IStructurePieceSpec> {
                     });
                 });
 
-                const cornerYaw = isNorth
-                    ? isWest
-                        ? StructurePiece.CORNER_YAWS.northWest
-                        : isEast
-                          ? StructurePiece.CORNER_YAWS.northEast
-                          : null
-                    : isSouth
-                      ? isWest
-                          ? StructurePiece.CORNER_YAWS.southWest
-                          : isEast
-                            ? StructurePiece.CORNER_YAWS.southEast
-                            : null
-                      : null;
+                const cornerYaw = StructurePiece.cornerYaw(isNorth, isSouth, isWest, isEast);
                 if (cornerYaw === null || !corner) return;
                 structure.courses.forEach((_, courseIndex) =>
                     emitAt(

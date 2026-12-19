@@ -4,6 +4,7 @@ import { store } from "@/store/store";
 import { freezeTransform, worldPointOf } from "@/lib/meshes";
 import { emitEffectCue } from "@/events/WorldEvents";
 import { CHAPTER_FLOW, GATE_RULES } from "@/constants/world";
+import { featureIdOf } from "@/constants/realm";
 import { SOCKET_EFFECTS } from "@/constants/effects";
 import { ContinuousEffects } from "@/systems/effects/Effects";
 import { worldTierOf } from "@/store/settingsSlice";
@@ -14,14 +15,6 @@ import type { ICombatant } from "@/types/combat";
 import type { IChapterProgress, ILoreEntry } from "@/types/store";
 import type { IWorldContext, IWorldEntity } from "@/types/world";
 import type { ISceneMarker, SceneMarkerKind } from "@/types/scenes";
-
-export const INTERACTABLE_MARKERS: Partial<Record<SceneMarkerKind, InteractableFactory>> = {
-    shrine: (spawn) => new Shrine(spawn, shrineIdOf(spawn.marker)),
-    loreStone: (spawn) => {
-        const entry = LoreStone.entryFor(spawn);
-        return entry ? new LoreStone(spawn, entry) : null;
-    },
-};
 
 interface IInteractableSpawn {
     context: IWorldContext;
@@ -83,18 +76,19 @@ class Shrine extends Interactable {
 
 class LoreStone extends Interactable {
     static entryFor({ chapter, index, count }: IInteractableSpawn): ILoreEntry | null {
-        const lines: string[] = [];
-        for (let lineIndex = index; lineIndex < chapter.loreLines.length; lineIndex += count)
-            lines.push(chapter.loreLines[lineIndex]);
-        return lines.length === 0
-            ? null
-            : {
-                  id: `stone:${chapter.chapterIndex}:${index}`,
-                  kind: "stone",
-                  chapterIndex: chapter.chapterIndex,
-                  title: LORE_TEXT.stoneTitle(chapter.title, index),
-                  lines,
-              };
+        const { chapterIndex, loreLines, title } = chapter;
+        const lines = count === 1 ? loreLines.slice(index) : [];
+        if (count !== 1)
+            for (let lineIndex = index; lineIndex < loreLines.length; lineIndex += count)
+                lines.push(loreLines[lineIndex]);
+        if (lines.length === 0) return null;
+        return {
+            id: `stone:${chapterIndex}:${index}`,
+            kind: "stone",
+            chapterIndex,
+            title: LORE_TEXT.stoneTitle(title, index),
+            lines,
+        };
     }
 
     constructor(
@@ -123,7 +117,6 @@ export class ChapterGate extends Interactable {
         1,
         true
     );
-    private readonly remainingGuardians: Set<ICombatant>;
     private unsubscribeKilled?: () => void;
     private state: "locked" | "open" | "cleared" | "disposed" = "locked";
 
@@ -152,18 +145,19 @@ export class ChapterGate extends Interactable {
         this.sceneObject.add(beam);
         freezeTransform(beam);
 
-        this.remainingGuardians = new Set();
+        let livingGuardians: Set<ICombatant> | undefined;
         for (const guardian of guardians) {
-            if (!guardian.isDead) this.remainingGuardians.add(guardian);
+            if (!guardian.isDead) (livingGuardians ??= new Set()).add(guardian);
         }
-        if (this.remainingGuardians.size === 0) {
+        if (!livingGuardians) {
             this.open();
-        } else {
-            this.unsubscribeKilled = context.events.on("killed", ({ combatant }) => {
-                if (this.remainingGuardians.delete(combatant) && this.remainingGuardians.size === 0)
-                    this.open();
-            });
+            return;
         }
+
+        const remainingGuardians = livingGuardians;
+        this.unsubscribeKilled = context.events.on("killed", ({ combatant }) => {
+            if (remainingGuardians.delete(combatant) && remainingGuardians.size === 0) this.open();
+        });
     }
 
     get promptLabel(): string | null {
@@ -181,7 +175,6 @@ export class ChapterGate extends Interactable {
         this.state = "disposed";
         this.unsubscribeKilled?.();
         this.unsubscribeKilled = undefined;
-        this.remainingGuardians.clear();
         this.geometry.dispose();
     }
 
@@ -239,13 +232,25 @@ export class PuzzleSwitch extends Interactable {
 
     dispose(): void {
         this.isDisposed = true;
-        if (!this.flame) return;
-        this.sceneObject.remove(this.flame.sceneObject);
-        this.flame.dispose();
+        const flame = this.flame;
         this.flame = null;
+        if (!flame) return;
+        this.sceneObject.remove(flame.sceneObject);
+        flame.dispose();
     }
 }
 
-export function shrineIdOf(marker: ISceneMarker): string {
-    return `shrine:${marker.sceneIndex}`;
+export function shrineIdOf({ regionId }: ISceneMarker): string | null {
+    return regionId === null ? null : featureIdOf("shrine", regionId);
 }
+
+export const INTERACTABLE_MARKERS: Partial<Record<SceneMarkerKind, InteractableFactory>> = {
+    shrine: (spawn) => {
+        const shrineId = shrineIdOf(spawn.marker);
+        return shrineId === null ? null : new Shrine(spawn, shrineId);
+    },
+    loreStone: (spawn) => {
+        const entry = LoreStone.entryFor(spawn);
+        return entry ? new LoreStone(spawn, entry) : null;
+    },
+};

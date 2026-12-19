@@ -5,17 +5,17 @@ import { PLAYER, PLAYER_REACH, SIGHT_EYES } from "@/constants/player";
 import { PLAN_CHECK_TEXT } from "@/constants/strings";
 import { QUALITY_PRESETS } from "@/constants/ui";
 import { FULL_TURN, keysOf, lerp, pointAtAngle, type IPlanarPoint } from "@/lib/helpers";
-import { isInsideOrientedBox } from "@/lib/groundBoxes";
+import { boxFrameOf, isInsideBoxFrame, isInsideOrientedBox } from "@/lib/groundBoxes";
 import { pathDirectionAt } from "@/lib/lineGeometry";
-import { SCENE_SLOTS } from "@/world/composition/SceneSlots";
 import { bandLaneHalfWidthOf } from "@/world/ChapterGeometry";
 import type { IOpenArea, ISceneLayout } from "@/world/composition/SceneLayout";
-import type { LandMap } from "@/world/terrain/LandMap";
+import type { LandMap } from "@/world/terrain/landMap/LandMap";
 import type { EdgeOpening } from "@/world/terrain/TerrainBorder";
 import type { ILaneReachability, ITraversalLane } from "@/world/terrain/ReachabilityChecker";
 import type {
     FeatureKind,
     IFeatureClaim,
+    IChapterRegion,
     IFeatureContract,
     IFeaturePlan,
     IFeatureCheck,
@@ -25,7 +25,7 @@ import type {
 } from "@/types/realm";
 import type { ILinkPath, IOpening, IPlannedWater, IWaterCourse } from "@/types/world";
 import type { Vector2Tuple } from "three";
-import type { IArena, IOpenRoom, SceneSlotKind } from "@/types/scenes";
+import type { IArena, IOpenRoom } from "@/types/scenes";
 
 const BOSS_VISIBLE_RANGE = Math.max(
     ...keysOf(QUALITY_PRESETS).map((tier) => QUALITY_PRESETS[tier].world.enemyDrawDistance)
@@ -41,10 +41,8 @@ const CHECK_BY_KIND: Record<BrowserCheck, CheckRunner> = {
         if (reachability && (reachability.isReachable || !isCrossedOnFoot)) return "";
         return PLAN_CHECK_TEXT.laneBlocked;
     },
-    built: ({ anchorId }, { servingSlots }, { sceneLayout }) =>
-        sceneLayout.scenes.some(
-            ({ regionId, slot }) => regionId === anchorId && servingSlots.includes(slot)
-        )
+    built: ({ featureId }, _build, { sceneLayout }) =>
+        sceneLayout.scenes.some((scene) => scene.featureId === featureId)
             ? ""
             : PLAN_CHECK_TEXT.built,
     clearance: ({ claims, entrances }, { contract }, { landMap, sceneLayout }) => {
@@ -77,10 +75,19 @@ const CHECK_BY_KIND: Record<BrowserCheck, CheckRunner> = {
             !landMap.occupancy.isClear(circle.x, circle.z, radius, "openGround")
         )
             return PLAN_CHECK_TEXT.noOpenCircle;
-        const [bossX, bossZ] = bossSpotOf(arena, sceneLayout.openCircles, true);
+        const [bossX, bossZ] = bossSpotOf(arena, sceneLayout.openCircles);
         return Math.hypot(bossX - circle.x, bossZ - circle.z) + ARCHETYPES.boss.radius <= radius
             ? ""
             : PLAN_CHECK_TEXT.bossOutsideFight;
+    },
+    guards: ({ anchorId }, _build, { landMap, sceneLayout }) => {
+        let hasGuardPost = false;
+        for (const { kind, regionId, localX, localZ } of sceneLayout.markers) {
+            if (kind !== "guardPost" || regionId !== anchorId) continue;
+            if (!landMap.isEnemySpotOpen(localX, localZ, "campSpot")) return PLAN_CHECK_TEXT.guards;
+            hasGuardPost = true;
+        }
+        return hasGuardPost ? "" : PLAN_CHECK_TEXT.guards;
     },
     sight: ({ anchorId, entrances }, { contract }, input) => {
         if (contract.sight === "revealed") return revealedDetail(anchorId, input);
@@ -91,7 +98,10 @@ const CHECK_BY_KIND: Record<BrowserCheck, CheckRunner> = {
     },
 };
 
-type BrowserCheck = Extract<CheckKind, "built" | "clearance" | "fight" | "oneRoute" | "sight">;
+type BrowserCheck = Extract<
+    CheckKind,
+    "built" | "clearance" | "fight" | "guards" | "oneRoute" | "sight"
+>;
 
 type CheckRunner = (feature: IResolvedFeature, build: FeatureBuild, input: ICheckInput) => string;
 
@@ -120,13 +130,8 @@ interface ICheckInput {
 abstract class FeatureBuild {
     readonly contract: IFeatureContract;
 
-    readonly servingSlots: readonly SceneSlotKind[];
-
-    constructor(readonly kind: FeatureKind) {
+    constructor(kind: FeatureKind) {
         this.contract = FEATURE_CONTRACTS[kind];
-        this.servingSlots = SCENE_SLOTS.filter((slot) => slot.featureKinds.includes(kind)).map(
-            (slot) => slot.kind
-        );
     }
 
     resolve(feature: IFeaturePlan, centerX: number, centerZ: number): IResolvedFeature {
@@ -153,16 +158,18 @@ abstract class FeatureBuild {
 
 class ContractBuild extends FeatureBuild {
     check(feature: IResolvedFeature, input: ICheckInput): IFeatureCheck[] {
-        return this.contract.checks.filter(isBrowserCheck).map((kind) => {
-            const detail = CHECK_BY_KIND[kind](feature, this, input);
-            return {
-                featureId: feature.featureId,
-                kind,
-                passed: detail === "",
-                attempts: 1,
-                detail,
-            };
-        });
+        const checks: IFeatureCheck[] = [];
+        for (const kind of this.contract.checks) {
+            if (isBrowserCheck(kind))
+                checks.push(
+                    checkResultOf(
+                        feature.featureId,
+                        kind,
+                        CHECK_BY_KIND[kind](feature, this, input)
+                    )
+                );
+        }
+        return checks;
     }
 }
 
@@ -170,15 +177,7 @@ abstract class WaterBuild extends FeatureBuild {
     check(feature: IResolvedFeature, input: ICheckInput): IFeatureCheck[] {
         const river = input.waterCourses.find(({ featureId }) => featureId !== null);
         const detail = river ? this.builtDetail(feature, river, input) : PLAN_CHECK_TEXT.noRiver;
-        return [
-            {
-                featureId: feature.featureId,
-                kind: "built",
-                passed: detail === "",
-                attempts: 1,
-                detail,
-            },
-        ];
+        return [checkResultOf(feature.featureId, "built", detail)];
     }
 
     protected abstract builtDetail(
@@ -198,30 +197,40 @@ class RiverBuild extends WaterBuild {
         { points }: IWaterCourse,
         { features, openRooms }: ICheckInput
     ): string {
-        const barriers = features.flatMap(({ kind, claims }) =>
-            claims.filter(
-                ({ use }) =>
+        const barrierFrames = [];
+        for (const { kind, claims } of features) {
+            const hostsBoss = FEATURE_CONTRACTS[kind].hostsBoss;
+            for (const claim of claims) {
+                const { use } = claim;
+                if (
                     use === "traversal" ||
                     use === "solid" ||
                     use === "hidden" ||
-                    (use === "open" && FEATURE_CONTRACTS[kind].hostsBoss)
-            )
-        );
-        const cores = [...openRooms.values()].filter(({ keepsCore }) => keepsCore);
+                    (use === "open" && hostsBoss)
+                )
+                    barrierFrames.push(boxFrameOf(claim, claim.yaw));
+            }
+        }
+        const cores = [];
+        for (const room of openRooms.values()) if (room.keepsCore) cores.push(room);
         for (let index = 0; index < points.length; index += 1) {
             const { x, z, halfWidth } = points[index];
             const { x: alongX, z: alongZ } = pathDirectionAt(points, index, RiverBuild.direction);
             for (const share of RiverBuild.BANK_SHARES) {
                 const bankX = x + alongZ * halfWidth * share;
                 const bankZ = z - alongX * halfWidth * share;
-                if (
-                    barriers.some((claim) => isInsideOrientedBox(bankX, bankZ, claim, claim.yaw)) ||
-                    cores.some(
-                        ({ claim, radius }) =>
-                            Math.hypot(bankX - claim.centerX, bankZ - claim.centerZ) < radius
+                for (const frame of barrierFrames)
+                    if (isInsideBoxFrame(bankX, bankZ, frame)) return PLAN_CHECK_TEXT.riverInClaim;
+                for (const { claim, radius } of cores) {
+                    const dx = bankX - claim.centerX;
+                    const dz = bankZ - claim.centerZ;
+                    if (
+                        Math.abs(dx) < radius &&
+                        Math.abs(dz) < radius &&
+                        Math.hypot(dx, dz) < radius
                     )
-                )
-                    return PLAN_CHECK_TEXT.riverInClaim;
+                        return PLAN_CHECK_TEXT.riverInClaim;
+                }
             }
         }
         return "";
@@ -252,7 +261,7 @@ class FordBuild extends WaterBuild {
 
 export function plannedWaterOf(
     features: readonly IResolvedFeature[],
-    regions: readonly { regionId: string }[]
+    regions: readonly Pick<IChapterRegion, "regionId" | "edge">[]
 ): IPlannedWater {
     const dryRegionIds = new Set<string>();
     const fords: IFeatureClaim[] = [];
@@ -264,13 +273,17 @@ export function plannedWaterOf(
         if (feature.kind === "river") river = feature;
         if (feature.kind === "ford") fords.push(...feature.claims);
     }
+    const dryRegions = new Set<number>();
+    for (let index = 0; index < regions.length; index += 1)
+        if (dryRegionIds.has(regions[index].regionId)) dryRegions.add(index);
+    const exitRegionId = river?.anchorId;
+    const exitEdge = regions.find(({ regionId }) => regionId === exitRegionId)?.edge;
     return {
         riverId: river?.featureId ?? null,
         band: river?.claims ?? [],
         fords,
-        dryRegions: new Set(
-            regions.flatMap(({ regionId }, index) => (dryRegionIds.has(regionId) ? [index] : []))
-        ),
+        dryRegions,
+        exitOutward: exitEdge?.lane ? exitEdge.outward : null,
     };
 }
 
@@ -289,13 +302,11 @@ export function checkEdgeOpenings(
 ): IFeatureCheck[] {
     return edgeOpenings.map((opening) => {
         const intruder = scenes.find(({ x, z }) => opening.isCut(x, z));
-        return {
-            featureId: `edge@${Math.round(opening.strip.lipX)},${Math.round(opening.strip.lipZ)}`,
-            kind: "opening",
-            passed: intruder === undefined,
-            attempts: 1,
-            detail: intruder ? `${PLAN_CHECK_TEXT.sceneInOpening}: ${intruder.sceneId}` : "",
-        };
+        return checkResultOf(
+            `edge@${Math.round(opening.strip.lipX)},${Math.round(opening.strip.lipZ)}`,
+            "opening",
+            intruder ? `${PLAN_CHECK_TEXT.sceneInOpening}: ${intruder.sceneId}` : ""
+        );
     });
 }
 
@@ -313,26 +324,24 @@ export function entranceOpeningsOf(
     linkPaths: readonly ILinkPath[]
 ): IOpening[] {
     const linkIndexById = linkIndexByIdOf(linkPaths);
-    return features.flatMap(({ kind, anchorId, entrances }) => {
-        if (FEATURE_CONTRACTS[kind].anchor !== "room") return [];
-        return entrances.flatMap(({ linkId, point, inward }): IOpening[] => {
+    const openings: IOpening[] = [];
+    for (const { kind, anchorId, entrances } of features) {
+        if (FEATURE_CONTRACTS[kind].anchor !== "room") continue;
+        for (const { linkId, point, inward } of entrances) {
             const linkIndex = linkIndexById.get(linkId);
-            if (linkIndex === undefined) return [];
-            return [
-                {
-                    kind: "mouth",
-                    role: null,
-                    linkIndex,
-                    regionId: anchorId,
-                    x: point[0],
-                    z: point[1],
-                    facingX: inward[0],
-                    facingZ: inward[1],
-                    laneHalfWidth: linkPaths[linkIndex].halfWidth,
-                },
-            ];
-        });
-    });
+            if (linkIndex === undefined) continue;
+            openings.push({
+                linkIndex,
+                regionId: anchorId,
+                x: point[0],
+                z: point[1],
+                facingX: inward[0],
+                facingZ: inward[1],
+                laneHalfWidth: linkPaths[linkIndex].halfWidth,
+            });
+        }
+    }
+    return openings;
 }
 
 export function traversalLanesOf(
@@ -341,23 +350,23 @@ export function traversalLanesOf(
     cellSize: number
 ): ITraversalLane[] {
     const linkIndexById = linkIndexByIdOf(linkPaths);
-    return features.flatMap(({ featureId, kind, anchorId, claims, entrances }) => {
+    const lanes: ITraversalLane[] = [];
+    for (const { featureId, kind, anchorId, claims, entrances } of features) {
         const linkIndex = linkIndexById.get(anchorId);
         if (
             !FEATURE_CONTRACTS[kind].checks.includes("oneRoute") ||
             linkIndex === undefined ||
             !claims.some(({ shape }) => shape === "lane")
         )
-            return [];
-        return [
-            {
-                featureId,
-                linkIndex,
-                entrances,
-                laneHalfWidth: bandLaneHalfWidthOf(linkPaths[linkIndex], cellSize),
-            },
-        ];
-    });
+            continue;
+        lanes.push({
+            featureId,
+            linkIndex,
+            entrances,
+            laneHalfWidth: bandLaneHalfWidthOf(linkPaths[linkIndex], cellSize),
+        });
+    }
+    return lanes;
 }
 
 export function openRoomsOf(features: readonly IResolvedFeature[]): Map<string, IOpenRoom> {
@@ -367,6 +376,7 @@ export function openRoomsOf(features: readonly IResolvedFeature[]): Map<string, 
         if (anchor !== "room" || claims.length === 0) continue;
         rooms.set(anchorId, {
             regionId: anchorId,
+            kind,
             claim: claims[0],
             radius: space.openRadius,
             cameraRoom: space.cameraRoom,
@@ -378,11 +388,10 @@ export function openRoomsOf(features: readonly IResolvedFeature[]): Map<string, 
 
 export function bossSpotOf(
     { regionId, centerX, centerZ, gateX, gateZ, sharesSpawn }: IArena,
-    openCircles: ReadonlyMap<string, IOpenArea>,
-    isPlanned: boolean
+    openCircles: ReadonlyMap<string, IOpenArea>
 ): Vector2Tuple {
     if (sharesSpawn) return [gateX, gateZ];
-    const circle = isPlanned ? openCircles.get(regionId) : undefined;
+    const circle = openCircles.get(regionId);
     return circle ? [circle.x, circle.z] : [centerX, centerZ];
 }
 
@@ -413,8 +422,10 @@ export function routeSamplesOf(
             1,
             Math.ceil(Math.hypot(toX - fromX, toZ - fromZ) / SIGHT_SAMPLE_STEP)
         );
-        for (let step = 0; step <= steps; step += 1)
-            samples.push([lerp(fromX, toX, step / steps), lerp(fromZ, toZ, step / steps)]);
+        for (let step = 0; step <= steps; step += 1) {
+            const ratio = step / steps;
+            samples.push([lerp(fromX, toX, ratio), lerp(fromZ, toZ, ratio)]);
+        }
     }
     return samples;
 }
@@ -430,7 +441,7 @@ function isBrowserCheck(kind: CheckKind): kind is BrowserCheck {
 function hiddenRoomDetail(regionId: string, input: ICheckInput): string {
     const arena = input.arenas.find((candidate) => candidate.regionId === regionId);
     if (!arena) return "";
-    const target = bossSpotOf(arena, input.sceneLayout.openCircles, true);
+    const target = bossSpotOf(arena, input.sceneLayout.openCircles);
     const [targetX, targetZ] = target;
     const eyes = input.routeSamples.filter(
         ([x, z]) => Math.hypot(targetX - x, targetZ - z) <= BOSS_VISIBLE_RANGE
@@ -484,6 +495,7 @@ function isAnySeen(
     targets: readonly Vector2Tuple[],
     targetRise: number
 ): boolean {
+    if (eyes.length === 0 || targets.length === 0) return false;
     const tops = targets.map(([x, z]) => landMap.surfaceElevationAt(x, z) + targetRise);
     for (const [eyeX, eyeZ] of eyes) {
         const eye = landMap.surfaceElevationAt(eyeX, eyeZ) + eyeRise;
@@ -494,6 +506,10 @@ function isAnySeen(
         }
     }
     return false;
+}
+
+function checkResultOf(featureId: string, kind: CheckKind, detail: string): IFeatureCheck {
+    return { featureId, kind, passed: detail === "", attempts: 1, detail };
 }
 
 function circleSamplesOf({ x, z, radius }: IOpenArea): Vector2Tuple[] {

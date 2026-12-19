@@ -7,12 +7,10 @@ import type {
     IOrientedBox,
     IRegionBox,
     IRegionFloor,
-    IClaimStamp,
     IFeatureRules,
-    IStampStyle,
     ISolidSize,
     IWaterCourse,
-    LookTier,
+    IWaterPoint,
 } from "@/types/world";
 import type { IThemeLandform } from "@/types/themes";
 import type {
@@ -24,40 +22,21 @@ import type {
     ISceneSite,
     SceneSlotKind,
 } from "@/types/scenes";
-import type { FeatureKind, IFeatureClaim, IPlannedLink, RegionPurpose } from "@/types/realm";
+import type { FeatureKind, IFeatureClaim, IPlannedLink } from "@/types/realm";
 import { CorridorClimbStyle } from "@/types/world";
-import { createGridSample, type IGridSample, type LandMap } from "@/world/terrain/LandMap";
+import { createGridSample } from "@/world/terrain/landMap/TerrainGrid";
+import type { IGridSample } from "@/world/terrain/landMap/TerrainGrid";
+import type { LandMap } from "@/world/terrain/landMap/LandMap";
 import type { EdgeOpening } from "@/world/terrain/TerrainBorder";
 import { arenaGateAt, upperRegionIdOf } from "@/world/terrain/TerrainGeneration";
-import { bandLaneHalfWidthOf, cutOpeningHalfWidth, laneCrossingOf } from "@/world/ChapterGeometry";
-import {
-    BLOCKER_BAND,
-    BORDER_WALL,
-    BOULDER_FACE,
-    LEDGE_STEPS,
-    SCENE_LAYOUT,
-} from "@/constants/placement";
-import { BLOCKER_RISE, JUMP_CLIMB, PLAYER, PLAYER_REACH } from "@/constants/player";
-import {
-    GATE_RULES,
-    GAP_CROSSING,
-    LOOK_BUDGETS,
-    metresToUnits,
-    STAMP_STYLE,
-    TRAIL,
-    WATER_CHANNEL,
-} from "@/constants/world";
-import {
-    BOSS_HOST_KINDS,
-    FEATURE_KINDS,
-    FEATURE_RULES,
-    PURPOSE_OF_KIND,
-    stairsSpan,
-} from "@/constants/realm";
+import { bandLaneHalfWidthOf, laneCrossingOf } from "@/world/ChapterGeometry";
+import { BLOCKER_BAND, SCENE_LAYOUT } from "@/constants/placement";
+import { BLOCKER_RISE, PLAYER, PLAYER_REACH } from "@/constants/player";
+import { GATE_RULES, GAP_CROSSING, metresToUnits, TRAIL, WATER_CHANNEL } from "@/constants/world";
+import { BOSS_HOST_KINDS, FEATURE_RULES, stairsSpan } from "@/constants/realm";
 import {
     AXIS_DIRECTIONS,
     distanceOutsideBox,
-    distanceOutsideOrientedBox,
     segmentInsideBoxRange,
     boxFrameGap,
     boxFrameOf,
@@ -65,6 +44,7 @@ import {
     boxYawAlong,
 } from "@/lib/groundBoxes";
 import {
+    clamp,
     createSeededRandom,
     derivedSeed,
     FULL_TURN,
@@ -73,13 +53,26 @@ import {
     lerp,
     yawFromDirection,
     pickRandom,
-    valueInRange,
 } from "@/lib/helpers";
 import { segmentFrame, yawFrame, isNearSegment } from "@/lib/lineGeometry";
 
 const WATER_REACHES = new WeakMap<IWaterCourse, IWaterReach>();
 
-const FACE_BUCKET_OFFSET = 1 << 20;
+const PERCH_HOST_KINDS: readonly FeatureKind[] = ["perch"];
+
+type SiteExtras = Partial<
+    Pick<
+        ISceneSite,
+        "halfWidth" | "halfDepth" | "baseElevation" | "topElevation" | "featureIndex" | "look"
+    >
+>;
+
+interface IRankedSite {
+    x: number;
+    z: number;
+    cliff: number;
+    scanIndex: number;
+}
 
 interface IWaterReach {
     minX: number;
@@ -87,7 +80,7 @@ interface IWaterReach {
     minZ: number;
     maxZ: number;
     widest: number;
-    segments: IBoxFrame[];
+    segments: { frame: IBoxFrame; reach: number }[];
 }
 
 export interface ISlotInput {
@@ -95,7 +88,6 @@ export interface ISlotInput {
     regionFloors: IRegionFloor[];
     floorByRegionId: ReadonlyMap<string, IRegionFloor>;
     linkPaths: ILinkPath[];
-    stamps: readonly IClaimStamp[];
     rules: readonly IFeatureRules[];
     landform: IThemeLandform;
     landMap: LandMap;
@@ -105,7 +97,6 @@ export interface ISlotInput {
     arenas: readonly IArena[];
     bands: readonly IFeatureClaim[];
     pieceSize: ISolidSize;
-    lookTier: LookTier;
 }
 
 interface IConceptFit {
@@ -137,7 +128,8 @@ export abstract class SceneSlot {
         centerX: number,
         centerZ: number,
         yaw: number,
-        regionId: string | null = null
+        regionId: string | null = null,
+        extras?: SiteExtras
     ): ISceneSite {
         return {
             slot,
@@ -150,6 +142,7 @@ export abstract class SceneSlot {
             isAnchored: true,
             baseElevation: null,
             topElevation: null,
+            ...extras,
         };
     }
 
@@ -158,33 +151,13 @@ export abstract class SceneSlot {
         directionX: number,
         directionZ: number,
         reachAt: (x: number, z: number) => number,
-        sample: IGridSample,
-        refinements = 0
+        sample: IGridSample
     ): Vector2Tuple | null {
         const outerRadius = landMap.span / 2;
         for (let radius = outerRadius; radius > 0; radius -= landMap.cellSize) {
             const x = directionX * radius;
             const z = directionZ * radius;
-            if (landMap.sampleAt(x, z, sample).footprintDistance > reachAt(x, z)) continue;
-            if (refinements === 0 || radius === outerRadius) return [x, z];
-
-            let outside = radius + landMap.cellSize;
-            let inside = radius;
-            for (let step = 0; step < refinements; step += 1) {
-                const middle = (outside + inside) / 2;
-                const middleX = directionX * middle;
-                const middleZ = directionZ * middle;
-                if (
-                    landMap.sampleAt(middleX, middleZ, sample).footprintDistance >
-                    reachAt(middleX, middleZ)
-                )
-                    outside = middle;
-                else inside = middle;
-            }
-            const outsideX = directionX * outside;
-            const outsideZ = directionZ * outside;
-            landMap.sampleAt(outsideX, outsideZ, sample);
-            return [outsideX, outsideZ];
+            if (landMap.sampleAt(x, z, sample).footprintDistance <= reachAt(x, z)) return [x, z];
         }
         return null;
     }
@@ -196,7 +169,8 @@ export abstract class SceneSlot {
     ): string | null {
         let nearestId: string | null = null;
         let nearestDistance = Infinity;
-        regionFloors.forEach((floor, index) => {
+        for (let index = 0; index < regionFloors.length; index += 1) {
+            const floor = regionFloors[index];
             const distance = distanceOutsideBox(
                 x,
                 z,
@@ -205,10 +179,10 @@ export abstract class SceneSlot {
                 floor.halfWidth,
                 floor.halfDepth
             );
-            if (distance >= nearestDistance) return;
+            if (distance >= nearestDistance) continue;
             nearestDistance = distance;
             nearestId = chapter.regions[index]?.regionId ?? null;
-        });
+        }
         return nearestId;
     }
 
@@ -228,44 +202,32 @@ export abstract class SceneSlot {
         };
     }
 
-    protected static servedArenas({ chapter, arenas }: ISlotInput): readonly IArena[] {
-        return chapter.plan
-            ? arenas
-            : arenas.filter(({ regionId }) => regionId === chapter.bossRegionId);
-    }
-
     protected static arenaClearance(input: ISlotInput, radius: number): IKeepClearLane[] {
-        return SceneSlot.servedArenas(input).flatMap(
-            ({ regionId, centerX, centerZ, gateX, gateZ }) => {
-                const floor = SceneSlot.floorOf(input, regionId);
-                if (!floor) return [];
-                const trails = input.linkPaths.flatMap((lane) => {
-                    if (lane.fromRegionId !== regionId && lane.toRegionId !== regionId) return [];
-                    const inside = segmentInsideBoxRange(
-                        lane.fromX,
-                        lane.fromZ,
-                        lane.toX,
-                        lane.toZ,
-                        floor
-                    );
-                    return inside
-                        ? [
-                              {
-                                  fromX: lerp(lane.fromX, lane.toX, inside[0]),
-                                  fromZ: lerp(lane.fromZ, lane.toZ, inside[0]),
-                                  toX: lerp(lane.fromX, lane.toX, inside[1]),
-                                  toZ: lerp(lane.fromZ, lane.toZ, inside[1]),
-                                  radius,
-                              },
-                          ]
-                        : [];
+        const lanes: IKeepClearLane[] = [];
+        for (const { regionId, centerX, centerZ, gateX, gateZ } of input.arenas) {
+            const floor = SceneSlot.floorOf(input, regionId);
+            if (!floor) continue;
+            lanes.push({ fromX: centerX, fromZ: centerZ, toX: gateX, toZ: gateZ, radius });
+            for (const lane of input.linkPaths) {
+                if (lane.fromRegionId !== regionId && lane.toRegionId !== regionId) continue;
+                const inside = segmentInsideBoxRange(
+                    lane.fromX,
+                    lane.fromZ,
+                    lane.toX,
+                    lane.toZ,
+                    floor
+                );
+                if (!inside) continue;
+                lanes.push({
+                    fromX: lerp(lane.fromX, lane.toX, inside[0]),
+                    fromZ: lerp(lane.fromZ, lane.toZ, inside[0]),
+                    toX: lerp(lane.fromX, lane.toX, inside[1]),
+                    toZ: lerp(lane.fromZ, lane.toZ, inside[1]),
+                    radius,
                 });
-                return [
-                    { fromX: centerX, fromZ: centerZ, toX: gateX, toZ: gateZ, radius },
-                    ...trails,
-                ];
             }
-        );
+        }
+        return lanes;
     }
 
     protected static isDryAt(
@@ -280,7 +242,7 @@ export abstract class SceneSlot {
 
     abstract readonly kind: SceneSlotKind;
 
-    readonly purposes: readonly RegionPurpose[] = [];
+    readonly roomKinds: readonly FeatureKind[] = [];
 
     readonly arrangesRing: boolean = false;
 
@@ -300,14 +262,21 @@ export abstract class SceneSlot {
 
     readonly mergeSectors: number = 0;
 
-    get featureKinds(): FeatureKind[] {
-        return FEATURE_KINDS.filter((kind) => {
-            const purpose = PURPOSE_OF_KIND[kind];
-            return purpose !== undefined && this.purposes.includes(purpose);
-        });
+    get featureKinds(): readonly FeatureKind[] {
+        return this.roomKinds;
     }
 
     abstract findSites(input: ISlotInput): ISceneSite[];
+
+    featureIdOf({ regionId }: ISceneSite, { chapter }: Pick<ISlotInput, "chapter">): string | null {
+        if (regionId === null) return null;
+        const kinds = this.featureKinds;
+        return (
+            chapter.plan.features.find(
+                ({ anchorId, kind }) => anchorId === regionId && kinds.includes(kind)
+            )?.featureId ?? null
+        );
+    }
 
     keepClear(_input: ISlotInput): readonly IKeepClearLane[] {
         return [];
@@ -318,12 +287,10 @@ export abstract class SceneSlot {
     }
 
     protected regionSites(input: ISlotInput, regionIds: readonly string[]): ISceneSite[] {
-        const uniqueIds = [...new Set(regionIds)];
+        const uniqueIds = new Set(regionIds);
         const { chapter, floorByRegionId } = input;
-        const routeIndexOf = new Map<string, number>();
-        for (const region of chapter.regions) routeIndexOf.set(region.regionId, region.routeIndex);
-
-        const linksByRegion = linksByRegionOf(chapter.pathways);
+        const routeIndexOf = routeIndexByRegionOf(chapter.regions);
+        const linksByRegion = linksByRegionOf(chapter.links);
         const positionOf = floorPositionOf(floorByRegionId);
         const sites: ISceneSite[] = [];
         for (const regionId of uniqueIds) {
@@ -341,23 +308,25 @@ export abstract class SceneSlot {
         return sites;
     }
 
-    protected purposeRegionIds(input: ISlotInput): string[] {
-        const arenaRegionIds = new Set(
-            SceneSlot.servedArenas(input).map(({ regionId }) => regionId)
-        );
-        return input.chapter.regions
-            .filter(
-                ({ purpose, regionId }) =>
-                    this.purposes.includes(purpose) && !arenaRegionIds.has(regionId)
-            )
+    protected roomRegionIds({ arenas, chapter, openRoomByRegionId }: ISlotInput): string[] {
+        const arenaRegionIds = new Set(arenas.map(({ regionId }) => regionId));
+        return chapter.regions
+            .filter(({ regionId }) => {
+                const kind = openRoomByRegionId.get(regionId)?.kind;
+                return (
+                    kind !== undefined &&
+                    this.roomKinds.includes(kind) &&
+                    !arenaRegionIds.has(regionId)
+                );
+            })
             .map((region) => region.regionId);
     }
 }
 
-class PurposeSlot extends SceneSlot {
+class RoomSlot extends SceneSlot {
     constructor(
         readonly kind: SceneSlotKind,
-        override readonly purposes: readonly RegionPurpose[],
+        override readonly roomKinds: readonly FeatureKind[],
         override readonly safeZoneAt: "site" | "scene" | null = null,
         override readonly arrangesRing = false
     ) {
@@ -365,20 +334,39 @@ class PurposeSlot extends SceneSlot {
     }
 
     findSites(input: ISlotInput): ISceneSite[] {
-        return this.regionSites(input, this.purposeRegionIds(input));
+        return this.regionSites(input, this.roomRegionIds(input));
+    }
+}
+
+class PerchSlot extends RoomSlot {
+    constructor() {
+        super("perch", FEATURE_RULES.campKinds);
+    }
+
+    override get featureKinds(): readonly FeatureKind[] {
+        return PERCH_HOST_KINDS;
+    }
+
+    override findSites(input: ISlotInput): ISceneSite[] {
+        return this.regionSites(
+            input,
+            input.chapter.plan.features.flatMap(({ kind, anchorId }) =>
+                kind === "perch" ? [anchorId] : []
+            )
+        );
     }
 }
 
 class BossArenaSlot extends SceneSlot {
     readonly kind = "bossArena";
 
-    override readonly purposes: readonly RegionPurpose[] = ["boss"];
+    override readonly roomKinds: readonly FeatureKind[] = ["bossArena"];
 
     override readonly reservesFootprint = true;
 
     override readonly clearsWalkways = true;
 
-    override get featureKinds(): FeatureKind[] {
+    override get featureKinds(): readonly FeatureKind[] {
         return BOSS_HOST_KINDS;
     }
 
@@ -387,7 +375,7 @@ class BossArenaSlot extends SceneSlot {
     }
 
     findSites(input: ISlotInput): ISceneSite[] {
-        return SceneSlot.servedArenas(input).map(({ regionId, centerX, centerZ, towardEntrance }) =>
+        return input.arenas.map(({ regionId, centerX, centerZ, towardEntrance }) =>
             SceneSlot.anchoredSite(
                 this.kind,
                 centerX,
@@ -402,7 +390,7 @@ class BossArenaSlot extends SceneSlot {
 class ArenaBandSlot extends SceneSlot {
     readonly kind = "arenaBand";
 
-    override readonly purposes: readonly RegionPurpose[] = ["boss"];
+    override readonly roomKinds: readonly FeatureKind[] = ["bossArena"];
 
     override readonly yieldsToOccupancy = true;
 
@@ -416,13 +404,13 @@ class ArenaBandSlot extends SceneSlot {
 
     override readonly mergeSectors = 1;
 
-    override get featureKinds(): FeatureKind[] {
+    override get featureKinds(): readonly FeatureKind[] {
         return BOSS_HOST_KINDS;
     }
 
     override keepClear(input: ISlotInput): readonly IKeepClearLane[] {
         const edgeRadius = SCENE_LAYOUT.siteMargin * 2;
-        const edges = SceneSlot.servedArenas(input).flatMap(({ regionId }) => {
+        const edges = input.arenas.flatMap(({ regionId }) => {
             const floor = SceneSlot.floorOf(input, regionId);
             if (!floor) return [];
             const { centerX, centerZ } = floor;
@@ -450,7 +438,7 @@ class ArenaBandSlot extends SceneSlot {
 
     findSites(input: ISlotInput): ISceneSite[] {
         const sample = createGridSample();
-        return SceneSlot.servedArenas(input).flatMap((arena) => {
+        return input.arenas.flatMap((arena) => {
             const floor = SceneSlot.floorOf(input, arena.regionId);
             if (!floor) return [];
             const core = input.openRoomByRegionId.get(arena.regionId);
@@ -543,16 +531,16 @@ class ArenaBandSlot extends SceneSlot {
 class SettledSlot extends SceneSlot {
     readonly kind = "settled";
 
-    override readonly purposes: readonly RegionPurpose[] = FEATURE_RULES.settledPurposes;
+    override readonly roomKinds: readonly FeatureKind[] = FEATURE_RULES.settledKinds;
 
     override readonly arrangesRing = true;
 
     findSites(input: ISlotInput): ISceneSite[] {
         const { chapter, regionFloors } = input;
-        const purposeRegionIds = new Set(this.purposeRegionIds(input));
+        const roomRegionIds = new Set(this.roomRegionIds(input));
         const candidates = chapter.regions.flatMap((region, index) => {
             const floor = regionFloors[index];
-            if (!floor || !purposeRegionIds.has(region.regionId)) return [];
+            if (!floor || !roomRegionIds.has(region.regionId)) return [];
             return [
                 { regionId: region.regionId, extent: Math.min(floor.halfWidth, floor.halfDepth) },
             ];
@@ -562,182 +550,9 @@ class SettledSlot extends SceneSlot {
             input,
             candidates
                 .sort((first, second) => second.extent - first.extent)
-                .slice(0, SCENE_LAYOUT.maximumSettledRegions)
+
                 .map(({ regionId }) => regionId)
         );
-    }
-}
-
-class StampFaceSlot extends SceneSlot {
-    override readonly reservesFootprint = true;
-
-    constructor(
-        readonly kind: SceneSlotKind,
-        private readonly dresses: (style: IStampStyle) => boolean,
-        private readonly usesBoxTop = false
-    ) {
-        super();
-    }
-
-    findSites({ stamps, landMap, pieceSize }: ISlotInput): ISceneSite[] {
-        const panelWidth = pieceSize.halfWidth * 2;
-        if (panelWidth <= 0) return [];
-
-        const halfThicknessOf = (relief: IClaimStamp) => (relief.faceWidth + landMap.cellSize) / 2;
-        const dressed = stamps.filter((relief) => this.dresses(STAMP_STYLE[relief.role]));
-        type FaceCandidate = ISceneSite & {
-            rimInset: number;
-            normalX: number;
-            normalZ: number;
-        };
-        const faces: FaceCandidate[] = [];
-        for (const relief of dressed) {
-            const frame = yawFrame(relief.yaw);
-            const halfThickness = halfThicknessOf(relief);
-            for (const [across, along] of AXIS_DIRECTIONS) {
-                const normalX = frame.acrossX * across + frame.alongX * along;
-                const normalZ = frame.acrossZ * across + frame.alongZ * along;
-                const reach = across !== 0 ? relief.halfWidth : relief.halfDepth;
-                const halfLength = across !== 0 ? relief.halfDepth : relief.halfWidth;
-                const faceX = relief.centerX + normalX * (reach + halfThickness);
-                const faceZ = relief.centerZ + normalZ * (reach + halfThickness);
-                const segments = Math.max(1, Math.ceil((halfLength * 2) / panelWidth));
-                const segmentHalf = halfLength / segments;
-                const tangentX = -normalZ;
-                const tangentZ = normalX;
-                const sampleReach = halfThickness + landMap.cellSize;
-
-                for (let segment = 0; segment < segments; segment += 1) {
-                    const offset = -halfLength + segmentHalf * (segment * 2 + 1);
-                    const x = faceX + tangentX * offset;
-                    const z = faceZ + tangentZ * offset;
-                    const inside = this.usesBoxTop
-                        ? relief.elevation
-                        : landMap.surfaceElevationAt(
-                              x - normalX * sampleReach,
-                              z - normalZ * sampleReach
-                          );
-                    const outside = landMap.surfaceElevationAt(
-                        x + normalX * sampleReach,
-                        z + normalZ * sampleReach
-                    );
-                    const ownsSurface = Math.abs(inside - relief.elevation) <= JUMP_CLIMB.stepRise;
-                    const drop = this.usesBoxTop ? inside - outside : Math.abs(outside - inside);
-                    if (!ownsSurface || drop <= JUMP_CLIMB.stepRise) continue;
-                    const facing = inside < outside ? -1 : 1;
-                    faces.push({
-                        ...SceneSlot.anchoredSite(
-                            this.kind,
-                            x,
-                            z,
-                            yawFromDirection(normalX * facing, normalZ * facing)
-                        ),
-                        halfWidth: segmentHalf,
-                        halfDepth: halfThickness,
-                        baseElevation: Math.min(inside, outside) - LEDGE_STEPS.buriedDepth,
-                        topElevation: Math.max(inside, outside) - SCENE_LAYOUT.faceTopInset,
-                        rimInset: facing > 0 ? landMap.cellSize / 2 : 0,
-                        normalX,
-                        normalZ,
-                    });
-                }
-            }
-        }
-        const bucketSize = faces.reduce(
-            (maximum, face) =>
-                Math.max(maximum, boxReach(face.halfWidth, face.halfDepth + landMap.cellSize)),
-            landMap.cellSize
-        );
-        const buckets = new Map<
-            number,
-            { face: FaceCandidate; yawCosine: number; yawSine: number }[]
-        >();
-        const bucketKeyOf = (column: number, row: number) =>
-            (column + FACE_BUCKET_OFFSET) * (FACE_BUCKET_OFFSET * 2) + row + FACE_BUCKET_OFFSET;
-        const kept: FaceCandidate[] = [];
-        for (const face of faces) {
-            const column = Math.floor(face.centerX / bucketSize);
-            const row = Math.floor(face.centerZ / bucketSize);
-            let isCovered = false;
-            for (let dx = -1; dx <= 1 && !isCovered; dx += 1) {
-                for (let dz = -1; dz <= 1 && !isCovered; dz += 1) {
-                    const nearby = buckets.get(bucketKeyOf(column + dx, row + dz));
-                    if (!nearby) continue;
-                    isCovered = nearby.some(
-                        ({ face: other, yawCosine, yawSine }) =>
-                            Math.abs(Math.cos(face.yaw - other.yaw)) > Math.SQRT1_2 &&
-                            distanceOutsideOrientedBox(
-                                face.centerX - other.centerX,
-                                face.centerZ - other.centerZ,
-                                yawCosine,
-                                yawSine,
-                                other.halfWidth,
-                                other.halfDepth + landMap.cellSize
-                            ) <= 0
-                    );
-                }
-            }
-            if (isCovered) continue;
-            kept.push(face);
-            const entry = { face, yawCosine: Math.cos(face.yaw), yawSine: Math.sin(face.yaw) };
-            const key = bucketKeyOf(column, row);
-            const bucket = buckets.get(key);
-            if (bucket) bucket.push(entry);
-            else buckets.set(key, [entry]);
-        }
-        const accepted = kept.map(({ rimInset, normalX, normalZ, ...site }) => ({
-            ...site,
-            centerX: site.centerX - normalX * rimInset,
-            centerZ: site.centerZ - normalZ * rimInset,
-            halfDepth: site.halfDepth + rimInset,
-        }));
-
-        const corners = dressed.flatMap((relief) => {
-            const frame = yawFrame(relief.yaw);
-            const halfThickness = halfThicknessOf(relief);
-            return AXIS_DIRECTIONS.flatMap(([acrossSide, alongSide]) => {
-                const across = acrossSide - alongSide;
-                const along = acrossSide + alongSide;
-                const acrossX = frame.acrossX * across;
-                const acrossZ = frame.acrossZ * across;
-                const alongX = frame.alongX * along;
-                const alongZ = frame.alongZ * along;
-                const cornerX =
-                    relief.centerX + acrossX * relief.halfWidth + alongX * relief.halfDepth;
-                const cornerZ =
-                    relief.centerZ + acrossZ * relief.halfWidth + alongZ * relief.halfDepth;
-                const diagonalX = acrossX + alongX;
-                const diagonalZ = acrossZ + alongZ;
-                const inside = landMap.surfaceElevationAt(
-                    cornerX - diagonalX * landMap.cellSize,
-                    cornerZ - diagonalZ * landMap.cellSize
-                );
-                const outside = landMap.surfaceElevationAt(
-                    cornerX + diagonalX * (halfThickness * 2 + landMap.cellSize),
-                    cornerZ + diagonalZ * (halfThickness * 2 + landMap.cellSize)
-                );
-                if (
-                    Math.abs(inside - relief.elevation) > JUMP_CLIMB.stepRise ||
-                    inside - outside <= JUMP_CLIMB.stepRise
-                )
-                    return [];
-                return [
-                    {
-                        ...SceneSlot.anchoredSite(
-                            this.kind,
-                            cornerX + diagonalX * halfThickness,
-                            cornerZ + diagonalZ * halfThickness,
-                            yawFromDirection(diagonalX, diagonalZ)
-                        ),
-                        halfWidth: halfThickness,
-                        halfDepth: halfThickness,
-                        baseElevation: outside - LEDGE_STEPS.buriedDepth,
-                        topElevation: inside - SCENE_LAYOUT.faceTopInset,
-                    },
-                ];
-            });
-        });
-        return [...accepted, ...corners];
     }
 }
 
@@ -794,130 +609,6 @@ class EdgeBlockerSlot extends SceneSlot {
     }
 }
 
-class BorderWallSlot extends SceneSlot {
-    readonly kind = "borderWall";
-
-    override readonly avoidsRepeats = true;
-
-    findSites(input: ISlotInput): ISceneSite[] {
-        const { landMap, edgeOpenings, waterCourses, pieceSize, lookTier } = input;
-        const { terrainBorder, border } = landMap;
-        const { segmentHalfLength } = BOULDER_FACE;
-        const wallProfile = border.stretches.wall;
-        const fenceReachAt = (x: number, z: number) =>
-            terrainBorder.fenceReachAt(x, z) + BORDER_WALL.fenceClearance;
-        const frontSample = createGridSample();
-        const isWholeWall = (x: number, z: number, normalX: number, normalZ: number) =>
-            BORDER_WALL.checkShares.every((share) => {
-                const offset = share * segmentHalfLength;
-                const alongX = x - normalZ * offset;
-                const alongZ = z + normalX * offset;
-                if (terrainBorder.shareOf("wall", alongX, alongZ) !== 1) return false;
-                const frontX = alongX - normalX * BOULDER_FACE.bulge;
-                const frontZ = alongZ - normalZ * BOULDER_FACE.bulge;
-                return (
-                    landMap.sampleAt(frontX, frontZ, frontSample).footprintDistance >=
-                    terrainBorder.fenceReachAt(frontX, frontZ)
-                );
-            });
-        const sample = createGridSample();
-        const angleCount = Math.ceil(
-            (FULL_TURN * (landMap.span / 2)) / SCENE_LAYOUT.edgeBlockerSpacing
-        );
-        const sites: ISceneSite[] = [];
-
-        for (let step = 0; step < angleCount; step += 1) {
-            const angle = (step / angleCount) * FULL_TURN;
-            const directionX = Math.cos(angle);
-            const directionZ = Math.sin(angle);
-            const contour = SceneSlot.contourAt(
-                input,
-                directionX,
-                directionZ,
-                fenceReachAt,
-                sample,
-                BORDER_WALL.contourRefinements
-            );
-            if (!contour) continue;
-            const [x, z] = contour;
-            if (
-                [sites.at(-1), sites[0]].some(
-                    (neighbour) =>
-                        neighbour &&
-                        Math.hypot(neighbour.centerX - x, neighbour.centerZ - z) <
-                            BORDER_WALL.contourSpacing
-                ) ||
-                !SceneSlot.isDryAt(sample, x, z, pieceSize.reach, waterCourses) ||
-                edgeOpenings.some((opening) => opening.distanceOutsideFrame(x, z) < pieceSize.reach)
-            )
-                continue;
-            const [normalX, normalZ] = BorderWallSlot.outwardNormalAt(
-                landMap,
-                x,
-                z,
-                directionX,
-                directionZ,
-                frontSample
-            );
-            if (!isWholeWall(x, z, normalX, normalZ)) continue;
-            const baseElevation = sample.elevation;
-            const remaining =
-                wallProfile.profileHeight -
-                terrainBorder.elevationOffsetAt(x, z, sample.footprintDistance);
-            sites.push({
-                ...SceneSlot.anchoredSite(
-                    this.kind,
-                    x,
-                    z,
-                    yawFromDirection(-normalX, -normalZ),
-                    SceneSlot.nearestRegionId(input, x, z)
-                ),
-                halfWidth: segmentHalfLength,
-                halfDepth: BOULDER_FACE.bulge,
-                baseElevation,
-                topElevation: baseElevation + Math.max(remaining, 0),
-            });
-        }
-        const courseBudget = BorderWallSlot.courseBudgetOf(sites.length, lookTier);
-        return sites.map((site) => ({
-            ...site,
-            topElevation: Math.min(
-                site.topElevation ?? 0,
-                (site.baseElevation ?? 0) + courseBudget * BORDER_WALL.courseHeight[1]
-            ),
-        }));
-    }
-
-    private static courseBudgetOf(siteCount: number, lookTier: LookTier): number {
-        const { instances } = LOOK_BUDGETS.wall[lookTier];
-        const boulderWidth =
-            valueInRange(BORDER_WALL.courseHeight, 0.5) *
-            valueInRange(BOULDER_FACE.widthShare, 0.5) *
-            BOULDER_FACE.spacingShare;
-        const boulderPerCourse = Math.ceil((BOULDER_FACE.segmentHalfLength * 2) / boulderWidth);
-        return Math.max(1, Math.floor(instances / Math.max(siteCount, 1) / boulderPerCourse));
-    }
-
-    private static outwardNormalAt(
-        landMap: LandMap,
-        x: number,
-        z: number,
-        fallbackX: number,
-        fallbackZ: number,
-        sample: IGridSample
-    ): Vector2Tuple {
-        const step = landMap.cellSize;
-        const slopeX =
-            landMap.sampleAt(x + step, z, sample).footprintDistance -
-            landMap.sampleAt(x - step, z, sample).footprintDistance;
-        const slopeZ =
-            landMap.sampleAt(x, z + step, sample).footprintDistance -
-            landMap.sampleAt(x, z - step, sample).footprintDistance;
-        const length = Math.hypot(slopeX, slopeZ);
-        return length > 0 ? [slopeX / length, slopeZ / length] : [fallbackX, fallbackZ];
-    }
-}
-
 class EdgeGuardSlot extends SceneSlot {
     readonly kind = "edgeGuard";
 
@@ -968,11 +659,25 @@ class EdgeGuardSlot extends SceneSlot {
 }
 
 abstract class WaterSlot extends SceneSlot {
+    protected static isInOpening(
+        { edgeOpenings }: ISlotInput,
+        { x, z }: Pick<IWaterPoint, "x" | "z">
+    ): boolean {
+        return edgeOpenings.some((opening) => opening.distanceOutsideFrame(x, z) <= 0);
+    }
+
     protected static courseYawAt(course: IWaterCourse, index: number): number {
         const points = course.points;
         const from = points[Math.max(index - 1, 0)];
         const to = points[Math.min(index + 1, points.length - 1)];
         return from && to ? yawFromDirection(to.x - from.x, to.z - from.z) : 0;
+    }
+
+    protected siteAt(point: IWaterPoint, yaw: number): ISceneSite {
+        return SceneSlot.anchoredSite(this.kind, point.x, point.z, yaw, null, {
+            halfWidth: point.halfWidth,
+            halfDepth: point.halfWidth,
+        });
     }
 }
 
@@ -983,13 +688,7 @@ class SpringSlot extends WaterSlot {
         return waterCourses.flatMap((course) => {
             const source = course.points[0];
             if (!course.flows || !source || course.points.length < 2) return [];
-            const site = SceneSlot.anchoredSite(
-                this.kind,
-                source.x,
-                source.z,
-                WaterSlot.courseYawAt(course, 0)
-            );
-            return [{ ...site, halfWidth: source.halfWidth, halfDepth: source.halfWidth }];
+            return [this.siteAt(source, WaterSlot.courseYawAt(course, 0))];
         });
     }
 }
@@ -997,18 +696,13 @@ class SpringSlot extends WaterSlot {
 class OutflowSlot extends WaterSlot {
     readonly kind = "outflow";
 
-    findSites({ waterCourses }: ISlotInput): ISceneSite[] {
-        return waterCourses.flatMap((course) => {
+    findSites(input: ISlotInput): ISceneSite[] {
+        return input.waterCourses.flatMap((course) => {
             const lastIndex = course.points.length - 1;
             const mouth = course.points[lastIndex];
-            if (!course.flows || !mouth || lastIndex < 1) return [];
-            const site = SceneSlot.anchoredSite(
-                this.kind,
-                mouth.x,
-                mouth.z,
-                WaterSlot.courseYawAt(course, lastIndex)
-            );
-            return [{ ...site, halfWidth: mouth.halfWidth, halfDepth: mouth.halfWidth }];
+            if (!course.flows || !mouth || lastIndex < 1 || WaterSlot.isInOpening(input, mouth))
+                return [];
+            return [this.siteAt(mouth, WaterSlot.courseYawAt(course, lastIndex))];
         });
     }
 }
@@ -1021,13 +715,7 @@ class FordSlot extends WaterSlot {
             course.fords.flatMap((index) => {
                 const ford = course.points[index];
                 if (landMap.waterDepthAt(ford.x, ford.z) > WATER_CHANNEL.bedDepth) return [];
-                const site = SceneSlot.anchoredSite(
-                    this.kind,
-                    ford.x,
-                    ford.z,
-                    WaterSlot.courseYawAt(course, index)
-                );
-                return [{ ...site, halfWidth: ford.halfWidth, halfDepth: ford.halfWidth }];
+                return [this.siteAt(ford, WaterSlot.courseYawAt(course, index))];
             })
         );
     }
@@ -1040,8 +728,7 @@ class PoolSlot extends WaterSlot {
         return waterCourses.flatMap((course) => {
             const centre = course.points[Math.floor(course.points.length / 2)];
             if (course.flows || !centre) return [];
-            const site = SceneSlot.anchoredSite(this.kind, centre.x, centre.z, 0);
-            return [{ ...site, halfWidth: centre.halfWidth, halfDepth: centre.halfWidth }];
+            return [this.siteAt(centre, 0)];
         });
     }
 }
@@ -1049,13 +736,13 @@ class PoolSlot extends WaterSlot {
 class WaterfallSlot extends WaterSlot {
     readonly kind = "waterfall";
 
-    findSites({ waterCourses }: ISlotInput): ISceneSite[] {
+    findSites(input: ISlotInput): ISceneSite[] {
         let tallest: { course: IWaterCourse; index: number; drop: number } | null = null;
-        for (const course of waterCourses)
+        for (const course of input.waterCourses)
             for (const index of course.falls) {
                 const upper = course.points[index];
                 const lower = course.points[index + 1];
-                if (!upper || !lower) continue;
+                if (!upper || !lower || WaterSlot.isInOpening(input, lower)) continue;
                 const drop = upper.waterlineElevation - lower.waterlineElevation;
                 if (!tallest || drop > tallest.drop) tallest = { course, index: index + 1, drop };
             }
@@ -1063,13 +750,7 @@ class WaterfallSlot extends WaterSlot {
 
         const foot = tallest.course.points[tallest.index];
         if (!foot) return [];
-        const site = SceneSlot.anchoredSite(
-            this.kind,
-            foot.x,
-            foot.z,
-            WaterSlot.courseYawAt(tallest.course, tallest.index)
-        );
-        return [{ ...site, halfWidth: foot.halfWidth, halfDepth: foot.halfWidth }];
+        return [this.siteAt(foot, WaterSlot.courseYawAt(tallest.course, tallest.index))];
     }
 }
 
@@ -1097,18 +778,16 @@ class BlockerBandSlot extends SceneSlot {
                 const along = travelled + length / 2;
                 const centerX = band.centerX + runX * along;
                 const centerZ = band.centerZ + runZ * along;
-                sites.push({
-                    slot: this.kind,
-                    centerX,
-                    centerZ,
-                    halfWidth: length / 2 + band.halfDepth,
-                    halfDepth: band.halfDepth,
-                    yaw: band.yaw,
-                    regionId: SceneSlot.nearestRegionId(input, centerX, centerZ),
-                    isAnchored: true,
-                    baseElevation: null,
-                    topElevation: null,
-                });
+                sites.push(
+                    SceneSlot.anchoredSite(
+                        this.kind,
+                        centerX,
+                        centerZ,
+                        band.yaw,
+                        SceneSlot.nearestRegionId(input, centerX, centerZ),
+                        { halfWidth: length / 2 + band.halfDepth, halfDepth: band.halfDepth }
+                    )
+                );
                 travelled += length;
             }
             return sites;
@@ -1126,21 +805,14 @@ class StairsSlot extends SceneSlot {
         super();
     }
 
-    findSites({ linkPaths, stamps, chapter }: ISlotInput): ISceneSite[] {
-        const banksByCorridor = new Map<number, IClaimStamp[]>();
-        for (const relief of stamps) {
-            if (relief.role !== "corridorBank" || relief.linkIndex === null) continue;
-            const banks = banksByCorridor.get(relief.linkIndex);
-            if (banks) banks.push(relief);
-            else banksByCorridor.set(relief.linkIndex, [relief]);
-        }
+    findSites({ linkPaths, chapter, landMap }: ISlotInput): ISceneSite[] {
         return linkPaths.flatMap((corridor, linkIndex): ISceneSite[] => {
             const rise = corridor.toElevation - corridor.fromElevation;
             if (corridor.climbStyle !== CorridorClimbStyle.Passage || rise === 0) return [];
             const upperRegionId = upperRegionIdOf(corridor);
             if ((upperRegionId === chapter.bossRegionId) !== this.leadsToBoss) return [];
 
-            const { alongX, alongZ, acrossX, acrossZ } = segmentFrame(
+            const { alongX, alongZ } = segmentFrame(
                 corridor.fromX,
                 corridor.fromZ,
                 corridor.toX,
@@ -1150,27 +822,22 @@ class StairsSlot extends SceneSlot {
             const downhill = rise > 0 ? -1 : 1;
             const centerX = corridor.fromX + alongX * centre;
             const centerZ = corridor.fromZ + alongZ * centre;
-            let halfWidth = corridor.halfWidth;
-            for (const bank of banksByCorridor.get(linkIndex) ?? []) {
-                const bankReach =
-                    Math.abs(
-                        (bank.centerX - centerX) * acrossX + (bank.centerZ - centerZ) * acrossZ
-                    ) + bank.halfWidth;
-                halfWidth = Math.max(halfWidth, bankReach);
-            }
             return [
-                {
-                    slot: this.kind,
+                SceneSlot.anchoredSite(
+                    this.kind,
                     centerX,
                     centerZ,
-                    halfWidth,
-                    halfDepth: halfRun,
-                    yaw: yawFromDirection(alongX * downhill, alongZ * downhill),
-                    regionId: upperRegionId,
-                    isAnchored: true,
-                    baseElevation: Math.min(corridor.fromElevation, corridor.toElevation),
-                    topElevation: Math.max(corridor.fromElevation, corridor.toElevation),
-                },
+                    yawFromDirection(alongX * downhill, alongZ * downhill),
+                    upperRegionId,
+                    {
+                        halfWidth: bandLaneHalfWidthOf(corridor, landMap.cellSize),
+                        halfDepth: halfRun,
+                        baseElevation: Math.min(corridor.fromElevation, corridor.toElevation),
+                        topElevation: Math.max(corridor.fromElevation, corridor.toElevation),
+                        featureIndex: linkIndex,
+                        look: "stairs",
+                    }
+                ),
             ];
         });
     }
@@ -1186,48 +853,28 @@ class SealedEntranceSlot extends SceneSlot {
         super();
     }
 
-    findSites({ linkPaths, stamps, landMap }: ISlotInput): ISceneSite[] {
+    findSites({ linkPaths, landMap }: ISlotInput): ISceneSite[] {
         const apron = metresToUnits(GATE_RULES.apronMetres);
-        const openingByLink = new Map(
-            stamps
-                .filter(({ role }) => role === "gateOpening")
-                .map((relief) => [relief.linkIndex, relief])
-        );
-        return linkPaths.flatMap((corridor, linkIndex): ISceneSite[] => {
+        return linkPaths.flatMap((corridor): ISceneSite[] => {
             const regionId = corridor.gateRegionId;
             if (corridor.climbStyle !== this.climbStyle || !regionId) return [];
-            const opening = openingByLink.get(linkIndex);
-            if (opening)
-                return [
-                    {
-                        slot: this.kind,
-                        centerX: opening.centerX,
-                        centerZ: opening.centerZ,
-                        halfWidth: cutOpeningHalfWidth(opening.halfWidth, landMap.cellSize),
-                        halfDepth: opening.halfDepth + apron,
-                        yaw: opening.yaw,
-                        regionId,
-                        isAnchored: true,
-                        baseElevation: landMap.surfaceElevationAt(opening.centerX, opening.centerZ),
-                        topElevation: opening.elevation,
-                    },
-                ];
             const { x, z, alongX, alongZ } = laneCrossingOf(corridor);
             const outward = regionId === corridor.fromRegionId ? -1 : 1;
             const base = landMap.surfaceElevationAt(x, z);
             return [
-                {
-                    slot: this.kind,
-                    centerX: x,
-                    centerZ: z,
-                    halfWidth: bandLaneHalfWidthOf(corridor, landMap.cellSize),
-                    halfDepth: metresToUnits(GATE_RULES.depthMetres) / 2 + apron,
-                    yaw: yawFromDirection(alongX * outward, alongZ * outward),
+                SceneSlot.anchoredSite(
+                    this.kind,
+                    x,
+                    z,
+                    yawFromDirection(alongX * outward, alongZ * outward),
                     regionId,
-                    isAnchored: true,
-                    baseElevation: base,
-                    topElevation: base + BLOCKER_RISE,
-                },
+                    {
+                        halfWidth: bandLaneHalfWidthOf(corridor, landMap.cellSize),
+                        halfDepth: metresToUnits(GATE_RULES.depthMetres) / 2 + apron,
+                        baseElevation: base,
+                        topElevation: base + BLOCKER_RISE,
+                    }
+                ),
             ];
         });
     }
@@ -1242,24 +889,25 @@ class GapCrossingSlot extends SceneSlot {
 
     findSites({ linkPaths, rules }: ISlotInput): ISceneSite[] {
         return rules.flatMap(({ stamp, shapes }): ISceneSite[] => {
-            const corridor = stamp.linkIndex === null ? undefined : linkPaths[stamp.linkIndex];
+            const corridor = linkPaths[stamp.linkIndex];
             const jump = shapes.find((shape) => shape.kind === "jump");
             const walk = shapes.find((shape) => shape.kind === "walk");
-            if (!jump || !walk || corridor?.traversalKind !== this.kind) return [];
+            if (!jump || !walk || corridor.traversalKind !== this.kind) return [];
             const forward = corridor.gateRegionId === corridor.fromRegionId ? 0 : Math.PI;
             return [
-                {
-                    slot: this.kind,
-                    centerX: walk.centerX,
-                    centerZ: walk.centerZ,
-                    halfWidth: jump.halfWidth,
-                    halfDepth: walk.halfDepth,
-                    yaw: walk.yaw + forward,
-                    regionId: corridor.gateRegionId,
-                    isAnchored: true,
-                    baseElevation: walk.top,
-                    topElevation: walk.top,
-                },
+                SceneSlot.anchoredSite(
+                    this.kind,
+                    walk.centerX,
+                    walk.centerZ,
+                    walk.yaw + forward,
+                    corridor.gateRegionId,
+                    {
+                        halfWidth: jump.halfWidth,
+                        halfDepth: walk.halfDepth,
+                        baseElevation: walk.top,
+                        topElevation: walk.top,
+                    }
+                ),
             ];
         });
     }
@@ -1270,10 +918,10 @@ class GapRimSlot extends SceneSlot {
 
     findSites({ linkPaths, rules, landMap }: ISlotInput): ISceneSite[] {
         return rules.flatMap(({ stamp, shapes }, featureIndex): ISceneSite[] => {
-            const corridor = stamp.linkIndex === null ? undefined : linkPaths[stamp.linkIndex];
+            const corridor = linkPaths[stamp.linkIndex];
             const jump = shapes.find((shape) => shape.kind === "jump");
             const walk = shapes.find((shape) => shape.kind === "walk");
-            if (!jump || !walk || !corridor || stamp.role !== "crossingGap") return [];
+            if (!jump || !walk || stamp.role !== "crossingGap") return [];
             const acrossX = Math.cos(jump.yaw);
             const acrossZ = -Math.sin(jump.yaw);
             const alongX = Math.sin(jump.yaw);
@@ -1286,7 +934,7 @@ class GapRimSlot extends SceneSlot {
                 [-1, 1].flatMap((acrossSide) =>
                     GAP_CROSSING.rimAcrossShares.flatMap((share): ISceneSite[] => {
                         const across = acrossSide * jump.halfWidth * share;
-                        const probeAcross = Math.max(-probeLimit, Math.min(probeLimit, across));
+                        const probeAcross = clamp(across, -probeLimit, probeLimit);
                         const pointAt = (offset: number, along: number): Vector2Tuple => [
                             jump.centerX + acrossX * offset + alongX * along,
                             jump.centerZ + acrossZ * offset + alongZ * along,
@@ -1300,16 +948,14 @@ class GapRimSlot extends SceneSlot {
                             if (landMap.surfaceElevationAt(probeX, probeZ) >= bank - drop) continue;
                             const [x, z] = pointAt(across, rimSide * along);
                             return [
-                                {
-                                    ...SceneSlot.anchoredSite(
-                                        this.kind,
-                                        x,
-                                        z,
-                                        jump.yaw + (rimSide > 0 ? Math.PI : 0),
-                                        corridor.gateRegionId
-                                    ),
-                                    featureIndex,
-                                },
+                                SceneSlot.anchoredSite(
+                                    this.kind,
+                                    x,
+                                    z,
+                                    jump.yaw + (rimSide > 0 ? Math.PI : 0),
+                                    corridor.gateRegionId,
+                                    { featureIndex, look: "crossingGap" }
+                                ),
                             ];
                         }
                         return [];
@@ -1329,34 +975,34 @@ abstract class TerrainFaceSlot extends SceneSlot {
         const stride = Math.max(1, Math.round(SCENE_LAYOUT.terrainSiteSpacing / landMap.cellSize));
         const limit = Math.trunc(SCENE_LAYOUT.terrainSiteLimit);
 
-        type RankedSite = { x: number; z: number; cliff: number; scanIndex: number };
-        const heap: RankedSite[] = [];
-        const isWorse = (first: RankedSite, second: RankedSite) =>
-            first.cliff < second.cliff ||
-            (first.cliff === second.cliff && first.scanIndex > second.scanIndex);
+        const heap: IRankedSite[] = [];
         let scanIndex = 0;
 
-        for (let row = 0; row < landMap.pointsPerSide; row += stride) {
-            for (let column = 0; column < landMap.pointsPerSide; column += stride) {
-                if (!landMap.hasGroundAtPoint(row * landMap.pointsPerSide + column)) continue;
-                const x = landMap.originX + column * landMap.cellSize;
-                const z = landMap.originZ + row * landMap.cellSize;
+        const { pointsPerSide, originX, originZ, cellSize } = landMap;
+        for (let row = 0; row < pointsPerSide; row += stride) {
+            const rowStart = row * pointsPerSide;
+            const z = originZ + row * cellSize;
+            for (let column = 0; column < pointsPerSide; column += stride) {
+                if (!landMap.hasGroundAtPoint(rowStart + column)) continue;
+                const x = originX + column * cellSize;
                 const cliff = landMap.cliffAt(x, z);
                 if (!this.matches(cliff)) continue;
                 if (edgeOpenings.some((opening) => opening.distanceOutsideFrame(x, z) <= 0))
                     continue;
 
-                const candidate: RankedSite = { x, z, cliff, scanIndex: scanIndex++ };
+                const candidateIndex = scanIndex++;
+                if (heap.length >= limit && !(cliff > heap[0].cliff)) continue;
+                const candidate: IRankedSite = { x, z, cliff, scanIndex: candidateIndex };
                 if (heap.length < limit) {
                     heap.push(candidate);
                     let index = heap.length - 1;
                     while (index > 0) {
                         const parent = Math.floor((index - 1) / 2);
-                        if (!isWorse(heap[index], heap[parent])) break;
+                        if (!(compareRankedSites(heap[index], heap[parent]) > 0)) break;
                         [heap[index], heap[parent]] = [heap[parent], heap[index]];
                         index = parent;
                     }
-                } else if (isWorse(heap[0], candidate)) {
+                } else {
                     heap[0] = candidate;
                     let index = 0;
                     while (true) {
@@ -1364,8 +1010,9 @@ abstract class TerrainFaceSlot extends SceneSlot {
                         if (left >= heap.length) break;
                         const right = left + 1;
                         let worst = left;
-                        if (right < heap.length && isWorse(heap[right], heap[left])) worst = right;
-                        if (!isWorse(heap[worst], heap[index])) break;
+                        if (right < heap.length && compareRankedSites(heap[right], heap[left]) > 0)
+                            worst = right;
+                        if (!(compareRankedSites(heap[worst], heap[index]) > 0)) break;
                         [heap[index], heap[worst]] = [heap[worst], heap[index]];
                         index = worst;
                     }
@@ -1374,9 +1021,7 @@ abstract class TerrainFaceSlot extends SceneSlot {
         }
 
         return heap
-            .sort(
-                (first, second) => second.cliff - first.cliff || first.scanIndex - second.scanIndex
-            )
+            .sort(compareRankedSites)
             .map(({ x, z }) =>
                 SceneSlot.anchoredSite(this.kind, x, z, landMap.cliffFacingAt(x, z))
             );
@@ -1398,6 +1043,10 @@ class SlopeSlot extends TerrainFaceSlot {
         const [minimum, maximum] = SCENE_LAYOUT.slopeSteepness;
         return cliff >= minimum && cliff < maximum;
     }
+}
+
+function compareRankedSites(first: IRankedSite, second: IRankedSite): number {
+    return second.cliff - first.cliff || first.scanIndex - second.scanIndex;
 }
 
 export function nearWater(
@@ -1427,6 +1076,8 @@ export function footprintsNearWater(
     footprints: readonly IOrientedBox[],
     waterCourses: readonly IWaterCourse[]
 ): boolean {
+    if (footprints.length === 0 || waterCourses.length === 0) return false;
+
     const clearance = SCENE_LAYOUT.waterClearance;
     const frames = footprints.map(({ box, yaw }) => {
         const frame = boxFrameOf(box, yaw);
@@ -1443,8 +1094,8 @@ export function footprintsNearWater(
                 frame.centerZ > maxZ + pad
             )
                 continue;
-            for (const segment of segments) {
-                const reach = frameReach + boxReach(segment.halfWidth, segment.halfDepth);
+            for (const { frame: segment, reach: segmentReach } of segments) {
+                const reach = frameReach + segmentReach;
                 const offsetX = segment.centerX - frame.centerX;
                 const offsetZ = segment.centerZ - frame.centerZ;
                 if (
@@ -1478,17 +1129,16 @@ function waterReachOf(course: IWaterCourse): IWaterReach {
         reach.widest = Math.max(reach.widest, halfWidth);
         const next = course.points[index + 1];
         if (!next) continue;
-        reach.segments.push(
-            boxFrameOf(
-                {
-                    centerX: (x + next.x) / 2,
-                    centerZ: (z + next.z) / 2,
-                    halfWidth: Math.hypot(next.x - x, next.z - z) / 2,
-                    halfDepth: Math.max(halfWidth, next.halfWidth),
-                },
-                boxYawAlong(next.x - x, next.z - z)
-            )
+        const frame = boxFrameOf(
+            {
+                centerX: (x + next.x) / 2,
+                centerZ: (z + next.z) / 2,
+                halfWidth: Math.hypot(next.x - x, next.z - z) / 2,
+                halfDepth: Math.max(halfWidth, next.halfWidth),
+            },
+            boxYawAlong(next.x - x, next.z - z)
         );
+        reach.segments.push({ frame, reach: boxReach(frame.halfWidth, frame.halfDepth) });
     }
     WATER_REACHES.set(course, reach);
     return reach;
@@ -1504,59 +1154,76 @@ export function recipeFitsRoom(
 }
 
 export function assignRegionConcepts(
-    chapter: Pick<ChapterResponse, "regions" | "pathways">,
+    chapter: Pick<ChapterResponse, "regions" | "links">,
     concepts: readonly IConcept[],
     seed: number,
-    fit?: IConceptFit
+    fit: IConceptFit
 ): Map<string, IConcept> {
     const nextRandom = createSeededRandom(seed);
     const assigned = new Map<string, IConcept>();
     const uses = new Map<IConcept, number>();
-    const linksByRegion = linksByRegionOf(chapter.pathways);
+    const linksByRegion = linksByRegionOf(chapter.links);
+    const noCandidates: IConcept[] = [];
 
-    const candidatesByPurpose = new Map<
-        RegionPurpose,
-        { purposeSlots: SceneSlot[]; candidates: IConcept[] }
+    const candidatesByKind = new Map<
+        FeatureKind,
+        { kindSlots: SceneSlot[]; candidates: IConcept[] }
     >();
     const regions = chapter.regions
         .map((region) => {
-            let purpose = candidatesByPurpose.get(region.purpose);
-            if (!purpose) {
-                const purposeSlots = SCENE_SLOTS.filter((slot) =>
-                    slot.purposes.includes(region.purpose)
+            const openRoom = fit.openRoomByRegionId.get(region.regionId);
+            if (!openRoom) return { region, candidates: noCandidates };
+            let roomKind = candidatesByKind.get(openRoom.kind);
+            if (!roomKind) {
+                const kindSlots = SCENE_SLOTS.filter((slot) =>
+                    slot.roomKinds.includes(openRoom.kind)
                 );
-                purpose = {
-                    purposeSlots,
+                roomKind = {
+                    kindSlots,
                     candidates: concepts.filter((concept) =>
-                        purposeSlots.some((slot) => (concept.scenes[slot.kind]?.length ?? 0) > 0)
+                        kindSlots.some((slot) => (concept.scenes[slot.kind]?.length ?? 0) > 0)
                     ),
                 };
-                candidatesByPurpose.set(region.purpose, purpose);
+                candidatesByKind.set(openRoom.kind, roomKind);
             }
-            const floor = fit?.floorByRegionId.get(region.regionId);
-            if (!fit || !floor) return { region, candidates: purpose.candidates };
+            const floor = fit.floorByRegionId.get(region.regionId);
+            if (!floor) return { region, candidates: roomKind.candidates };
             const { halfWidth, halfDepth } = SceneSlot.insetFloorBox(floor);
             const roomHalf = Math.min(halfWidth, halfDepth);
-            const cameraRoom = fit.openRoomByRegionId.get(region.regionId)?.cameraRoom ?? 0;
-            const fitting = purpose.candidates.filter((concept) =>
-                purpose.purposeSlots.some((slot) =>
+            const { kindSlots } = roomKind;
+            const fitting = roomKind.candidates.filter((concept) =>
+                kindSlots.some((slot) =>
                     concept.scenes[slot.kind]?.some((recipe) =>
-                        recipeFitsRoom(recipe, fit.reachOf(recipe), roomHalf, cameraRoom)
+                        recipeFitsRoom(recipe, fit.reachOf(recipe), roomHalf, openRoom.cameraRoom)
                     )
                 )
             );
-            return { region, candidates: fitting.length > 0 ? fitting : purpose.candidates };
+            return { region, candidates: fitting.length > 0 ? fitting : roomKind.candidates };
         })
         .sort((first, second) => first.candidates.length - second.candidates.length);
 
     for (const { region, candidates } of regions) {
         const neighbours = new Set<IConcept | undefined>();
         for (const id of linksByRegion.get(region.regionId) ?? []) neighbours.add(assigned.get(id));
-        const unshared = candidates.filter((concept) => !neighbours.has(concept));
-        const open = unshared.length > 0 ? unshared : candidates;
+        const freshest: IConcept[] = [];
         let fewestUses = Infinity;
-        for (const concept of open) fewestUses = Math.min(fewestUses, uses.get(concept) ?? 0);
-        const freshest = open.filter((concept) => (uses.get(concept) ?? 0) === fewestUses);
+        let hasUnshared = false;
+        for (const concept of candidates) {
+            const shared = neighbours.has(concept);
+            if (shared && hasUnshared) continue;
+            if (!shared && !hasUnshared) {
+                hasUnshared = true;
+                fewestUses = Infinity;
+                freshest.length = 0;
+            }
+            const count = uses.get(concept) ?? 0;
+            if (count > fewestUses) continue;
+            if (count < fewestUses) {
+                fewestUses = count;
+                freshest.length = 0;
+            }
+            freshest.push(concept);
+        }
         const pick = freshest[Math.floor(nextRandom() * freshest.length)];
         if (!pick) continue;
         assigned.set(region.regionId, pick);
@@ -1566,14 +1233,20 @@ export function assignRegionConcepts(
     return assigned;
 }
 
-function linksByRegionOf(pathways: readonly IPlannedLink[]): Map<string, string[]> {
+function routeIndexByRegionOf(regions: ChapterResponse["regions"]): Map<string, number> {
+    const routeIndexOf = new Map<string, number>();
+    for (const { regionId, routeIndex } of regions) routeIndexOf.set(regionId, routeIndex);
+    return routeIndexOf;
+}
+
+function linksByRegionOf(plannedLinks: readonly IPlannedLink[]): Map<string, string[]> {
     const linksByRegion = new Map<string, string[]>();
     const addLink = (from: string, to: string) => {
         const links = linksByRegion.get(from);
         if (links) links.push(to);
         else linksByRegion.set(from, [to]);
     };
-    for (const { fromRegionId, toRegionId } of pathways) {
+    for (const { fromRegionId, toRegionId } of plannedLinks) {
         addLink(fromRegionId, toRegionId);
         if (toRegionId !== fromRegionId) addLink(toRegionId, fromRegionId);
     }
@@ -1608,11 +1281,19 @@ export function arenasOf(
     arenaRegionIds: readonly string[]
 ): IArena[] {
     const positionOf = floorPositionOf(floorByRegionId);
+    const routeIndexOf = routeIndexByRegionOf(chapter.regions);
+    const linksByRegion = linksByRegionOf(chapter.links);
     return arenaRegionIds.flatMap((regionId) => {
         const floor = floorByRegionId.get(regionId);
         if (!floor) return [];
         const { centerX, centerZ } = floor;
-        const towardEntrance = directionToLinkedRegion(chapter, positionOf, regionId) ?? [-1, 0];
+        const towardEntrance = directionFromLinks(
+            [centerX, centerZ],
+            linksByRegion.get(regionId) ?? [],
+            routeIndexOf.get(regionId) ?? 0,
+            routeIndexOf,
+            positionOf
+        ) ?? [-1, 0];
         const radius = Math.min(floor.halfWidth, floor.halfDepth);
         const [gateX, gateZ] = arenaGateAt([centerX, centerZ], radius, towardEntrance);
         const sharesSpawn = regionId === chapter.spawnRegionId;
@@ -1648,17 +1329,10 @@ export function directionToLinkedRegion(
     const origin = positionOf(regionId);
     if (!origin) return null;
 
-    const routeIndexOf = new Map(
-        chapter.regions.map((region) => [region.regionId, region.routeIndex])
-    );
-    const links: string[] = [];
-    for (const pathway of chapter.pathways) {
-        if (pathway.fromRegionId === regionId) links.push(pathway.toRegionId);
-        else if (pathway.toRegionId === regionId) links.push(pathway.fromRegionId);
-    }
+    const routeIndexOf = routeIndexByRegionOf(chapter.regions);
     return directionFromLinks(
         origin,
-        links,
+        linksByRegionOf(chapter.links).get(regionId) ?? [],
         routeIndexOf.get(regionId) ?? 0,
         routeIndexOf,
         positionOf
@@ -1666,17 +1340,19 @@ export function directionToLinkedRegion(
 }
 
 export const SCENE_SLOTS: readonly SceneSlot[] = [
-    new StampFaceSlot("massifFace", (style) => style.isMassif, true),
     new BlockerBandSlot(),
-    new PurposeSlot("start", ["start"], "site"),
-    new PurposeSlot("shrine", ["start", "shrine"], "scene"),
+    new RoomSlot("start", ["start"], "site"),
+    new RoomSlot("shrine", ["start", "shrine"], "scene"),
     new SettledSlot(),
     new BossArenaSlot(),
     new ArenaBandSlot(),
-    new PurposeSlot("perch", FEATURE_RULES.campPurposes),
-    new PurposeSlot("camp", FEATURE_RULES.campPurposes),
-    new PurposeSlot("cover", FEATURE_RULES.campPurposes, null, true),
-    new PurposeSlot("side", ["secretPath", "storySpot", "puzzle"]),
+    new PerchSlot(),
+    new RoomSlot("camp", FEATURE_RULES.campKinds),
+    new RoomSlot("cover", FEATURE_RULES.campKinds, null, true),
+    new RoomSlot("side", [
+        ...FEATURE_RULES.sideRoomPairs.map(({ room }) => room),
+        FEATURE_RULES.quietSideKind,
+    ]),
     new SpringSlot(),
     new OutflowSlot(),
     new PoolSlot(),
@@ -1691,6 +1367,5 @@ export const SCENE_SLOTS: readonly SceneSlot[] = [
     new SlopeSlot(),
     new EdgeGuardSlot(),
     new EdgeBlockerSlot(),
-    new BorderWallSlot(),
     new GapRimSlot(),
 ];

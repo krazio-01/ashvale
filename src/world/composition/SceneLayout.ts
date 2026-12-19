@@ -1,14 +1,11 @@
-import { TREE_ORIGIN_ATTRIBUTE, usesTreeOrigin } from "@/shaders/materialPatches";
-import { BufferAttribute, Group, Mesh, Vector3 } from "three";
-import type { BufferGeometry, Material, Vector2Tuple } from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { Group, Matrix4, Vector3 } from "three";
+import type { Vector2Tuple } from "three";
 import type { RigidBody } from "@dimforge/rapier3d-compat";
 import {
     PropLayer,
     type ILinkPath,
     type ILookCost,
     type IPlacedPiece,
-    type IModelPart,
     type IOpening,
     type IOrientedBox,
     type IRegionBox,
@@ -16,7 +13,10 @@ import {
     type IWorldContext,
     type IWorldEntity,
     type OccupantKind,
+    type LodChain,
 } from "@/types/world";
+import type { InstancePool } from "@/world/props/InstancePool";
+import { propCellKeyOf } from "@/world/props/PropPlacement";
 import { FractalNoise } from "@/lib/noise";
 import type {
     IConcept,
@@ -28,8 +28,8 @@ import type {
     SceneModel,
     SceneSlotKind,
 } from "@/types/scenes";
-import type { IThemeConfig } from "@/types/themes";
-import type { LandMap } from "@/world/terrain/LandMap";
+import type { IThemeRecipes } from "@/types/themes";
+import type { LandMap } from "@/world/terrain/landMap/LandMap";
 import { AssetLibrary } from "@/world/assets/AssetLibrary";
 import { campRegionsOf } from "@/world/ChapterGeometry";
 import {
@@ -47,6 +47,7 @@ import {
     pieceSolidSize,
     placePiece,
     placeBarrierFields,
+    settleCrestRocks,
 } from "@/world/composition/pieces/ScenePieces";
 import type {
     ISceneMesh,
@@ -58,6 +59,7 @@ import {
     ENEMY_MARKERS,
     PROP_LAYER_RULES,
     PROP_SCATTER,
+    FAR_MESH_LEVEL,
     FIGHT_CORE_RADIUS,
     SCENE_LAYOUT,
     SURFACE_KINDS,
@@ -70,6 +72,8 @@ import {
     segmentInsideBoxRange,
     boxCorners,
     orientedBoundsOf,
+    yawedPointX,
+    yawedPointZ,
 } from "@/lib/groundBoxes";
 import {
     clamp,
@@ -84,10 +88,8 @@ import {
     yawFromDirection,
     ringCandidates,
 } from "@/lib/helpers";
-import { freezeTransform, templateTriangleCount } from "@/lib/meshes";
+import { templateTriangleCount } from "@/lib/meshes";
 import { closestPointOnSegment, isNearSegment } from "@/lib/lineGeometry";
-
-const REPEATED_TRIPLE_SEED_VALUES = 192;
 
 const PLANE_AXES: readonly (0 | 1)[] = [0, 1];
 
@@ -122,6 +124,7 @@ interface IPlacedScene {
     sceneId: string;
     slot: SceneSlotKind;
     regionId: string | null;
+    featureId: string | null;
     isAnchored: boolean;
     x: number;
     z: number;
@@ -135,6 +138,7 @@ export interface ISceneLayout {
     detachedMeshes: Map<number, ISceneMesh[]>;
     colliders: ISceneOutput["colliders"];
     dressingRocks: ISceneOutput["dressingRocks"];
+    crestRocks: ISceneOutput["crestRocks"];
     markers: ISceneMarker[];
     effectAnchors: ISceneOutput["effectAnchors"];
     scenes: IPlacedScene[];
@@ -200,39 +204,60 @@ interface IAdaptedScene {
 type RecipeSizeOf = (recipe: ISceneRecipe) => ISolidSize;
 
 export class ComposedScenes implements IWorldEntity {
-    private static layoutKeyOf(geometry: BufferGeometry): string {
-        const attributes = Object.keys(geometry.attributes)
-            .sort()
-            .map((name) => {
-                const attribute = geometry.getAttribute(name);
-                const gpuType = "gpuType" in attribute ? attribute.gpuType : "";
-                return `${name}:${attribute.array.constructor.name}:${attribute.itemSize}:${attribute.normalized}:${gpuType}`;
-            });
-        return `${geometry.index ? 1 : 0}|${attributes.join(",")}`;
-    }
+    private static readonly placement = new Matrix4();
 
     readonly sceneObject = new Group();
 
-    private readonly geometries: BufferGeometry[] = [];
     private rigidBody: RigidBody | null = null;
-    private readonly plainLayoutKeys = new WeakMap<IModelPart, string>();
-    private readonly tintedLayoutKeys = new WeakMap<IModelPart, string>();
 
     constructor(
         private readonly context: IWorldContext,
-        center: readonly [number, number, number]
+        private readonly center: readonly [number, number, number],
+        private readonly pool: InstancePool
     ) {
-        this.sceneObject.position.set(center[0], 0, center[2]);
         this.rigidBody = createStaticBody(context.physicsWorld, [center[0], 0, center[2]]);
     }
 
     *assemble(layout: ISceneLayout): Generator<void> {
+        const [centerX, , centerZ] = this.center;
+        const { assetLibrary } = this.context;
+        const groups = new Map<
+            string,
+            { chain: LodChain; castsShadow: boolean; matrices: number[]; colors: number[] | null }
+        >();
         for (const meshes of layout.meshesBySite) {
-            this.mergeSite(meshes);
+            for (const { model, matrix, layer, tint } of meshes) {
+                const chain = assetLibrary.chainOf(model);
+                if (chain.length === 0) continue;
+                const castsShadow = PROP_LAYER_RULES[layer].castsShadow;
+                const placement = ComposedScenes.placement.copy(matrix);
+                const { elements } = placement;
+                const x = elements[12] + centerX;
+                const z = elements[14] + centerZ;
+                placement.setPosition(x, elements[13], z);
+                const key = `${propCellKeyOf(x, z)}|${model}|${castsShadow}|${tint ? 1 : 0}`;
+                let group = groups.get(key);
+                if (!group) {
+                    group = { chain, castsShadow, matrices: [], colors: tint ? [] : null };
+                    groups.set(key, group);
+                }
+                group.matrices.push(...elements);
+                if (tint) group.colors?.push(...tint);
+            }
             yield;
         }
-        freezeTransform(this.sceneObject);
-        for (const mesh of this.sceneObject.children) mesh.matrixWorldAutoUpdate = false;
+        for (const { chain, castsShadow, matrices, colors } of groups.values()) {
+            this.pool.show(
+                this.pool.register(
+                    chain,
+                    new Float32Array(matrices),
+                    castsShadow,
+                    colors ? new Float32Array(colors) : null
+                ),
+                true
+            );
+            yield;
+        }
         if (this.rigidBody)
             yield* addStaticColliderSteps(
                 this.context.physicsWorld,
@@ -244,99 +269,6 @@ export class ComposedScenes implements IWorldEntity {
     dispose(): void {
         if (this.rigidBody) this.context.physicsWorld.removeRigidBody(this.rigidBody);
         this.rigidBody = null;
-        for (const geometry of this.geometries) geometry.dispose();
-        this.geometries.length = 0;
-        this.sceneObject.clear();
-    }
-
-    private mergeSite(meshes: readonly ISceneMesh[]): void {
-        const groups = new Map<
-            string,
-            {
-                material: Material;
-                castsShadow: boolean;
-                parts: BufferGeometry[];
-            }
-        >();
-
-        for (const { model, matrix, layer, tint } of meshes) {
-            const template = this.context.assetLibrary.getTemplate(model);
-            if (!template) continue;
-            const castsShadow = PROP_LAYER_RULES[layer].castsShadow;
-            const layoutKeys = tint ? this.tintedLayoutKeys : this.plainLayoutKeys;
-
-            for (const part of template.parts) {
-                const sources = part.material;
-                const first = Array.isArray(sources) ? sources[0] : sources;
-                if (!first) continue;
-                const geometry = part.geometry.clone().applyMatrix4(matrix);
-                const vertexCount = geometry.getAttribute("position").count;
-                if (tint)
-                    geometry.setAttribute(
-                        "color",
-                        repeatedTriple(vertexCount, tint[0], tint[1], tint[2])
-                    );
-                if (usesTreeOrigin(part.role)) {
-                    const { elements } = matrix;
-                    geometry.setAttribute(
-                        TREE_ORIGIN_ATTRIBUTE,
-                        repeatedTriple(vertexCount, elements[12], elements[13], elements[14])
-                    );
-                }
-                const styled = (source: Material) =>
-                    tint ? this.context.materialLibrary.getTintedCopy(source) : source;
-                if (
-                    (Array.isArray(sources) && geometry.groups.length > 0) ||
-                    geometry.drawRange.start !== 0 ||
-                    geometry.drawRange.count !== Infinity ||
-                    Object.keys(geometry.morphAttributes).length > 0
-                ) {
-                    const materials =
-                        Array.isArray(sources) && geometry.groups.length > 0
-                            ? sources.map(styled)
-                            : styled(first);
-                    this.addGeometry(geometry, materials, castsShadow);
-                    continue;
-                }
-                const material = styled(first);
-                let layoutKey = layoutKeys.get(part);
-                if (layoutKey === undefined) {
-                    layoutKey = ComposedScenes.layoutKeyOf(geometry);
-                    layoutKeys.set(part, layoutKey);
-                }
-                const key = `${material.uuid}|${castsShadow}|${layoutKey}`;
-                let group = groups.get(key);
-                if (!group) {
-                    group = { material, castsShadow, parts: [] };
-                    groups.set(key, group);
-                }
-                group.parts.push(geometry);
-            }
-        }
-
-        for (const { material, castsShadow, parts } of groups.values()) {
-            const merged = parts.length === 1 ? parts[0] : mergeGeometries(parts);
-            if (merged) {
-                if (parts.length > 1) for (const part of parts) part.dispose();
-                this.addGeometry(merged, material, castsShadow);
-            } else {
-                for (const part of parts) this.addGeometry(part, material, castsShadow);
-            }
-        }
-    }
-
-    private addGeometry(
-        geometry: BufferGeometry,
-        material: Material | Material[],
-        castsShadow: boolean
-    ): void {
-        geometry.computeBoundingSphere();
-        this.geometries.push(geometry);
-        const mesh = new Mesh(geometry, this.context.materialLibrary.getPlainMeshCopies(material));
-        mesh.castShadow = castsShadow;
-        mesh.receiveShadow = true;
-        mesh.matrixAutoUpdate = false;
-        this.sceneObject.add(mesh);
     }
 }
 
@@ -360,8 +292,7 @@ export function sceneModelCosts(assetLibrary: AssetLibrary): SceneModelCosts {
         if (cached !== undefined) return cached;
         const template = assetLibrary.getTemplate(model);
         const nearTriangles = template ? templateTriangleCount(template) : 0;
-        const farKey = AssetLibrary.farKeyOf(model);
-        const farTemplate = farKey ? assetLibrary.getTemplate(farKey) : null;
+        const farTemplate = assetLibrary.chainOf(model)[FAR_MESH_LEVEL];
         const cost = {
             nearTriangles,
             farTriangles: farTemplate ? templateTriangleCount(farTemplate) : nearTriangles,
@@ -371,10 +302,7 @@ export function sceneModelCosts(assetLibrary: AssetLibrary): SceneModelCosts {
     };
 }
 
-export function sceneModelsOf({
-    scenes,
-    concepts,
-}: Pick<IThemeConfig, "scenes" | "concepts">): string[] {
+export function sceneModelsOf({ scenes, concepts }: IThemeRecipes): string[] {
     const models = new Set<SceneModel>();
     const collect = (catalogue: Partial<IThemeScenes>) => {
         for (const recipes of Object.values(catalogue))
@@ -386,21 +314,18 @@ export function sceneModelsOf({
     for (const concept of concepts) collect(concept.scenes);
     for (const kind of Object.values(SURFACE_KINDS))
         for (const model of kind.models) models.add(model);
-    return AssetLibrary.withFarVersions([...models]);
+    return AssetLibrary.withChainFiles([...models]);
 }
 
-export function* layOutScenes(input: ISceneLayoutInput): Generator<void, ISceneLayout> {
-    const { scenes, templates, regionConcepts } = input;
-    const concepts = [...new Set(regionConcepts.values())];
+function createLayoutPass(input: ISceneLayoutInput): ILayoutPass {
     const layout: ISceneLayout = {
         meshesBySite: [],
         placedPieces: [],
-        lookCosts: input.rules.flatMap(({ look }, featureIndex) =>
-            look ? [{ featureIndex, look, nearTriangles: 0, farTriangles: 0, instances: 0 }] : []
-        ),
+        lookCosts: [],
         detachedMeshes: new Map(),
         colliders: [],
         dressingRocks: [],
+        crestRocks: [],
         markers: [],
         effectAnchors: [],
         scenes: [],
@@ -415,6 +340,14 @@ export function* layOutScenes(input: ISceneLayoutInput): Generator<void, ISceneL
         shapes: new Map(),
         blockingSegments: new WeakMap(),
     };
+    return pass;
+}
+
+export function* layOutScenes(input: ISceneLayoutInput): Generator<void, ISceneLayout> {
+    const { scenes, templates, regionConcepts } = input;
+    const concepts = [...new Set(regionConcepts.values())];
+    const pass = createLayoutPass(input);
+    const { layout } = pass;
 
     for (const { frame, yaw } of input.edgeOpenings)
         input.landMap.occupancy.reserveBox("runLane", frame, yaw);
@@ -426,7 +359,7 @@ export function* layOutScenes(input: ISceneLayoutInput): Generator<void, ISceneL
             ...concepts.flatMap((concept) => concept.scenes[slot.kind] ?? []),
         ];
         if (everyRecipe.length === 0 && slot.safeZoneAt !== "site") return [];
-        const pieceSize = largestSolidSize(everyRecipe.map((recipe) => shapeOf(recipe, pass).size));
+        const pieceSize = largestSolidSize(everyRecipe.map((recipe) => input.sizeOf(recipe)));
         const slotInput = { ...input, pieceSize };
         return [
             {
@@ -545,13 +478,15 @@ export function* layOutScenes(input: ISceneLayoutInput): Generator<void, ISceneL
                 detachedMeshes: [],
                 colliders: layout.colliders,
                 dressingRocks: layout.dressingRocks,
+                crestRocks: layout.crestRocks,
                 markers: layout.markers,
                 effectAnchors: layout.effectAnchors,
             },
         },
-        input.stamps,
         input.seed
     );
+
+    settleCrestRocks(input.landMap, layout.crestRocks);
 
     for (const { regionId, claim, radius, keepsCore } of input.openRoomByRegionId.values()) {
         if (keepsCore || layout.openCircles.has(regionId)) continue;
@@ -621,7 +556,7 @@ function recipesThatFit(
     site: ISceneSite,
     pass: ILayoutPass
 ): readonly ISceneRecipe[] {
-    if (!pass.input.chapter.plan || site.isAnchored || site.regionId === null) return recipes;
+    if (site.isAnchored || site.regionId === null) return recipes;
     const roomHalf = Math.min(site.halfWidth, site.halfDepth);
     const cameraRoom = pass.input.openRoomByRegionId.get(site.regionId)?.cameraRoom ?? 0;
     return recipes.filter((recipe) =>
@@ -640,24 +575,6 @@ function recipesForSite(
             ? undefined
             : regionConcepts.get(site.regionId)?.scenes[slot.kind]) ?? themeRecipes
     );
-}
-
-function repeatedTriple(
-    count: number,
-    first: number,
-    second: number,
-    third: number
-): BufferAttribute {
-    const values = new Float32Array(count * 3);
-    const seedLength = Math.min(values.length, REPEATED_TRIPLE_SEED_VALUES);
-    for (let offset = 0; offset < seedLength; offset += 3) {
-        values[offset] = first;
-        values[offset + 1] = second;
-        values[offset + 2] = third;
-    }
-    for (let filled = seedLength; filled < values.length; filled *= 2)
-        values.copyWithin(filled, 0, Math.min(filled, values.length - filled));
-    return new BufferAttribute(values, 3);
 }
 
 function occupantOf(recipe: ISceneRecipe): OccupantKind {
@@ -728,11 +645,13 @@ function reserveSpawnPoints({ landMap, spawnPoints }: ISceneLayoutInput): void {
 
 function reserveEntries({ chapter, openings, floorByRegionId, landMap }: ISceneLayoutInput): void {
     const floorReserve = ENEMY_PLACEMENT.campRadius + ENEMY_PLACEMENT.propClearanceRadius;
+    if (!openings.length) return;
+    const byRegion = groupByKey(openings, (opening) => opening.regionId);
     for (const region of campRegionsOf(chapter)) {
         const floor = floorByRegionId.get(region.regionId);
         if (!floor) continue;
-        const regionOpenings = openings.filter((opening) => opening.regionId === region.regionId);
-        if (regionOpenings.length === 0) continue;
+        const regionOpenings = byRegion.get(region.regionId);
+        if (!regionOpenings) continue;
         const reaches = regionOpenings.map(
             ({ x, z }) => Math.hypot(x - floor.centerX, z - floor.centerZ) - floorReserve
         );
@@ -769,7 +688,11 @@ function entryRadiusOf(
                     floorReserve -
                     minimumCampSpacing / 2;
                 if (room >= reaches[index]) continue;
-                held = room < opening.laneHalfWidth ? -Infinity : Math.min(held, room);
+                if (room < opening.laneHalfWidth) {
+                    held = -Infinity;
+                    break;
+                }
+                held = Math.min(held, room);
             }
             if (held > -Infinity) radiusHeld.push(held);
         }
@@ -925,54 +848,60 @@ function fitAdaptive(
         { candidate, footprints, occupant }: ReturnType<typeof planOf>,
         yaw: number
     ): IWallFit | null => {
-        const back: Vector2Tuple = [-Math.sin(yaw), -Math.cos(yaw)];
-        const boxesAt = (slide: number) =>
-            footprintBoxesOf(footprints, {
-                x: site.centerX + back[0] * slide,
-                z: site.centerZ + back[1] * slide,
-                yaw,
-            });
-        const corners = boxesAt(0).flatMap(({ box, yaw: boxYaw }) => boxCorners(box, boxYaw));
+        const sine = Math.sin(yaw);
+        const cosine = Math.cos(yaw);
+        const back: Vector2Tuple = [-sine, -cosine];
+        const boxes = footprintBoxesOf(footprints, { x: site.centerX, z: site.centerZ, yaw });
+        const corners = boxes.flatMap(({ box, yaw: boxYaw }) => boxCorners(box, boxYaw));
         const slideRange: Vector2Tuple | null =
             footprints.length === 0 ? [0, 0] : slideToWall(corners, back, limits);
         if (!slideRange) return null;
         const [nearestSlide, farthestSlide] = slideRange;
-        const clearBoxesAt = (slide: number) => {
-            const boxes = boxesAt(slide);
-            return boxes.every(({ box, yaw: boxYaw }) =>
-                occupancy.isBoxClear(box, boxYaw, "groundCover")
-            )
-                ? boxes
-                : null;
+        const positionBoxes = (slide: number) => {
+            const x = site.centerX + back[0] * slide;
+            const z = site.centerZ + back[1] * slide;
+            for (let index = 0; index < boxes.length; index++) {
+                const { box } = boxes[index];
+                const [atX, atZ] = footprints[index].at;
+                box.centerX = yawedPointX(x, atX, atZ, cosine, sine);
+                box.centerZ = yawedPointZ(z, atX, atZ, cosine, sine);
+            }
         };
+        const clearsGround = ({ box, yaw }: IOrientedBox) =>
+            occupancy.isBoxClear(box, yaw, "groundCover");
+        let totalArea = 0;
+        for (const { box } of boxes) totalArea += box.halfWidth * box.halfDepth;
         const slideStep = SCENE_LAYOUT.openAreaStep;
-        let fewest: { slide: number; lostShare: number; boxes: IOrientedBox[] } | null = null;
+        let bestSlide: number | undefined;
+        let bestLoss = Infinity;
         for (let slide = farthestSlide; slide >= nearestSlide; slide -= slideStep) {
-            const boxes = clearBoxesAt(slide);
-            if (!boxes) continue;
-            let totalArea = 0;
+            positionBoxes(slide);
+            if (!boxes.every(clearsGround)) continue;
             let lostArea = 0;
             for (const { box, yaw } of boxes) {
-                const area = box.halfWidth * box.halfDepth;
-                totalArea += area;
-                if (!occupancy.isBoxClear(box, yaw, occupant)) lostArea += area;
+                if (!occupancy.isBoxClear(box, yaw, occupant))
+                    lostArea += box.halfWidth * box.halfDepth;
             }
             const lostShare = totalArea > 0 ? lostArea / totalArea : 0;
-            if (!fewest || lostShare < fewest.lostShare) fewest = { slide, lostShare, boxes };
+            if (lostShare < bestLoss) {
+                bestSlide = slide;
+                bestLoss = lostShare;
+            }
             if (lostShare === 0) break;
         }
-        if (!fewest) return null;
+        if (bestSlide === undefined) return null;
+        if (bestLoss !== 0) positionBoxes(bestSlide);
         return {
             recipe: candidate,
             site: {
                 ...site,
                 yaw,
-                centerX: site.centerX + back[0] * fewest.slide,
-                centerZ: site.centerZ + back[1] * fewest.slide,
+                centerX: site.centerX + back[0] * bestSlide,
+                centerZ: site.centerZ + back[1] * bestSlide,
             },
-            openArea: largestOpenCircle(fewest.boxes, limits),
-            boxes: fewest.boxes,
-            lostShare: fewest.lostShare,
+            openArea: largestOpenCircle(boxes, limits),
+            boxes,
+            lostShare: bestLoss,
         };
     };
     const adapted = (fit: IWallFit): IAdaptedScene => ({
@@ -1044,11 +973,11 @@ function trailFit(
         const inside = segmentInsideBoxRange(lane.fromX, lane.fromZ, lane.toX, lane.toZ, site);
         if (!inside) continue;
         const [enter, exit] = inside;
+        const yaw = yawFromDirection(lane.toX - lane.fromX, lane.toZ - lane.fromZ);
         for (const share of SCENE_LAYOUT.trailFitShares) {
             const along = lerp(enter, exit, share);
             const x = lerp(lane.fromX, lane.toX, along);
             const z = lerp(lane.fromZ, lane.toZ, along);
-            const yaw = yawFromDirection(lane.toX - lane.fromX, lane.toZ - lane.fromZ);
             if (sceneFitsAt(x, z, yaw, site, recipe, reach, pass)) return { x, z, yaw };
         }
     }
@@ -1076,6 +1005,7 @@ function trailFacingYaw(
         );
         const distanceSquared = (laneX - x) ** 2 + (laneZ - z) ** 2;
         if (distanceSquared >= nearestDistanceSquared) continue;
+        if (laneX === x && laneZ === z) return site.yaw;
         nearestDistanceSquared = distanceSquared;
         nearestX = laneX;
         nearestZ = laneZ;
@@ -1095,16 +1025,18 @@ function backdropScoreAt(
     const { backdropDepth, backdropSpread } = SCENE_LAYOUT;
     const distance = reach + backdropDepth;
     const ground = landMap.surfaceElevationAt(x, z);
-    const offsets = [-backdropSpread, 0, backdropSpread];
-    const meanRiseToward = (facing: number): number =>
-        offsets.reduce((total, offset) => {
-            const angle = facing + offset;
+    const meanRiseToward = (facing: number): number => {
+        let total = 0;
+        for (let side = -1; side <= 1; side += 1) {
+            const angle = facing + side * backdropSpread;
             const elevation = landMap.surfaceElevationAt(
                 x + Math.sin(angle) * distance,
                 z + Math.cos(angle) * distance
             );
-            return total + (elevation - ground) / offsets.length;
-        }, 0);
+            total += (elevation - ground) / 3;
+        }
+        return total;
+    };
     return meanRiseToward(yaw + Math.PI) - Math.abs(meanRiseToward(yaw));
 }
 
@@ -1198,13 +1130,17 @@ function blockingSegmentsOf(site: ISceneSite, pass: ILayoutPass): readonly IBloc
 }
 
 function addLookCost(
-    lookCosts: readonly ILookCost[],
-    { featureIndex }: ISceneSite,
+    lookCosts: ILookCost[],
+    { featureIndex, look }: ISceneSite,
     { meshes, detachedMeshes }: ISceneOutput,
     modelCosts: SceneModelCosts
 ): void {
-    const cost = lookCosts.find((row) => row.featureIndex === featureIndex);
-    if (!cost) return;
+    if (look === undefined || featureIndex === undefined) return;
+    let cost = lookCosts.find((row) => row.featureIndex === featureIndex && row.look === look);
+    if (!cost) {
+        cost = { featureIndex, look, nearTriangles: 0, farTriangles: 0, instances: 0 };
+        lookCosts.push(cost);
+    }
     for (const group of [meshes, detachedMeshes])
         for (const { model } of group) {
             const { nearTriangles, farTriangles } = modelCosts(model);
@@ -1228,6 +1164,7 @@ function composeScene(
         detachedMeshes: [],
         colliders: layout.colliders,
         dressingRocks: layout.dressingRocks,
+        crestRocks: layout.crestRocks,
         markers: layout.markers,
         effectAnchors: layout.effectAnchors,
     };
@@ -1272,6 +1209,7 @@ function composeScene(
         sceneId: recipe.id,
         slot: site.slot,
         regionId: site.regionId,
+        featureId: slot.featureIdOf(site, input),
         isAnchored: site.isAnchored,
         x: fit.x,
         z: fit.z,
@@ -1299,7 +1237,10 @@ function composeScene(
 function pointAtFit(fit: ISiteFit, [atX, atZ]: Vector2Tuple): Vector2Tuple {
     const cosYaw = Math.cos(fit.yaw);
     const sinYaw = Math.sin(fit.yaw);
-    return [fit.x + atX * cosYaw + atZ * sinYaw, fit.z - atX * sinYaw + atZ * cosYaw];
+    return [
+        yawedPointX(fit.x, atX, atZ, cosYaw, sinYaw),
+        yawedPointZ(fit.z, atX, atZ, cosYaw, sinYaw),
+    ];
 }
 
 function footprintBoxesOf(footprints: readonly IFootprint[], fit: ISiteFit): IOrientedBox[] {
@@ -1329,6 +1270,10 @@ function reserveScene(
     pass: ILayoutPass
 ): void {
     const { occupancy } = pass.input.landMap;
+    for (const spot of shapeOf(recipe, pass).guardSpots) {
+        const [x, z] = pointAtFit(fit, spot);
+        occupancy.reserve("keepOut", x, z, ENEMY_PLACEMENT.propClearanceRadius);
+    }
     if (slot.reservesFootprint && site.isAnchored && site.halfWidth > 0) {
         const siteBox = {
             centerX: fit.x,
