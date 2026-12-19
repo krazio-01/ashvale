@@ -20,6 +20,35 @@ vec3 skyGradientAt(vec3 direction) {
 
 const SUN_DIRECTION_GLSL = "uniform vec3 styleSunDirection;";
 
+const SKY_FOG_GLSL = `
+uniform float styleFogDensity;
+uniform float styleFogFalloff;
+uniform float styleFogBase;
+uniform float styleFogCameraTerm;
+uniform vec3 styleFogSunColor;
+uniform float styleFogSunStrength;
+
+vec4 styleFogAt(vec3 worldPosition) {
+    vec3 ray = worldPosition - cameraPosition;
+    float rayLength = length(ray);
+    vec3 direction = ray / max(rayLength, 0.001);
+    float rise = clamp(ray.y * styleFogFalloff, -${glslFloat(STYLE.fogRiseLimit)}, ${glslFloat(STYLE.fogRiseLimit)});
+    float heightTerm = styleFogCameraTerm * (abs(rise) > 0.001 ? (1.0 - exp(-rise)) / rise : 1.0);
+    float travelled = max(rayLength - ${glslFloat(CAMERA.targetFollowDistance)}, 0.0);
+    float amount = max(
+        1.0 - exp(-styleFogDensity * travelled * heightTerm),
+        smoothstep(${glslFloat(CLEAR_VIEW_DISTANCE)}, ${glslFloat(CAMERA.far)}, rayLength)
+    );
+    float towardSun = pow(max(dot(direction, styleSunDirection), 0.0), ${glslFloat(STYLE.fogSunFocus)});
+    return vec4(mix(skyGradientAt(direction), styleFogSunColor, towardSun * styleFogSunStrength), amount);
+}
+
+vec3 styleFog(vec3 color, vec3 worldPosition) {
+    vec4 fog = styleFogAt(worldPosition);
+    return mix(color, fog.rgb, fog.a);
+}
+`;
+
 const WIND_GLSL = `
 uniform float windGustTravel;
 uniform float windFlutterPhase;
@@ -232,33 +261,10 @@ float styleSpecularWeight(float rawNL) {
     skyFog: `
 ${SKY_GLSL}
 ${SUN_DIRECTION_GLSL}
-uniform float styleFogDensity;
-uniform float styleFogFalloff;
-uniform float styleFogBase;
-uniform float styleFogCameraTerm;
-uniform vec3 styleFogSunColor;
-uniform float styleFogSunStrength;
-
-vec4 styleFogAt(vec3 worldPosition) {
-    vec3 ray = worldPosition - cameraPosition;
-    float rayLength = length(ray);
-    vec3 direction = ray / max(rayLength, 0.001);
-    float rise = clamp(ray.y * styleFogFalloff, -${glslFloat(STYLE.fogRiseLimit)}, ${glslFloat(STYLE.fogRiseLimit)});
-    float heightTerm = styleFogCameraTerm * (abs(rise) > 0.001 ? (1.0 - exp(-rise)) / rise : 1.0);
-    float travelled = max(rayLength - ${glslFloat(CAMERA.targetFollowDistance)}, 0.0);
-    float amount = max(
-        1.0 - exp(-styleFogDensity * travelled * heightTerm),
-        smoothstep(${glslFloat(CLEAR_VIEW_DISTANCE)}, ${glslFloat(CAMERA.far)}, rayLength)
-    );
-    float towardSun = pow(max(dot(direction, styleSunDirection), 0.0), ${glslFloat(STYLE.fogSunFocus)});
-    return vec4(mix(skyGradientAt(direction), styleFogSunColor, towardSun * styleFogSunStrength), amount);
-}
-
-vec3 styleFog(vec3 color, vec3 worldPosition) {
-    vec4 fog = styleFogAt(worldPosition);
-    return mix(color, fog.rgb, fog.a);
-}
-`,
+${SKY_FOG_GLSL}`,
+    vertexSkyFog: `
+${SKY_GLSL}
+${SKY_FOG_GLSL}`,
     seasonTint: `
 flat varying vec3 vStyleTreeTint;
 

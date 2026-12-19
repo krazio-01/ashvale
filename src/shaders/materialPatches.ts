@@ -1,10 +1,21 @@
 import { ShaderChunk } from "three";
-import { LIGHT, STYLE } from "@/constants/world";
+import { LIGHT, SHADOW_BOX_SCALE, STYLE } from "@/constants/world";
+import { STAND_IN, TRANSITION } from "@/constants/placement";
 import { ERRORS } from "@/constants/strings";
+import { FULL_TURN } from "@/lib/helpers";
 import type { CanopyRole, IShaderPatch, SharedMaterial, MaterialRole } from "@/types/world";
 import { SHARED_GLSL, glslFloat } from "@/shaders/sharedGlsl";
 
+const CARD_BLENDED_FETCH_ON = "#undef texture2D\n#define texture2D cardBlendedFetch";
+const CARD_BLENDED_FETCH_OFF = "#undef texture2D\n#define texture2D texture";
 const DIRECT_LIGHT_LINE = "float dotNL = saturate( dot( geometryNormal, directLight.direction ) );";
+
+const DIRECTIONAL_SHADOW_VARYING = "varying vec4 vDirectionalShadowCoord[ NUM_DIR_LIGHT_SHADOWS ];";
+
+const SHADOW_CENTER_VARYING: readonly [string, string] = [
+    DIRECTIONAL_SHADOW_VARYING,
+    `${DIRECTIONAL_SHADOW_VARYING}\nvarying vec2 vStyleShadowCenter;`,
+];
 
 const DIRECT_SPECULAR_LINE =
     "reflectedLight.directSpecular += irradiance * BRDF_GGX_Multiscatter( directLight.direction, geometryViewDir, geometryNormal, material );";
@@ -19,7 +30,29 @@ const FADED_SHADOW = fadedShadowChunk();
 
 const WORLD_POSITION_CONDITION = worldPositionCondition();
 
+const VERTEX_SHADING_VARYINGS = `#define STYLE_VERTEX_SHADING
+#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+#define STYLE_SHADOWED_LIGHT
+centroid varying vec3 vStyleShadowedDiffuse;
+#ifdef STYLE_SPECULAR
+centroid varying vec3 vStyleShadowedSpecular;
+#endif
+#endif
+centroid varying vec3 vStyleOpenDiffuse;
+#ifdef STYLE_SPECULAR
+centroid varying vec3 vStyleOpenSpecular;
+#endif`;
+
+const VERTEX_PHYSICAL_MATERIAL = patchedChunk("lights_physical_fragment", [
+    [
+        "vec3 dxy = max( abs( dFdx( nonPerturbedNormal ) ), abs( dFdy( nonPerturbedNormal ) ) );",
+        "vec3 dxy = vec3( 0.0 );",
+    ],
+]);
+
 export const TREE_ORIGIN_ATTRIBUTE = "treeOrigin";
+export const FADE_ATTRIBUTE = "fadeState";
+export const FADE_DIRECTION = { in: 1, out: -1 };
 
 export const CANOPY_TINT_UNIFORMS: Record<CanopyRole, string> = {
     foliage: "styleCanopyTint",
@@ -50,7 +83,11 @@ if (rockFoot > 0.0) normal = normalize(mix(normal, styleGroundViewNormalAt(vStyl
 export const STYLED_FOG: IShaderPatch = {
     vertex: {
         replace: {
-            fog_pars_vertex: "varying vec3 vStyleWorldPosition;",
+            fog_pars_vertex: `varying vec3 vStyleWorldPosition;
+            #ifdef STYLE_VERTEX_SHADING
+            ${SHARED_GLSL.vertexSkyFog}
+            centroid varying vec4 vStyleFog;
+            #endif`,
             fog_vertex: `vec4 styleOriginPoint = vec4( 0.0, 0.0, 0.0, 1.0 );
             #ifdef USE_INSTANCING
             styleOriginPoint = instanceMatrix * styleOriginPoint;
@@ -63,13 +100,22 @@ export const STYLED_FOG: IShaderPatch = {
             styleWorldPoint = instanceMatrix * styleWorldPoint;
             #endif
             vStyleWorldPosition = ( modelMatrix * styleWorldPoint ).xyz;
+            #endif
+            #ifdef STYLE_VERTEX_SHADING
+            vStyleFog = styleFogAt( vStyleWorldPosition );
             #endif`,
         },
     },
     fragment: {
         replace: {
-            fog_pars_fragment: `varying vec3 vStyleWorldPosition;\n${SHARED_GLSL.skyFog}`,
-            fog_fragment: `#ifdef STYLE_ADDITIVE
+            fog_pars_fragment: `varying vec3 vStyleWorldPosition;
+            ${SHARED_GLSL.skyFog}
+            #ifdef STYLE_VERTEX_SHADING
+            centroid varying vec4 vStyleFog;
+            #endif`,
+            fog_fragment: `#if defined( STYLE_VERTEX_SHADING )
+            gl_FragColor.rgb = mix( gl_FragColor.rgb, vStyleFog.rgb, vStyleFog.a );
+            #elif defined( STYLE_ADDITIVE )
             gl_FragColor.rgb *= 1.0 - styleFogAt( vStyleWorldPosition ).a;
             #else
             gl_FragColor.rgb = styleFog( gl_FragColor.rgb, vStyleWorldPosition );
@@ -80,7 +126,15 @@ export const STYLED_FOG: IShaderPatch = {
 
 export const STYLED_BASE: IShaderPatch = {
     vertex: {
-        after: { common: `${SHARED_GLSL.maths}\n${SHARED_GLSL.worldVertexUniforms}` },
+        after: {
+            common: `${SHARED_GLSL.maths}\n${SHARED_GLSL.worldVertexUniforms}`,
+            shadowmap_vertex: `#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+            vStyleShadowCenter = ( directionalShadowMatrix[ 0 ] * vec4( cameraPosition, 1.0 ) ).xy;
+            #endif`,
+        },
+        replace: {
+            shadowmap_pars_vertex: patchedChunk("shadowmap_pars_vertex", [SHADOW_CENTER_VARYING]),
+        },
     },
     fragment: {
         after: { common: SHARED_GLSL.maths },
@@ -96,6 +150,47 @@ export const TREE_ORIGIN: IShaderPatch = {
         after: {
             common: `attribute vec3 ${TREE_ORIGIN_ATTRIBUTE};`,
             fog_vertex: `styleOriginPoint = vec4( ${TREE_ORIGIN_ATTRIBUTE}, 1.0 );`,
+        },
+    },
+};
+
+const GRADIENT_DITHER_GLSL = `#ifndef GRADIENT_DITHER
+#define GRADIENT_DITHER
+float gradientDither( vec2 pixel ) {
+    return fract( ${glslFloat(TRANSITION.gradientNoise.scale)} * fract( dot( pixel, vec2( ${glslFloat(TRANSITION.gradientNoise.directionX)}, ${glslFloat(TRANSITION.gradientNoise.directionY)} ) ) ) );
+}
+#endif`;
+
+export const FADE_TRANSITION: IShaderPatch = {
+    vertex: {
+        after: {
+            common: `attribute vec2 ${FADE_ATTRIBUTE};
+uniform float transitionSeconds;
+flat varying float vFadeAlpha;
+flat varying float vFadeFlip;`,
+            begin_vertex: `float fadeProgress = clamp( ( time - ${FADE_ATTRIBUTE}.x ) / transitionSeconds, 0.0, 1.0 );
+vFadeAlpha = ${FADE_ATTRIBUTE}.y == 0.0 ? 1.0 : ( ${FADE_ATTRIBUTE}.y > 0.0 ? fadeProgress : 1.0 - fadeProgress );
+vFadeFlip = ${FADE_ATTRIBUTE}.y < 0.0 ? 1.0 : 0.0;`,
+        },
+    },
+    fragment: {
+        after: {
+            common: `flat varying float vFadeAlpha;
+flat varying float vFadeFlip;
+${GRADIENT_DITHER_GLSL}`,
+            alphatest_fragment: `if ( abs( vFadeFlip - gradientDither( gl_FragCoord.xy ) ) >= vFadeAlpha ) discard;`,
+        },
+    },
+};
+
+export const OBJECT_FADE_UNIFORM = "objectFade";
+
+export const OBJECT_FADE_TRANSITION: IShaderPatch = {
+    fragment: {
+        after: {
+            common: `uniform float ${OBJECT_FADE_UNIFORM};
+${GRADIENT_DITHER_GLSL}`,
+            alphatest_fragment: `if ( gradientDither( gl_FragCoord.xy ) >= ${OBJECT_FADE_UNIFORM} ) discard;`,
         },
     },
 };
@@ -157,7 +252,127 @@ export const MATERIAL_FEATURES = {
     twoSided: {
         fragment: { replace: { normal_fragment_begin: NORMAL_WITHOUT_FLIP } },
     },
+    vertexShading: {
+        vertex: {
+            after: {
+                common: VERTEX_SHADING_VARYINGS,
+                clipping_planes_pars_vertex: `uniform float roughness;
+                uniform float metalness;
+                #include <bsdfs>
+                #include <lights_pars_begin>
+                ${STYLED_LIGHTS}`,
+                fog_vertex: `{
+                    vec4 diffuseColor = vec4( 1.0 );
+                    float metalnessFactor = metalness;
+                    float roughnessFactor = roughness;
+                    ${VERTEX_PHYSICAL_MATERIAL}
+                    vec3 styleNormal = normalize( transformedNormal );
+                    vec3 styleViewDirection = normalize( - mvPosition.xyz );
+                    ReflectedLight styleOpen = ReflectedLight( vec3( 0.0 ), vec3( 0.0 ), vec3( 0.0 ), vec3( 0.0 ) );
+                    #ifdef STYLE_SHADOWED_LIGHT
+                    ReflectedLight styleShadowed = styleOpen;
+                    #endif
+                    IncidentLight directLight;
+                    #if NUM_DIR_LIGHTS > 0
+                    #pragma unroll_loop_start
+                    for ( int i = 0; i < NUM_DIR_LIGHTS; i ++ ) {
+                        getDirectionalLightInfo( directionalLights[ i ], directLight );
+                        #if defined( STYLE_SHADOWED_LIGHT ) && ( UNROLLED_LOOP_INDEX == 0 )
+                        RE_Direct( directLight, mvPosition.xyz, styleNormal, styleViewDirection, vec3( 0.0 ), material, styleShadowed );
+                        #else
+                        RE_Direct( directLight, mvPosition.xyz, styleNormal, styleViewDirection, vec3( 0.0 ), material, styleOpen );
+                        #endif
+                    }
+                    #pragma unroll_loop_end
+                    #endif
+                    vec3 irradiance = getAmbientLightIrradiance( ambientLightColor );
+                    #if NUM_HEMI_LIGHTS > 0
+                    #pragma unroll_loop_start
+                    for ( int i = 0; i < NUM_HEMI_LIGHTS; i ++ ) {
+                        irradiance += getHemisphereLightIrradiance( hemisphereLights[ i ], styleNormal );
+                    }
+                    #pragma unroll_loop_end
+                    #endif
+                    RE_IndirectDiffuse( irradiance, mvPosition.xyz, styleNormal, styleViewDirection, vec3( 0.0 ), material, styleOpen );
+                    vStyleOpenDiffuse = styleOpen.directDiffuse + styleOpen.indirectDiffuse;
+                    #ifdef STYLE_SPECULAR
+                    vStyleOpenSpecular = styleOpen.directSpecular;
+                    #endif
+                    #ifdef STYLE_SHADOWED_LIGHT
+                    vStyleShadowedDiffuse = styleShadowed.directDiffuse;
+                    #ifdef STYLE_SPECULAR
+                    vStyleShadowedSpecular = styleShadowed.directSpecular;
+                    #endif
+                    #endif
+                }`,
+            },
+        },
+        fragment: {
+            after: { common: VERTEX_SHADING_VARYINGS },
+            replace: {
+                lights_fragment_begin: `vec3 styleDiffuseLight = vStyleOpenDiffuse;
+                #ifdef STYLE_SHADOWED_LIGHT
+                DirectionalLightShadow styleShadowLight = directionalLightShadows[ 0 ];
+                float styleShadow = receiveShadow ? getShadow( directionalShadowMap[ 0 ], styleShadowLight.shadowMapSize, styleShadowLight.shadowIntensity, styleShadowLight.shadowBias, styleShadowLight.shadowRadius, vDirectionalShadowCoord[ 0 ] ) : 1.0;
+                styleDiffuseLight += vStyleShadowedDiffuse * styleShadow;
+                #ifdef STYLE_SPECULAR
+                reflectedLight.directSpecular += vStyleShadowedSpecular * styleShadow;
+                #endif
+                #endif
+                reflectedLight.directDiffuse += material.diffuseColor * styleDiffuseLight;
+                #ifdef STYLE_SPECULAR
+                reflectedLight.directSpecular += vStyleOpenSpecular;
+                #endif`,
+                lights_fragment_end: "",
+            },
+        },
+    },
     canopyBackLight: backLightPatch(glslFloat(STYLE.canopy.translucency)),
+    cardTurn: {
+        vertex: {
+            after: {
+                common: `attribute vec2 ${STAND_IN.centerAttribute};
+                flat varying float vCardBlend;
+                flat varying float vCardNextStep;`,
+                uv_vertex: `mat4 cardInstance = mat4( 1.0 );
+                #ifdef USE_INSTANCING
+                cardInstance = instanceMatrix;
+                #endif
+                vec2 cardToCamera = ( inverse( modelMatrix * cardInstance ) * vec4( cameraPosition, 1.0 ) ).xz - ${STAND_IN.centerAttribute};
+                float cardAngle = atan( cardToCamera.x, cardToCamera.y );
+                float cardPosition = cardAngle / ${glslFloat(FULL_TURN / STAND_IN.views)};
+                float cardView = floor( cardPosition );
+                float cardShift = mod( cardView, ${glslFloat(STAND_IN.views)} ) / ${glslFloat(STAND_IN.views)};
+                vCardBlend = cardPosition - cardView;
+                vCardNextStep = mod( cardView + 1.0, ${glslFloat(STAND_IN.views)} ) / ${glslFloat(STAND_IN.views)} - cardShift;
+                #ifdef USE_MAP
+                vMapUv.x += cardShift;
+                #endif
+                #ifdef USE_NORMALMAP
+                vNormalMapUv.x += cardShift;
+                #endif`,
+                beginnormal_vertex:
+                    "objectNormal = vec3( sin( cardAngle ), 0.0, cos( cardAngle ) );",
+                begin_vertex: `float cardOffset = position.x - ${STAND_IN.centerAttribute}.x;
+                transformed = vec3( ${STAND_IN.centerAttribute}.x + cos( cardAngle ) * cardOffset, position.y, ${STAND_IN.centerAttribute}.y - sin( cardAngle ) * cardOffset );`,
+            },
+        },
+        fragment: {
+            after: {
+                common: `flat varying float vCardBlend;
+                flat varying float vCardNextStep;
+                vec4 cardBlendedFetch( sampler2D atlas, vec2 uv ) {
+                    return mix( texture( atlas, uv ), texture( atlas, uv + vec2( vCardNextStep, 0.0 ) ), vCardBlend );
+                }`,
+                clipping_planes_fragment: CARD_BLENDED_FETCH_ON,
+                map_fragment: CARD_BLENDED_FETCH_OFF,
+                normal_fragment_begin: CARD_BLENDED_FETCH_ON,
+                normal_fragment_maps: CARD_BLENDED_FETCH_OFF,
+            },
+        },
+    },
+    cardLeaves: cardCutoutPatch("cardLeaf"),
+    cardBark: cardCutoutPatch("1.0 - cardLeaf"),
     characterLight: {
         fragment: {
             after: {
@@ -186,7 +401,10 @@ export const MATERIAL_ROLE_FEATURES: Record<
         "canopyBackLight",
     ],
     fallingLeaf: ["seasonShift", "twoSided", "canopyBackLight"],
-    groundCover: ["twoSided"],
+    foliageCard: ["cardTurn", "windSway", "seasonShift", "canopyBackLight", "cardLeaves"],
+    evergreenCard: ["cardTurn", "windSway", "evergreenShift", "canopyBackLight", "cardLeaves"],
+    barkCard: ["cardTurn", "cardBark"],
+    groundCover: ["twoSided", "vertexShading"],
     character: ["characterLight"],
 };
 
@@ -201,9 +419,20 @@ export function usesTreeOrigin(role: MaterialRole): boolean {
 }
 
 export function backLightPatch(amount: string): IShaderPatch {
+    const define = `#define STYLE_BACK_LIGHT ${amount}`;
+    return {
+        vertex: { after: { common: define } },
+        fragment: { after: { common: define } },
+    };
+}
+
+function cardCutoutPatch(keptShare: string): IShaderPatch {
     return {
         fragment: {
-            after: { common: `#define STYLE_BACK_LIGHT ${amount}` },
+            after: {
+                alphamap_fragment: `float cardLeaf = cardBlendedFetch( normalMap, vNormalMapUv ).a;
+                diffuseColor.a *= ${keptShare};`,
+            },
         },
     };
 }
@@ -304,10 +533,11 @@ function worldPositionCondition(): string {
 }
 
 function fadedShadowChunk(): string {
-    const edge = "max( abs( shadowCoord.x * 2.0 - 1.0 ), abs( shadowCoord.y * 2.0 - 1.0 ) )";
+    const edge = `max( abs( shadowCoord.x - vStyleShadowCenter.x ), abs( shadowCoord.y - vStyleShadowCenter.y ) ) * ${glslFloat(2 * SHADOW_BOX_SCALE)}`;
     return patchedChunk(
         "shadowmap_pars_fragment",
         [
+            SHADOW_CENTER_VARYING,
             [
                 "return mix( 1.0, shadow, shadowIntensity );",
                 `return mix( 1.0, shadow, shadowIntensity * ( 1.0 - smoothstep( ${glslFloat(LIGHT.shadowEdgeFadeShare)}, 1.0, ${edge} ) ) );`,

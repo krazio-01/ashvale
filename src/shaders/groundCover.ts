@@ -25,6 +25,7 @@ export const COVER_VERTEX_GLSL = `
     uniform float coverMapSpan;
     uniform vec2 coverSeed;
     uniform vec2 cameraGround;
+    uniform vec2 coverCellOrigin;
     uniform float cellSpacing;
     uniform float coverReach;
     uniform float coverFullReach;
@@ -45,7 +46,7 @@ export const COVER_VERTEX_GLSL = `
     ${COVER_CHANNELS_GLSL}
 
     vec2 coverCellAt() {
-        return floor(cameraGround / cellSpacing) + cellOffset;
+        return coverCellOrigin + cellOffset;
     }
 
     vec3 coverRandom(vec2 cell, float salt) {
@@ -245,6 +246,23 @@ export const COVER_BAKE_MAIN = `
     }
 `;
 
+export const COVER_GROWTH_MAIN = `
+    uniform sampler2D coverMap;
+    uniform float texelsPerSquare;
+
+    void main() {
+        vec2 square = floor(gl_FragCoord.xy);
+        ivec2 lastTexel = textureSize(coverMap, 0) - 1;
+        ivec2 firstInWindow = clamp(ivec2(floor((square - 1.0) * texelsPerSquare)) - 1, ivec2(0), lastTexel);
+        ivec2 lastInWindow = clamp(ivec2(ceil((square + 2.0) * texelsPerSquare)) + 1, ivec2(0), lastTexel);
+        float strongest = 0.0;
+        for (int texelZ = firstInWindow.y; texelZ <= lastInWindow.y; texelZ++)
+            for (int texelX = firstInWindow.x; texelX <= lastInWindow.x; texelX++)
+                strongest = max(strongest, texelFetch(coverMap, ivec2(texelX, texelZ), 0).r);
+        gl_FragColor = vec4(strongest, 0.0, 0.0, 1.0);
+    }
+`;
+
 export const GRASS_SHADERS: ICoverShaderSet = {
     bake: `
     uniform float clumpWavelength;
@@ -315,6 +333,8 @@ export const GRASS_SHADERS: ICoverShaderSet = {
         uniform float tallShare;
         uniform float tallStretch;
         uniform float bladeRoundness;
+        uniform float coverNearReach;
+        uniform float styleFocalPixels;
 
         attribute vec4 bladeData;
         attribute vec4 bladeTraits;
@@ -335,6 +355,12 @@ export const GRASS_SHADERS: ICoverShaderSet = {
         float bladeShare = coverShareAt(bladeDistance);
         float bladeKeep = step(blade.z, grassCover.r * mix(clumpKeep.x, clumpKeep.y, grassCover.b))
             * coverKeepAt(bladeDistance, bladeShare, bladeRank);
+        float bladePixels = bladeWidth * mix(widthJitter.x, widthJitter.y, blade.z)
+            * min(maxWidthGain, 1.0 / bladeShare) * styleFocalPixels / max(bladeDistance, 0.001);
+        bladeKeep *= max(
+            step(${glslFloat(GROUND_COVER.minimumBladePixels)}, bladePixels),
+            1.0 - step(coverNearReach, bladeDistance)
+        );
 
         vec3 transformed = vec3(0.0);
         vec3 objectNormal = vec3(0.0, 1.0, 0.0);

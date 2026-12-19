@@ -1,5 +1,5 @@
 import { TREE_ORIGIN_ATTRIBUTE } from "@/shaders/materialPatches";
-import { WORLD, metresToUnits } from "@/constants/world";
+import { metresToUnits, GRAVITY_MAGNITUDE } from "@/constants/world";
 import { CLEAR_VIEW_DISTANCE } from "@/constants/player";
 import {
     BIRD_MODEL,
@@ -39,6 +39,7 @@ const [cameraFadeNear, cameraFadeFar] = CONTINUOUS_MOTION.cameraFadeMetres.map((
 );
 const [cameraFadeNearSizes, cameraFadeFarSizes] =
     CONTINUOUS_MOTION.cameraFadeParticleSizes.map(glslFloat);
+const [edgeOnFadeStart, edgeOnFadeEnd] = CONTINUOUS_MOTION.edgeOnFade.map(glslFloat);
 
 export const CONTINUOUS_VERTEX_SHADER = `
 attribute vec3 anchor;
@@ -60,6 +61,9 @@ varying float vFade;
 varying vec3 vColor;
 varying float vFlap;
 varying vec4 vFog;
+#ifdef GROUND_FADE
+varying vec3 vWorld;
+#endif
 
 ${SHARED_GLSL.maths}
 ${SHARED_GLSL.skyFog}
@@ -70,7 +74,7 @@ ${SHARED_GLSL.wind}
 void main() {
     float age = fract(time / lifetime + seed.x);
     vec3 drift = velocity * age * lifetime
-        + sway * vec3(sin(time * ${swayAlongRate} + seed.y * 6.2831), 0.0, cos(time * ${swayAcrossRate} + seed.z * 6.2831));
+        + sway * vec3(sin(time * ${swayAlongRate} + seed.y * ${glslFloat(FULL_TURN)}), 0.0, cos(time * ${swayAcrossRate} + seed.z * ${glslFloat(FULL_TURN)}));
     vec3 spread = (seed.yzw - 0.5) * extent;
     float edgeFade = 1.0;
 #ifdef FOLLOW_CAMERA
@@ -104,15 +108,22 @@ void main() {
 #endif
     vec2 corner = position.xy;
 #ifdef SPINS
-    corner = rotation2d(seed.z * 6.2831 + time * (seed.x - 0.5) * 2.0) * corner;
+    corner = rotation2d(seed.z * ${glslFloat(FULL_TURN)} + time * (seed.x - 0.5) * 2.0) * corner;
 #endif
     vFog = styleFogAt(centre);
     vCorner = position.xy * 2.0;
     vFade = smoothstep(0.0, ${glslFloat(CONTINUOUS_MOTION.fadeInShare)}, age) * (1.0 - smoothstep(${glslFloat(CONTINUOUS_MOTION.fadeOutShare)}, 1.0, age)) * edgeFade * pulse;
     vColor = colors[int(min(floor(fract(seed.y * 7.13 + seed.z * 3.71) * colorCount), colorCount - 1.0))];
-    vFlap = sin(time * ${glslFloat(CONTINUOUS_MOTION.flapRate)} + seed.x * 6.2831);
+    vFlap = sin(time * ${glslFloat(CONTINUOUS_MOTION.flapRate)} + seed.x * ${glslFloat(FULL_TURN)});
+#ifdef GROUND_FADE
+    vWorld = centre;
+#endif
 #ifdef FACES_UP
+    vFade *= smoothstep(${edgeOnFadeStart}, ${edgeOnFadeEnd}, abs(normalize(cameraPosition - centre).y));
     vec3 flatCorner = centre + vec3(corner.x * size, 0.0, corner.y * size * stretch);
+#ifdef GROUND_FADE
+    vWorld = flatCorner;
+#endif
     gl_Position = projectionMatrix * viewMatrix * vec4(flatCorner, 1.0);
 #else
     vec4 viewCentre = viewMatrix * vec4(centre, 1.0);
@@ -196,7 +207,7 @@ void main() {
     float hop = ${glslFloat(metresToUnits(flock.hopMetres))} * sin(${glslFloat(Math.PI)} * clamp(airborne / ${glslFloat(flock.hopSeconds)}, 0.0, 1.0));
     vec3 flightPath = heading * velocity.x * airborne
         + vec3(0.0, lift * (1.0 - exp(-airborne * ${glslFloat(flock.riseRate)})) + ${glslFloat(metresToUnits(flock.climbMetres))} * airborne + hop, 0.0)
-        + sway * min(airborne, 1.0) * vec3(sin(time * ${swayAlongRate} + seed.x * 6.2831), 0.0, cos(time * ${swayAcrossRate} + seed.w * 6.2831));
+        + sway * min(airborne, 1.0) * vec3(sin(time * ${swayAlongRate} + seed.x * ${glslFloat(FULL_TURN)}), 0.0, cos(time * ${swayAcrossRate} + seed.w * ${glslFloat(FULL_TURN)}));
     vec3 approach = (-heading * ${glslFloat(metresToUnits(flock.landApproachMetres))} + vec3(0.0, ${glslFloat(metresToUnits(flock.landHeightMetres))}, 0.0)) * pow(1.0 - glide, 2.0);
     vec3 offset = flightPath * leaving + approach * arriving;
 
@@ -204,9 +215,9 @@ void main() {
     float flare = smoothstep(${flareStart}, ${flareEnd}, glide) * (1.0 - folding);
     float open = max(leaving * smoothstep(0.0, ${glslFloat(flock.wingOpenSeconds)}, airborne), arriving * (1.0 - folding));
     float pitch = leaving * ${glslFloat(flock.climbPitch)} + arriving * mix(-${glslFloat(flock.glidePitch)}, ${glslFloat(flock.flarePitch)}, smoothstep(${flareStart}, ${flareEnd}, glide)) * (1.0 - folding);
-    float beat = sin(time * ${glslFloat(CONTINUOUS_MOTION.flapRate)} + seed.x * 6.2831);
+    float beat = sin(time * ${glslFloat(CONTINUOUS_MOTION.flapRate)} + seed.x * ${glslFloat(FULL_TURN)});
     float amplitude = ${glslFloat(flock.flapAmplitude)} * (1.0 + ${glslFloat(flock.flareFlapBoost)} * flare);
-    float idleTurn = ${glslFloat(flock.idleTurn)} * (1.0 - open) * sin(time * ${glslFloat(flock.idleRate)} + seed.y * 6.2831) * smoothstep(${idleStart}, ${idleEnd}, sin(time * ${glslFloat(flock.idleGapRate)} + seed.z * 6.2831));
+    float idleTurn = ${glslFloat(flock.idleTurn)} * (1.0 - open) * sin(time * ${glslFloat(flock.idleRate)} + seed.y * ${glslFloat(FULL_TURN)}) * smoothstep(${idleStart}, ${idleEnd}, sin(time * ${glslFloat(flock.idleGapRate)} + seed.z * ${glslFloat(FULL_TURN)}));
 
     vec3 local = position;
     vec3 localNormal = normal;
@@ -262,7 +273,15 @@ export const PARTICLE_FRAGMENT_SHADER = `
 uniform float opacity;
 #ifdef SHAPE_DUST
 varying vec2 vDust;
+#endif
+#if defined(SHAPE_DUST) || defined(GROUND_FADE)
 ${SHARED_GLSL.maths}
+#endif
+#ifdef GROUND_FADE
+uniform sampler2D styleGroundField;
+uniform vec4 styleGroundFieldFrame;
+uniform float groundFade;
+varying vec3 vWorld;
 #endif
 varying vec2 vCorner;
 varying float vFade;
@@ -299,6 +318,10 @@ void main() {
     float alpha = step(length(vCorner * vec2(1.0, 1.6)), 1.0);
     if (alpha < 0.5) discard;
 #endif
+#ifdef GROUND_FADE
+    vec4 field = sampleFieldPoint(styleGroundField, styleGroundFieldFrame, vWorld.xz);
+    alpha *= clamp((vWorld.y - field.r) / (groundFade * max(field.b, ${glslFloat(CONTINUOUS_MOTION.groundFadeSteepnessFloor)})), 0.0, 1.0);
+#endif
     vec3 color = vColor * shade;
     float strength = alpha * opacity * vFade;
 #ifdef ADDITIVE
@@ -323,7 +346,7 @@ ${SHARED_GLSL.maths}
 float streaks(float u, float v) {
     float lane = floor(v * ${glslFloat(look.streakLanes)});
     float speed = mix(${glslFloat(slowest)}, ${glslFloat(fastest)}, hashScalar(vec2(lane)));
-    return 1.0 - ${glslFloat(look.streakDepth)} + ${glslFloat(look.streakDepth)} * sin((u * ${glslFloat(look.streakFrequency)} - time * speed) + hashScalar(vec2(lane + 3.0)) * 6.2831);
+    return 1.0 - ${glslFloat(look.streakDepth)} + ${glslFloat(look.streakDepth)} * sin((u * ${glslFloat(look.streakFrequency)} - time * speed) + hashScalar(vec2(lane + 3.0)) * ${glslFloat(FULL_TURN)});
 }
 
 void main() {
@@ -360,7 +383,7 @@ export function particleBurstVertexShader(spec: IParticleBurstSpec): string {
     const travel = spec.drag > 0 ? `(1.0 - exp(-${drag} * age)) / ${drag}` : "age";
     const swirl = spec.swirlRadiansPerSecond ?? 0;
     const stretch = spec.stretch ?? 0;
-    const gravity = glslFloat(Math.abs(WORLD.gravity) * spec.gravityScale);
+    const gravity = glslFloat(GRAVITY_MAGNITUDE * spec.gravityScale);
     const fadeIn =
         spec.fadeInShare > 0 ? `smoothstep(0.0, ${glslFloat(spec.fadeInShare)}, life)` : "1.0";
     return `
@@ -403,7 +426,7 @@ ${
     stretch
         ? stretchedCorner(spec, stretch, gravity)
         : `#ifdef SPINS
-    corner = rotation2d(birthSeed.y * 6.2831 + age * (birthSeed.y - 0.5) * 4.0) * corner;
+    corner = rotation2d(birthSeed.y * ${glslFloat(FULL_TURN)} + age * (birthSeed.y - 0.5) * 4.0) * corner;
 #endif
     vec4 viewCentre = viewMatrix * vec4(centre, 1.0);
     viewCentre.xy += corner * size * mix(${glslFloat(1 - spec.sizeJitter)}, 1.0, birthSeed.y) * mix(1.0, ${glslFloat(spec.growth)}, life);
@@ -499,7 +522,7 @@ void main() {
 }
 
 export function debrisBurstPatch(spec: IDebrisBurstSpec): IShaderPatch {
-    const fall = Math.abs(WORLD.gravity) * spec.gravityScale;
+    const fall = GRAVITY_MAGNITUDE * spec.gravityScale;
     const [smallest, largest] = spec.sizeMetres.map(metresToUnits);
     const bounce = spec.bounce ?? 0;
     const skid = spec.skidShare ?? 1;
@@ -557,16 +580,16 @@ float leafAge = fract(leafClock) * leafCycle;
 float leafFalling = min(leafAge, leafFallTime);
 float leafLanded = smoothstep(leafFallTime - ${glslFloat(spec.landingSeconds)}, leafFallTime, leafAge);
 vec3 leafSpin = (leafSeed.wzy - 0.5) * ${glslFloat(spec.tumbleSpeed * 2)} * leafFalling * (1.0 - leafLanded);
-mat3 leafTurn = turnOf(leafSpin + vec3(0.0, leafSeed.w * 6.2831, 0.0));
+mat3 leafTurn = turnOf(leafSpin + vec3(0.0, leafSeed.w * ${glslFloat(FULL_TURN)}, 0.0));
 objectNormal = leafTurn * objectNormal;
 objectNormal *= dot(objectNormal, styleSunDirection) < 0.0 ? -1.0 : 1.0;`,
                 begin_vertex: `
 vec2 leafSpot = hashPair(vec2(leafRound, leafSeed.w * 4096.0));
 float leafRadius = sqrt(leafSpot.y) * crownShape.z;
 vec3 leafCentre = ${tree}
-    + vec3(cos(leafSpot.x * 6.2831) * leafRadius, leafStart - leafSpeed * leafFalling + ${glslFloat(metresToUnits(spec.groundLiftMetres))}, sin(leafSpot.x * 6.2831) * leafRadius)
+    + vec3(cos(leafSpot.x * ${glslFloat(FULL_TURN)}) * leafRadius, leafStart - leafSpeed * leafFalling + ${glslFloat(metresToUnits(spec.groundLiftMetres))}, sin(leafSpot.x * ${glslFloat(FULL_TURN)}) * leafRadius)
     + vec3(windDirection.x, 0.0, windDirection.y) * ${glslFloat(metresToUnits(spec.driftMetres))} * leafFalling
-    + vec3(sin(leafFalling * ${glslFloat(flutterAlong)} + leafSeed.x * 6.2831), 0.0, cos(leafFalling * ${glslFloat(flutterAcross)} + leafSeed.y * 6.2831))
+    + vec3(sin(leafFalling * ${glslFloat(flutterAlong)} + leafSeed.x * ${glslFloat(FULL_TURN)}), 0.0, cos(leafFalling * ${glslFloat(flutterAcross)} + leafSeed.y * ${glslFloat(FULL_TURN)}))
         * ${glslFloat(metresToUnits(spec.flutterMetres))} * (1.0 - leafLanded);
 float leafShrink = 1.0 - smoothstep(leafCycle - ${glslFloat(spec.shrinkSeconds)}, leafCycle, leafAge);
 float leafNear = 1.0 - smoothstep(${glslFloat(reach * spec.reachFadeShare)}, ${glslFloat(reach)}, distance(leafCentre.xz, cameraPosition.xz));
