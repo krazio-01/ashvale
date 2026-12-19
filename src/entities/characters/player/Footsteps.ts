@@ -30,23 +30,19 @@ export class Footsteps {
         this.events = events;
         this.onStep = onStep;
         const legs = BoneMath.findLimbs(model, SKELETON_BONES.legs);
-        this.feet = legs
-            ? [legs.left.end, legs.right.end].map((bone) => ({
-                  bone,
-                  contact: new FootContact(Number.POSITIVE_INFINITY),
-                  isPlanted: true,
-              }))
-            : [];
+        this.feet = legs ? [createFoot(legs.left.end), createFoot(legs.right.end)] : [];
     }
 
     tick(deltaSeconds: number, gait: FootstepGait, feetElevation: number): void {
         const radius = HEARING.footstepRadius[gait];
         for (const foot of this.feet) {
-            BoneMath.worldPosition(foot.bone, this.contactPoint);
-            const isPlanted = foot.contact.track(this.contactPoint.y - feetElevation, deltaSeconds);
+            const height = foot.bone.matrixWorld.elements[13];
+            const isPlanted = foot.contact.track(height - feetElevation, deltaSeconds);
             const justPlanted = isPlanted && !foot.isPlanted;
             foot.isPlanted = isPlanted;
-            if (justPlanted && radius > 0) this.step(radius, feetElevation);
+            if (!justPlanted || !(radius > 0)) continue;
+            BoneMath.worldPosition(foot.bone, this.contactPoint);
+            this.step(radius, feetElevation);
         }
     }
 
@@ -57,4 +53,12 @@ export class Footsteps {
         this.contactPoint.setY(feetElevation);
         this.onStep(radius / HEARING.footstepRadius.sprint, this.contactPoint);
     }
+}
+
+function createFoot(bone: Object3D): IFoot {
+    return {
+        bone,
+        contact: new FootContact(Number.POSITIVE_INFINITY),
+        isPlanted: true,
+    };
 }
