@@ -1,13 +1,16 @@
-import { CLIP } from "@/constants/characters";
-import { metresToUnits } from "@/lib/helpers";
+import { metresToUnits } from "@/constants/world";
+import { CLIP, SKELETON_BONES } from "@/constants/characters";
 import {
     enemyMoveSet,
     strike,
     strikeWithRecovery,
     projectileMove,
 } from "@/systems/combat/moveSets/enemyMoveBuilders";
+import type { HitShape, IMoveDefinition, ProjectileKind } from "@/types/combat";
 
 const WRAITH_LAUNCH_AT = 0.3;
+const LUNGE_HIT_START = 0.17;
+const LUNGE_HIT_END = 0.26;
 
 export const GOLEM_MOVE_IDS = {
     greatCleave: "golem_great_cleave",
@@ -32,7 +35,7 @@ export const GOLEM_MOVES = enemyMoveSet([
         id: GOLEM_MOVE_IDS.backhand,
         clip: CLIP.enemyBackhand,
         window: [0.21, 0.3],
-        shape: { kind: "socket", bone: "hand_l", radius: metresToUnits(0.45) },
+        shape: socketHit(SKELETON_BONES.hands.left, 0.45),
         damageScale: 1,
         poiseDamage: 25,
         impact: "light",
@@ -80,7 +83,7 @@ export const GREMLIN_MOVES = enemyMoveSet(
             clip: CLIP.enemyJab,
             playbackRate: 1.2,
             window: [0.16, 0.24],
-            shape: { kind: "socket", bone: "hand_l", radius: metresToUnits(0.3) },
+            shape: socketHit(SKELETON_BONES.hands.left, 0.3),
             damageScale: 0.8,
             poiseDamage: 8,
             impact: "light",
@@ -127,18 +130,13 @@ export const GREMLIN_MOVES = enemyMoveSet(
         strike({
             id: GREMLIN_MOVE_IDS.pounce,
             clip: CLIP.enemyLunge,
-            window: [0.17, 0.26],
+            window: [LUNGE_HIT_START, LUNGE_HIT_END],
             damageScale: 1.2,
             poiseDamage: 14,
             impact: "light",
             knockback: 4,
             swing: "side",
-            gapClose: {
-                from: 0,
-                to: 0.17,
-                maxDistance: metresToUnits(2.5),
-                strikeDistance: metresToUnits(0.5),
-            },
+            warp: lungeWarp(2.5, 0.5),
         }),
     ],
     CLIP.dodgeRoll
@@ -216,18 +214,13 @@ export const SENTINEL_MOVES = enemyMoveSet([
     strike({
         id: SENTINEL_MOVE_IDS.lunge,
         clip: CLIP.enemyLunge,
-        window: [0.17, 0.26],
+        window: [LUNGE_HIT_START, LUNGE_HIT_END],
         damageScale: 1.2,
         poiseDamage: 18,
         impact: "light",
         knockback: 5,
         swing: "side",
-        gapClose: {
-            from: 0,
-            to: 0.17,
-            maxDistance: metresToUnits(3),
-            strikeDistance: metresToUnits(0.6),
-        },
+        warp: lungeWarp(3, 0.6),
     }),
     strike({
         id: SENTINEL_MOVE_IDS.thrust,
@@ -250,31 +243,15 @@ export const WRAITH_MOVE_IDS = {
 };
 
 export const WRAITH_MOVES = enemyMoveSet([
-    projectileMove({
-        id: WRAITH_MOVE_IDS.bolt,
-        clip: CLIP.enemyHurl,
-        playbackRate: 1.2,
-        projectile: { at: WRAITH_LAUNCH_AT, kind: "bolt", socket: "hand_r" },
-        chainAt: 0.5,
-    }),
-    projectileMove({
-        id: WRAITH_MOVE_IDS.followUpBolt,
-        clip: CLIP.enemyHurl,
-        playbackRate: 1.2,
-        projectile: { at: WRAITH_LAUNCH_AT, kind: "bolt", socket: "hand_r" },
-    }),
-    projectileMove({
-        id: WRAITH_MOVE_IDS.blast,
-        clip: CLIP.enemyHurl,
-        playbackRate: 0.75,
-        projectile: { at: WRAITH_LAUNCH_AT, kind: "blast", socket: "hand_r" },
-    }),
+    wraithHurl({ id: WRAITH_MOVE_IDS.bolt, kind: "bolt", playbackRate: 1.2, chainAt: 0.5 }),
+    wraithHurl({ id: WRAITH_MOVE_IDS.followUpBolt, kind: "bolt", playbackRate: 1.2 }),
+    wraithHurl({ id: WRAITH_MOVE_IDS.blast, kind: "blast", playbackRate: 0.75 }),
     strike({
         id: WRAITH_MOVE_IDS.scratch,
         clip: CLIP.enemyScratch,
         playbackRate: 1.2,
         window: [0.3, 0.39],
-        shape: { kind: "socket", bone: "hand_r", radius: metresToUnits(0.35) },
+        shape: socketHit(SKELETON_BONES.hands.right, 0.35),
         damageScale: 1,
         poiseDamage: 12,
         impact: "light",
@@ -282,3 +259,33 @@ export const WRAITH_MOVES = enemyMoveSet([
         swing: "side",
     }),
 ]);
+
+interface IWraithHurlSpec {
+    id: string;
+    kind: ProjectileKind;
+    playbackRate: number;
+    chainAt?: number;
+}
+
+function socketHit(bone: string, radiusMetres: number): HitShape {
+    return { kind: "socket", bone, radius: metresToUnits(radiusMetres) };
+}
+
+function lungeWarp(maxMetres: number, stopMetres: number) {
+    return {
+        from: 0,
+        to: LUNGE_HIT_START,
+        maxDistance: metresToUnits(maxMetres),
+        stopDistance: metresToUnits(stopMetres),
+    };
+}
+
+function wraithHurl({ id, kind, playbackRate, chainAt }: IWraithHurlSpec): IMoveDefinition {
+    return projectileMove({
+        id,
+        playbackRate,
+        chainAt,
+        clip: CLIP.enemyHurl,
+        projectile: { at: WRAITH_LAUNCH_AT, kind, socket: SKELETON_BONES.hands.right },
+    });
+}

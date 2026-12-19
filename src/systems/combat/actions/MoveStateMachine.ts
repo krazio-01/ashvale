@@ -5,7 +5,7 @@ import {
     isWithin,
     secondsSinceStart,
 } from "@/systems/combat/actions/MoveTimeline";
-import { COMBAT_TIMING } from "@/constants/combat";
+import { COMBAT_TIMING, MOVE_CONTEXTS } from "@/constants/combat";
 import type {
     DodgeSide,
     IAttackThreat,
@@ -13,12 +13,27 @@ import type {
     IMoveDefinition,
     IMoveSet,
     IntentKind,
+    MoveContext,
     MoveTag,
     ReactionTier,
     Stance,
     WeaponMount,
 } from "@/types/combat";
+import type { ContactKind } from "@/types/physics";
 import { ERRORS } from "@/constants/strings";
+
+const TAG_FOR_INTENT: Record<IntentKind, MoveTag> = {
+    light: "light",
+    heavy: "heavy",
+    dodge: "dodge",
+    parry: "parry",
+    shoot: "shoot",
+    slide: "dodge",
+    jump: "jump",
+    draw: "stance",
+};
+
+const validatedMoveSets = new WeakSet<IMoveSet>();
 
 type MachineState = "locomotion" | "move" | "reaction" | "staggered" | "finisher" | "dead";
 
@@ -26,11 +41,15 @@ export interface IMoveStateInput {
     deltaSeconds: number;
     realDeltaSeconds: number;
     heavyHeld: boolean;
-    isSprinting: boolean;
-    isLockedTargetFar: boolean;
+    contexts: Record<MoveContext, boolean>;
     hasDirectionalInput: boolean;
     dodgeSide: DodgeSide | null;
     isGrounded: boolean;
+    isRecentlyGrounded: boolean;
+    contact: ContactKind;
+    touchesGround: boolean;
+    isBlockedAhead: boolean;
+    drop: number;
     stance: Stance;
     spendStamina: (cost: number) => boolean;
 }
@@ -54,103 +73,74 @@ export interface IMoveStateOutput {
     isArmored: boolean;
     chargeLevel: number;
     mountTarget: WeaponMount | null;
-}
-
-interface IQueuedIntent {
-    intent: IntentKind;
-    ageSeconds: number;
+    strikeAt: number | null;
+    isJumping: boolean;
 }
 
 class IntentQueue {
-    private readonly entries: IQueuedIntent[] = [];
+    private readonly intents: IntentKind[] = [];
+    private readonly ages: number[] = [];
 
-    get size(): number {
-        return this.entries.length;
-    }
+    size = 0;
 
     intentAt(index: number): IntentKind {
-        return this.entries[index].intent;
+        return this.intents[index];
     }
 
     push(intent: IntentKind): void {
-        if (intent === "draw" && this.entries.some((entry) => entry.intent === "draw")) return;
-        if (this.entries.length >= COMBAT_TIMING.inputQueueCapacity) this.entries.shift();
-        this.entries.push({ intent, ageSeconds: 0 });
+        if (intent === "draw") {
+            for (let index = 0; index < this.size; index += 1) {
+                if (this.intents[index] === intent) return;
+            }
+        }
+        if (this.size >= COMBAT_TIMING.inputQueueCapacity) this.removeBefore(1);
+        this.intents[this.size] = intent;
+        this.ages[this.size] = 0;
+        this.size += 1;
     }
 
     removeAt(index: number): void {
-        this.entries.splice(index, 1);
+        if (index >= this.size) return;
+        this.removeRange(index, 1);
     }
 
-    removeBefore(index: number): void {
-        this.entries.splice(0, index);
+    removeBefore(count: number): void {
+        if (count === 0) return;
+        this.removeRange(0, Math.min(count, this.size));
     }
 
-    removeThrough(index: number): void {
-        this.entries.splice(0, index + 1);
+    private removeRange(start: number, count: number): void {
+        const remaining = this.size - count;
+        for (let i = start; i < remaining; i += 1) {
+            this.intents[i] = this.intents[i + count];
+            this.ages[i] = this.ages[i + count];
+        }
+        this.size = remaining;
     }
 
     clear(): void {
-        this.entries.length = 0;
+        this.size = 0;
     }
 
-    tick(realDeltaSeconds: number, frozen: ReadonlySet<IntentKind> | null): void {
-        for (let index = this.entries.length - 1; index >= 0; index -= 1) {
-            const entry = this.entries[index];
-            if (frozen?.has(entry.intent)) continue;
-
-            entry.ageSeconds += realDeltaSeconds;
-            if (entry.ageSeconds > COMBAT_TIMING.inputBufferSeconds) this.entries.splice(index, 1);
+    tick(realDeltaSeconds: number, freezeWeaponIntents: boolean): void {
+        const { intents, ages, size } = this;
+        const maxAge = COMBAT_TIMING.inputBufferSeconds;
+        let kept = 0;
+        for (let index = 0; index < size; index += 1) {
+            const intent = intents[index];
+            let age = ages[index];
+            if (!freezeWeaponIntents || !isWeaponIntent(intent)) {
+                age += realDeltaSeconds;
+                if (age > maxAge) continue;
+            }
+            if (kept !== index) intents[kept] = intent;
+            ages[kept++] = age;
         }
+        this.size = kept;
     }
 }
 
 export class MoveStateMachine {
-    private static readonly TAG_FOR_INTENT: Record<IntentKind, MoveTag> = {
-        light: "light",
-        heavy: "heavy",
-        dodge: "dodge",
-        parry: "parry",
-        shoot: "shoot",
-        slide: "dodge",
-        jump: "jump",
-        draw: "stance",
-    };
-
-    private static readonly WEAPON_INTENTS: ReadonlySet<IntentKind> = new Set([
-        "light",
-        "heavy",
-        "parry",
-    ]);
-
-    private static meetsGroundRequirement(move: IMoveDefinition, isGrounded: boolean): boolean {
-        const requirement = move.requires ?? "grounded";
-        return requirement === "any" || (requirement === "grounded") === isGrounded;
-    }
-
-    private static validateMoveSet(moveSet: IMoveSet): void {
-        const references: (string | undefined)[] = [
-            ...Object.values(moveSet.entry),
-            ...Object.values(moveSet.sprintEntry),
-            ...Object.values(moveSet.lockedFarEntry ?? {}),
-            ...Object.values(moveSet.sideDodgeEntry ?? {}),
-            ...Object.values(moveSet.airEntry),
-            moveSet.air?.airborne,
-            moveSet.air?.land,
-            ...Object.values(moveSet.stanceEntry ?? {}),
-        ];
-        for (const move of Object.values(moveSet.moves))
-            references.push(
-                move.followedBy,
-                move.onLand,
-                move.blockedInto,
-                ...Object.values(move.next ?? {})
-            );
-
-        for (const id of references)
-            if (id !== undefined && !moveSet.moves[id]) throw new Error(ERRORS.unknownMove(id));
-    }
-
     readonly output: IMoveStateOutput = {
         move: null,
         moveStarted: false,
@@ -170,34 +160,44 @@ export class MoveStateMachine {
         isArmored: false,
         chargeLevel: 0,
         mountTarget: null,
+        strikeAt: null,
+        isJumping: false,
     };
 
     private readonly intents = new IntentQueue();
     private readonly moveSet: IMoveSet;
     private readonly clipSeconds: (clip: string) => number;
-    private currentMoveSeconds = 0;
-    private currentWindupSeconds = 0;
+
+    private moveDurationSeconds = 0;
+    private windupDurationSeconds = 0;
     private currentState: MachineState = "locomotion";
     private currentMove: IMoveDefinition | null = null;
     private currentStrikeAt: number | null = null;
     private isStanceMove = false;
+    private isJumpMove = false;
     private progress = 0;
     private previousProgress = 0;
-    private charge = 0;
+    private chargeLevel = 0;
     private moveSerial = 0;
-    private stateRemaining = 0;
+
+    private stateSecondsRemaining = 0;
     private cancelsForcedOpen = false;
-    private dodgeAllowedAtRemaining = Number.NEGATIVE_INFINITY;
+    private isParkedOnGround = false;
+    private reactionDodgeThresholdSeconds = Number.NEGATIVE_INFINITY;
+
+    private hasPendingArrival: boolean;
     private pendingMoveStarted = false;
     private pendingReaction: ReactionTier | null = null;
     private pendingStagger = false;
     private pendingLocomotion = false;
     private pendingMount: WeaponMount | null = null;
+    private lastInput: IMoveStateInput | null = null;
 
     constructor(moveSet: IMoveSet, clipSeconds: (clip: string) => number) {
         this.moveSet = moveSet;
         this.clipSeconds = clipSeconds;
-        MoveStateMachine.validateMoveSet(moveSet);
+        this.hasPendingArrival = moveSet.arrival !== undefined;
+        validateMoveSet(moveSet);
     }
 
     get state(): MachineState {
@@ -212,6 +212,10 @@ export class MoveStateMachine {
         return this.currentState === "move" ? this.currentStrikeAt : null;
     }
 
+    get currentMoveSerial(): number {
+        return this.moveSerial;
+    }
+
     attackThreat(out: IAttackThreat): IAttackThreat | null {
         const move = this.activeMove;
         if (!move) return null;
@@ -219,9 +223,13 @@ export class MoveStateMachine {
         const output = this.output;
 
         let window: IHitWindow | undefined;
-        for (let index = 0; index < move.hits.length && !window; index += 1) {
-            const hit = move.hits[index];
-            if (hit.from > output.progress) window = hit;
+        const hits = move.hits;
+        for (let index = 0; index < hits.length; index += 1) {
+            const hit = hits[index];
+            if (hit.from > output.progress) {
+                window = hit;
+                break;
+            }
         }
         if (!window) return null;
 
@@ -237,35 +245,15 @@ export class MoveStateMachine {
         return out;
     }
 
-    private get isLocked(): boolean {
-        return this.currentState === "dead" || this.currentState === "finisher";
-    }
-
-    private progressAfter(deltaSeconds: number): number {
-        const playbackSeconds = this.currentMoveSeconds;
-        const moveSecondsDuringWindup = this.currentWindupSeconds;
-        const strikeAt = this.currentStrikeAt;
-
-        if (
-            strikeAt === null ||
-            moveSecondsDuringWindup === playbackSeconds ||
-            this.progress >= strikeAt
-        )
-            return this.progress + deltaSeconds / playbackSeconds;
-
-        const windupSecondsLeft = (strikeAt - this.progress) * moveSecondsDuringWindup;
-        if (deltaSeconds <= windupSecondsLeft)
-            return this.progress + deltaSeconds / moveSecondsDuringWindup;
-        return strikeAt + (deltaSeconds - windupSecondsLeft) / playbackSeconds;
+    preview(intent: IntentKind): IMoveDefinition | null {
+        const input = this.lastInput;
+        if (!input || this.isLocked) return null;
+        return this.resolveIntent(intent, input);
     }
 
     queue(intent: IntentKind): void {
         if (this.isLocked) return;
         this.intents.push(intent);
-    }
-
-    get currentMoveSerial(): number {
-        return this.moveSerial;
     }
 
     startMove(moveId: string, ignoreCancelWindows = false): boolean {
@@ -285,32 +273,32 @@ export class MoveStateMachine {
         if (tier === "none" || this.isLocked) return;
 
         this.enterTimedState("reaction", seconds);
-        this.dodgeAllowedAtRemaining = seconds - reactionDodgeCancelSeconds;
+        this.reactionDodgeThresholdSeconds = seconds - reactionDodgeCancelSeconds;
         this.pendingReaction = tier;
     }
 
     stagger(seconds: number): void {
-        if (this.isLocked) return;
+        if (this.isLocked || this.isClimbingLedge) return;
 
         this.enterTimedState("staggered", seconds);
         this.pendingStagger = true;
     }
 
     enterFinisher(): void {
-        if (this.currentState !== "dead") this.lockInto("finisher");
+        if (this.currentState !== "dead") this.enterLockedState("finisher");
     }
 
     exitFinisher(): void {
-        if (this.currentState === "finisher") this.toLocomotion();
+        if (this.currentState === "finisher") this.enterLocomotion();
     }
 
     die(): void {
-        this.lockInto("dead");
+        this.enterLockedState("dead");
     }
 
     revive(): void {
-        this.charge = 0;
-        this.toLocomotion();
+        this.chargeLevel = 0;
+        this.enterLocomotion();
     }
 
     fall(): boolean {
@@ -319,34 +307,154 @@ export class MoveStateMachine {
         if (this.currentState !== "locomotion" && this.currentState !== "move") return false;
 
         const current = this.currentMove;
-        if (current && current.motion === "physics") return false;
+        if (current?.motion === "physics" || this.isClimbingLedge) return false;
 
         this.beginMove(airborne);
         return true;
     }
 
     tick(input: IMoveStateInput): IMoveStateOutput {
-        this.intents.tick(
-            input.realDeltaSeconds,
-            this.isStanceMove ? MoveStateMachine.WEAPON_INTENTS : null
-        );
+        this.lastInput = input;
+        if (this.hasPendingArrival) {
+            this.hasPendingArrival = false;
+            if (this.currentState === "locomotion")
+                this.beginMoveOrLocomotion(this.moveById(this.moveSet.arrival));
+        }
+        if (this.intents.size > 0) this.intents.tick(input.realDeltaSeconds, this.isStanceMove);
 
         if (this.currentState === "reaction" || this.currentState === "staggered")
             this.tickTimedState(input.deltaSeconds);
+        if (this.currentState === "move") this.tickMove(input);
 
-        if (this.currentState === "move" && input.isGrounded)
-            this.handleLanding(input.hasDirectionalInput);
-        if (this.currentState === "move" && this.progress >= 1) this.finishMove();
-        if (this.currentState === "move" && this.yieldsToMovement(input)) this.toLocomotion();
-        if (this.currentState === "move") this.advanceMove(input);
         if (
-            this.currentState === "locomotion" ||
-            this.currentState === "move" ||
-            this.currentState === "reaction"
+            this.intents.size > 0 &&
+            (this.currentState === "locomotion" ||
+                this.currentState === "move" ||
+                this.currentState === "reaction")
         )
             this.tryStartQueued(input);
 
         return this.writeOutput();
+    }
+
+    private tickMove(input: IMoveStateInput): void {
+        this.handleContact(input);
+        if (this.currentState !== "move") return;
+
+        if (!this.sustainsSurface(input)) this.finishMove();
+        if (this.currentState !== "move") return;
+
+        if (this.progress >= 1) this.finishMove();
+        if (this.currentState !== "move") return;
+
+        if (this.yieldsToMovement(input)) {
+            this.enterLocomotion();
+            return;
+        }
+        this.advanceMove(input);
+    }
+
+    private tickTimedState(deltaSeconds: number): void {
+        this.stateSecondsRemaining -= deltaSeconds;
+        if (this.stateSecondsRemaining <= 0) this.enterLocomotion();
+    }
+
+    private advanceMove(input: IMoveStateInput): void {
+        const move = this.currentMove;
+        if (!move) return;
+
+        this.previousProgress = this.progress;
+        const next = this.applyHold(move, input, this.progressAfter(input.deltaSeconds));
+        this.progress =
+            move.loop && move.durationSeconds === undefined ? next % 1 : Math.min(1, next);
+        const mount = move.mountAt;
+        if (mount && hasCrossed(mount.fraction, this.previousProgress, this.progress)) {
+            this.pendingMount = mount.target ?? null;
+        }
+    }
+
+    private progressAfter(deltaSeconds: number): number {
+        const playbackSeconds = this.moveDurationSeconds;
+        const moveSecondsDuringWindup = this.windupDurationSeconds;
+        const strikeAt = this.currentStrikeAt;
+
+        if (
+            strikeAt === null ||
+            moveSecondsDuringWindup === playbackSeconds ||
+            this.progress >= strikeAt
+        )
+            return this.progress + deltaSeconds / playbackSeconds;
+
+        const windupSecondsLeft = (strikeAt - this.progress) * moveSecondsDuringWindup;
+        if (deltaSeconds <= windupSecondsLeft)
+            return this.progress + deltaSeconds / moveSecondsDuringWindup;
+        return strikeAt + (deltaSeconds - windupSecondsLeft) / playbackSeconds;
+    }
+
+    private applyHold(move: IMoveDefinition, input: IMoveStateInput, nextProgress: number): number {
+        const hold = move.hold;
+        if (!hold) return nextProgress;
+
+        const isCharging = hold.while === "heavyHeld";
+        const isHeld = isCharging ? input.heavyHeld && this.chargeLevel < 1 : !input.isGrounded;
+        const reachesHoldPoint = this.progress <= hold.at && nextProgress >= hold.at;
+        if (!isHeld || !reachesHoldPoint) return nextProgress;
+
+        if (isCharging && this.progress >= hold.at)
+            this.chargeLevel = Math.min(
+                1,
+                this.chargeLevel + input.deltaSeconds / COMBAT_TIMING.maxChargeSeconds
+            );
+        return hold.at;
+    }
+
+    private handleContact(input: IMoveStateInput): void {
+        const move = this.currentMove;
+        if (!move) return;
+
+        const isOnGround = move.alongSurface ? input.touchesGround : input.isGrounded;
+        if (this.handleSurfaceParking(move, input, isOnGround)) return;
+
+        const kind: ContactKind = isOnGround ? "ground" : input.contact;
+        const contactMove = this.moveById(move.onContact?.[kind]);
+        if (contactMove && (!contactMove.alongSurface || holdsSurface(input))) {
+            this.beginMove(contactMove);
+            return;
+        }
+        if (kind !== "ground" || move.requires !== "airborne") return;
+
+        const landings = this.moveSet.air?.landings;
+        if (landings) {
+            for (const landing of landings) {
+                if (!(input.drop <= landing.maxDrop)) continue;
+                const id = input.hasDirectionalInput ? landing.movingMove : landing.move;
+                this.beginMoveOrLocomotion(this.moveById(id ?? undefined));
+                return;
+            }
+        }
+        this.enterLocomotion();
+    }
+
+    private handleSurfaceParking(
+        move: IMoveDefinition,
+        input: IMoveStateInput,
+        isOnGround: boolean
+    ): boolean {
+        if (!move.alongSurface?.parksOnGround) return false;
+        if (isOnGround && isSurfaceContact(input.contact)) {
+            this.progress = 0;
+            this.isParkedOnGround = true;
+            return true;
+        }
+        if (this.isParkedOnGround && !isOnGround) {
+            this.beginMove(move);
+            return true;
+        }
+        return false;
+    }
+
+    private sustainsSurface(input: IMoveStateInput): boolean {
+        return !this.currentMove?.alongSurface || holdsSurface(input);
     }
 
     private yieldsToMovement(input: IMoveStateInput): boolean {
@@ -358,74 +466,74 @@ export class MoveStateMachine {
         );
     }
 
-    private advanceMove(input: IMoveStateInput): void {
-        const move = this.currentMove;
-        if (!move) return;
-
-        this.previousProgress = this.progress;
-        let next = this.progressAfter(input.deltaSeconds);
-        const holdAt = move.holdAt;
-
-        if (holdAt !== undefined) {
-            const isChargingHeld = input.heavyHeld && this.charge < 1;
-            const reachesHoldPoint = this.progress <= holdAt && next >= holdAt;
-            const isParkedAtHoldPoint = this.progress >= holdAt;
-
-            if (isChargingHeld && reachesHoldPoint) {
-                if (isParkedAtHoldPoint)
-                    this.charge = Math.min(
-                        1,
-                        this.charge + input.deltaSeconds / COMBAT_TIMING.maxChargeSeconds
-                    );
-                next = holdAt;
-            }
-        }
-
-        this.progress = move.loop ? next % 1 : Math.min(1, next);
-        if (hasCrossed(move.mountAt?.fraction, this.previousProgress, this.progress))
-            this.pendingMount = move.mountAt?.target ?? null;
-    }
-
-    private handleLanding(hasDirectionalInput: boolean): void {
-        const move = this.currentMove;
-        if (!move || (move.onLand === undefined && move.requires !== "airborne")) return;
-
-        const landingId = move.onLand ?? (hasDirectionalInput ? undefined : this.moveSet.air?.land);
-        this.beginOrIdle(this.moveById(landingId));
-    }
-
     private tryStartQueued(input: IMoveStateInput): void {
         const intents = this.intents;
-
-        for (let index = 0; index < intents.size; index += 1) {
+        let index = 0;
+        while (index < intents.size) {
             const intent = intents.intentAt(index);
-
             const target = this.resolveIntent(intent, input);
             if (!target) {
                 intents.removeAt(index);
-                index -= 1;
                 continue;
             }
 
             const isStanceMove = target.tags.includes("stance");
-            const tag = isStanceMove ? "stance" : MoveStateMachine.TAG_FOR_INTENT[intent];
-            if (
-                !this.allowsMoveTag(tag) ||
-                !MoveStateMachine.meetsGroundRequirement(target, input.isGrounded)
-            )
+            const tag = isStanceMove ? "stance" : TAG_FOR_INTENT[intent];
+            if (!this.allowsMoveTag(tag) || !meetsGroundRequirement(target, input)) {
+                index += 1;
                 continue;
-
+            }
             if (!input.spendStamina(target.staminaCost)) {
                 intents.removeAt(index);
-                index -= 1;
                 continue;
             }
 
             if (isStanceMove && intent !== "draw") intents.removeBefore(index);
-            else intents.removeThrough(index);
+            else intents.removeBefore(index + 1);
             this.beginMove(target);
             return;
         }
+    }
+
+    private resolveIntent(intent: IntentKind, input: IMoveStateInput): IMoveDefinition | null {
+        const stanceEntry = this.moveSet.stanceEntry;
+        if (stanceEntry) {
+            const stance = this.stanceAfterCurrentMove(input.stance);
+            if (intent === "draw") return this.moveById(stanceEntry[stance]) ?? null;
+            if (isWeaponIntent(intent) && stance === "sheathed" && stanceEntry.sheathed)
+                return this.moveById(stanceEntry.sheathed) ?? null;
+        }
+
+        const nextId = this.currentState === "move" ? this.currentMove?.next?.[intent] : undefined;
+        const nextMove = this.moveById(nextId);
+        if (nextMove && meetsGroundRequirement(nextMove, input)) return nextMove;
+
+        const entryId =
+            this.contextEntryId(intent, input) ??
+            (intent === "dodge" && input.dodgeSide
+                ? this.moveSet.sideDodgeEntry?.[input.dodgeSide]
+                : undefined) ??
+            this.moveSet.entry[intent];
+        return this.moveById(entryId) ?? null;
+    }
+
+    private stanceAfterCurrentMove(stance: Stance): Stance {
+        const mountTarget =
+            this.currentState === "move" ? this.currentMove?.mountAt?.target : undefined;
+        if (!mountTarget) return stance;
+        return mountTarget === "hand" ? "drawn" : "sheathed";
+    }
+
+    private contextEntryId(intent: IntentKind, input: IMoveStateInput): string | undefined {
+        const entries = this.moveSet.contextEntry;
+        if (!entries) return undefined;
+
+        for (const context of MOVE_CONTEXTS) {
+            if (!input.contexts[context]) continue;
+            const moveId = entries[context]?.[intent];
+            if (moveId) return moveId;
+        }
+        return undefined;
     }
 
     private canStartMove(move: IMoveDefinition): boolean {
@@ -434,15 +542,18 @@ export class MoveStateMachine {
         if (this.currentState !== "move" || !current) return false;
         if (this.progress >= 1) return true;
 
-        return move.tags.some((tag) =>
-            allowsCancel(current, this.progress, tag, this.cancelsForcedOpen)
-        );
+        for (const tag of move.tags) {
+            if (allowsCancel(current, this.progress, tag, this.cancelsForcedOpen)) return true;
+        }
+        return false;
     }
 
     private allowsMoveTag(tag: MoveTag): boolean {
         if (this.currentState === "locomotion") return true;
         if (this.currentState === "reaction")
-            return tag === "dodge" && this.stateRemaining <= this.dodgeAllowedAtRemaining;
+            return (
+                tag === "dodge" && this.stateSecondsRemaining <= this.reactionDodgeThresholdSeconds
+            );
 
         const move = this.currentMove;
         return (
@@ -451,104 +562,77 @@ export class MoveStateMachine {
         );
     }
 
-    private resolveIntent(intent: IntentKind, input: IMoveStateInput): IMoveDefinition | null {
-        const move = this.currentMove;
-        const stanceEntry = this.moveSet.stanceEntry;
-        if (stanceEntry) {
-            const mountTarget = this.currentState === "move" ? move?.mountAt?.target : undefined;
-            const stanceAfter: Stance = mountTarget
-                ? mountTarget === "hand"
-                    ? "drawn"
-                    : "sheathed"
-                : input.stance;
-            const stanceId =
-                intent === "draw"
-                    ? stanceEntry[stanceAfter]
-                    : MoveStateMachine.WEAPON_INTENTS.has(intent) && stanceAfter === "sheathed"
-                      ? stanceEntry.sheathed
-                      : undefined;
-            if (stanceId) return this.moveById(stanceId) ?? null;
-            if (intent === "draw") return null;
-        }
+    private get isLocked(): boolean {
+        return this.currentState === "dead" || this.currentState === "finisher";
+    }
 
-        const nextId = this.currentState === "move" ? move?.next?.[intent] : undefined;
-        if (nextId) return this.moveById(nextId) ?? null;
-
-        const entryId =
-            (input.isGrounded ? undefined : this.moveSet.airEntry[intent]) ??
-            (input.isSprinting ? this.moveSet.sprintEntry[intent] : undefined) ??
-            (input.isLockedTargetFar ? this.moveSet.lockedFarEntry?.[intent] : undefined) ??
-            (intent === "dodge" && input.dodgeSide
-                ? this.moveSet.sideDodgeEntry?.[input.dodgeSide]
-                : undefined) ??
-            this.moveSet.entry[intent];
-
-        return this.moveById(entryId) ?? null;
+    private get isClimbingLedge(): boolean {
+        return this.currentState === "move" && this.currentMove?.warp?.target === "ledge";
     }
 
     private finishMove(): void {
-        this.beginOrIdle(this.moveById(this.currentMove?.followedBy));
+        this.beginMoveOrLocomotion(this.moveById(this.currentMove?.followedBy));
     }
 
-    private beginOrIdle(move: IMoveDefinition | undefined): void {
+    private beginMoveOrLocomotion(move: IMoveDefinition | undefined): void {
         if (move) this.beginMove(move);
-        else this.toLocomotion();
+        else this.enterLocomotion();
+    }
+
+    private beginMove(move: IMoveDefinition): void {
+        this.moveSerial += 1;
+        this.setMoveDefinition(move);
+        this.currentState = "move";
+        this.progress = 0;
+        this.previousProgress = 0;
+        this.chargeLevel = 0;
+        this.cancelsForcedOpen = false;
+        this.isParkedOnGround = false;
+        this.pendingMoveStarted = true;
+    }
+
+    private enterTimedState(state: "reaction" | "staggered", seconds: number): void {
+        this.currentState = state;
+        this.setMoveDefinition(null);
+        this.stateSecondsRemaining = seconds;
+        this.chargeLevel = 0;
+    }
+
+    private enterLocomotion(): void {
+        this.currentState = "locomotion";
+        this.setMoveDefinition(null);
+        this.progress = 0;
+        this.previousProgress = 0;
+        this.pendingLocomotion = true;
+    }
+
+    private enterLockedState(state: "finisher" | "dead"): void {
+        this.currentState = state;
+        this.setMoveDefinition(null);
+        this.intents.clear();
     }
 
     private moveById(moveId: string | undefined): IMoveDefinition | undefined {
         return moveId ? this.moveSet.moves[moveId] : undefined;
     }
 
-    private beginMove(move: IMoveDefinition): void {
-        this.moveSerial += 1;
-        this.setCurrentMove(move);
-        this.currentState = "move";
-        this.progress = 0;
-        this.previousProgress = 0;
-        this.charge = 0;
-        this.cancelsForcedOpen = false;
-        this.pendingMoveStarted = true;
-    }
-
-    private enterTimedState(state: "reaction" | "staggered", seconds: number): void {
-        this.currentState = state;
-        this.setCurrentMove(null);
-        this.stateRemaining = seconds;
-        this.charge = 0;
-    }
-
-    private tickTimedState(deltaSeconds: number): void {
-        this.stateRemaining -= deltaSeconds;
-        if (this.stateRemaining <= 0) this.toLocomotion();
-    }
-
-    private toLocomotion(): void {
-        this.currentState = "locomotion";
-        this.setCurrentMove(null);
-        this.progress = 0;
-        this.previousProgress = 0;
-        this.pendingLocomotion = true;
-    }
-
-    private lockInto(state: "finisher" | "dead"): void {
-        this.currentState = state;
-        this.setCurrentMove(null);
-        this.intents.clear();
-    }
-
-    private setCurrentMove(move: IMoveDefinition | null): void {
+    private setMoveDefinition(move: IMoveDefinition | null): void {
         this.currentMove = move;
         this.currentStrikeAt = move ? firstStrikeAt(move) : null;
         this.isStanceMove = move?.tags.includes("stance") ?? false;
+        this.isJumpMove = move?.tags.includes("jump") ?? false;
         if (!move) return;
 
         const strikeAt = this.currentStrikeAt;
-        this.currentMoveSeconds =
-            move.durationSeconds ?? Math.max(this.clipSeconds(move.clip), 1e-3) / move.playbackRate;
-        this.currentWindupSeconds =
+        this.moveDurationSeconds =
+            move.durationSeconds ??
+            (Math.max(this.clipSeconds(move.clip), 1e-3) *
+                (move.clipWindow ? move.clipWindow.to - move.clipWindow.from : 1)) /
+                move.playbackRate;
+        this.windupDurationSeconds =
             move.minimumWindupSeconds !== undefined && strikeAt !== null && strikeAt > 0
-                ? Math.max(this.currentMoveSeconds, move.minimumWindupSeconds / strikeAt)
-                : this.currentMoveSeconds;
+                ? Math.max(this.moveDurationSeconds, move.minimumWindupSeconds / strikeAt)
+                : this.moveDurationSeconds;
     }
 
     private writeOutput(): IMoveStateOutput {
@@ -556,6 +640,8 @@ export class MoveStateMachine {
         const move = this.activeMove;
 
         output.move = move;
+        output.strikeAt = move ? this.currentStrikeAt : null;
+        output.isJumping = move !== null && this.isJumpMove;
         output.moveStarted = this.pendingMoveStarted;
         output.reactionStarted = this.pendingReaction;
         output.staggerStarted = this.pendingStagger;
@@ -568,9 +654,9 @@ export class MoveStateMachine {
         output.previousProgress = move ? this.previousProgress : 0;
         output.progress = move ? this.progress : 0;
         output.moveSerial = this.moveSerial;
-        output.moveSeconds = move ? this.currentMoveSeconds : 0;
+        output.moveSeconds = move ? this.moveDurationSeconds : 0;
         output.elapsedSeconds = output.progress * output.moveSeconds;
-        output.moveSecondsDuringWindup = move ? this.currentWindupSeconds : 0;
+        output.moveSecondsDuringWindup = move ? this.windupDurationSeconds : 0;
         output.allowsLocomotion =
             this.currentState === "locomotion" ||
             (move !== null &&
@@ -585,10 +671,68 @@ export class MoveStateMachine {
         output.isParrying =
             move?.parrySeconds !== undefined && output.elapsedSeconds <= move.parrySeconds;
         output.isArmored = isWithin(move?.armor, output.progress);
-        output.chargeLevel = this.charge;
+        output.chargeLevel = this.chargeLevel;
         output.mountTarget = this.pendingMount;
         this.pendingMount = null;
 
         return output;
     }
+}
+
+function isWeaponIntent(intent: IntentKind): boolean {
+    return intent === "light" || intent === "heavy" || intent === "parry";
+}
+
+function isSurfaceContact(contact: ContactKind): boolean {
+    return contact === "runnableWall" || contact === "ledge";
+}
+
+function holdsSurface(input: Readonly<IMoveStateInput>): boolean {
+    return (
+        input.hasDirectionalInput &&
+        input.contexts.sprint &&
+        !input.isBlockedAhead &&
+        isSurfaceContact(input.contact)
+    );
+}
+
+function meetsGroundRequirement(move: IMoveDefinition, input: Readonly<IMoveStateInput>): boolean {
+    const requirement = move.requires ?? "grounded";
+    if (requirement === "any") return true;
+    if (requirement === "recentlyGrounded") return input.isGrounded || input.isRecentlyGrounded;
+    if (requirement === "grounded") return input.isGrounded;
+    return !input.isGrounded;
+}
+
+function validateMoveSet(moveSet: IMoveSet): void {
+    if (validatedMoveSets.has(moveSet)) return;
+
+    const check = (id: string | undefined): void => {
+        if (id !== undefined && !moveSet.moves[id]) throw new Error(ERRORS.unknownMove(id));
+    };
+    const checkEntries = (entries: object | undefined): void => {
+        if (!entries) return;
+        for (const id of Object.values(entries)) check(id);
+    };
+
+    checkEntries(moveSet.entry);
+    if (moveSet.contextEntry) {
+        for (const entries of Object.values(moveSet.contextEntry)) checkEntries(entries);
+    }
+    checkEntries(moveSet.sideDodgeEntry);
+    check(moveSet.air?.airborne);
+    check(moveSet.arrival);
+    for (const band of moveSet.air?.landings ?? []) {
+        check(band.move);
+        check(band.movingMove ?? undefined);
+    }
+    checkEntries(moveSet.stanceEntry);
+
+    for (const move of Object.values(moveSet.moves)) {
+        check(move.followedBy);
+        check(move.blockedInto);
+        checkEntries(move.onContact);
+        checkEntries(move.next);
+    }
+    validatedMoveSets.add(moveSet);
 }

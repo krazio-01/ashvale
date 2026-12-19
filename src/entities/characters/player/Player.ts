@@ -2,7 +2,7 @@ import { Vector3 } from "three";
 import type { Camera, Vector3Tuple } from "three";
 import { PHYSICS } from "@/constants/physics";
 import type { ICapsuleSource, IMotorSpec } from "@/types/physics";
-import { CombatCharacter } from "@/entities/characters/CombatCharacter";
+import { CombatCharacter } from "@/entities/characters/combatCharacter/CombatCharacter";
 import {
     finisherKindFor,
     isBehind,
@@ -32,6 +32,7 @@ import {
     KILL_CAMERA,
     DODGE,
     PLAYER_MOTOR_TUNING,
+    PLAYER_MOVEMENT,
 } from "@/constants/player";
 import { PLAYER_ASSETS } from "@/constants/characters";
 import {
@@ -50,30 +51,40 @@ import {
     PLAYER_MOVES,
 } from "@/systems/combat/moveSets/playerMoves";
 import { cycleTarget, selectTarget } from "@/systems/combat/TargetSelector";
-import { FootstepNoise } from "@/entities/characters/player/FootstepNoise";
-import type { FootstepGait } from "@/entities/characters/player/FootstepNoise";
+import { Footsteps } from "@/entities/characters/player/Footsteps";
+import type { FootstepGait } from "@/entities/characters/player/Footsteps";
 import { chooseKillCamShot, PlayerCamera } from "@/entities/characters/player/PlayerCamera";
 import { PlayerInput } from "@/entities/characters/player/PlayerInput";
+import { CombatRegistry } from "@/systems/combat/CombatRegistry";
 import type { IPlayerCommands } from "@/entities/characters/player/PlayerInput";
 import { store } from "@/store/store";
+import type { IHudSlice } from "@/types/ui";
 import {
+    emptyArray,
     shortestAngleBetween,
     horizontalDirection,
     horizontalDistance,
+    horizontalDistanceSquared,
     yawTowards,
     yawFromDirection,
     forwardFromYaw,
+    leapLaunch,
+    leapTravel,
 } from "@/lib/helpers";
 import type {
     FinisherKind,
     ICombatant,
     IFinisherDefinition,
+    ILeapLaunch,
     IMoveDefinition,
     IParryResult,
     SwingDirection,
 } from "@/types/combat";
+import type { IEffectCueSpec } from "@/types/effects";
 import type { IWorldContext } from "@/types/world";
 import { ERRORS, HUD_TEXT } from "@/constants/strings";
+import { metresToUnits, GRAVITY_MAGNITUDE } from "@/constants/world";
+import { EFFECT_CUES } from "@/constants/effects";
 
 export class Player extends CombatCharacter implements ICapsuleSource {
     private static readonly PLAYER_MOTOR: IMotorSpec = {
@@ -83,8 +94,8 @@ export class Player extends CombatCharacter implements ICapsuleSource {
         pushesDynamicBodies: true,
     };
 
-    private static clearHudTarget(): void {
-        store.getState().hud.setTarget(false, "", 0, 0);
+    private static clearHudTarget(hud: IHudSlice): void {
+        hud.setTarget(false, "", 0, 0);
     }
 
     private static readonly cameraForward = new Vector3();
@@ -97,16 +108,44 @@ export class Player extends CombatCharacter implements ICapsuleSource {
 
     private static readonly approachDirection = new Vector3();
 
+    private static readonly facingForward = new Vector3();
+
     private static readonly mouseDelta = { x: 0, y: 0 };
 
     private static readonly opponents: ICombatant[] = [];
 
+    private static readonly takedownOpponents: ICombatant[] = [];
+
+    private static readonly nearbyOpponents: ICombatant[] = [];
+
+    private static readonly LOCK_BREAK_RANGE_SQUARED = TARGETING.lockBreakRange ** 2;
+
+    private static readonly GAP_CLOSE_DISTANCE_SQUARED = TARGETING.gapCloseMinDistance ** 2;
+
+    private static readonly AIR_TAKEDOWN_RADIUS = FINISHER_RULES.airTakedownReach * Math.SQRT2;
+
+    private static readonly leapOrigin = new Vector3();
+
+    private static readonly leapDirection = new Vector3();
+
+    private static readonly leapStep = new Vector3();
+
+    private static readonly leapStart = new Vector3();
+
+    private static readonly scratchLeap: ILeapLaunch = {
+        riseSpeed: 0,
+        groundSpeed: 0,
+        airSeconds: 0,
+    };
+
     private readonly input = new PlayerInput();
     private readonly followCamera: PlayerCamera;
     private readonly finisherSequence: FinisherSequence;
-    private readonly footsteps: FootstepNoise;
+    private readonly footsteps: Footsteps;
     private readonly spawnPoint = new Vector3();
-    private readonly spawnYaw: number;
+    private spawnYaw: number;
+    private readonly safeGround = new Vector3();
+    private safeGroundYaw: number;
     private readonly unsubscribers: (() => void)[] = [];
     private lockTarget: ICombatant | null = null;
     private finisherCandidate: CombatCharacter | null = null;
@@ -128,11 +167,13 @@ export class Player extends CombatCharacter implements ICapsuleSource {
         spawnYaw: number
     ) {
         const model = context.assetLibrary.getSkinnedModel(PLAYER_ASSETS.modelPath);
-        if (!model) throw new Error(ERRORS.modelNotLoaded("character", PLAYER_ASSETS.modelPath));
+        if (!model)
+            throw new Error(ERRORS.assetNotLoaded("character model", PLAYER_ASSETS.modelPath));
 
         super({
             id: "player",
             team: "player",
+            rank: "ordinary",
             context,
             model,
             motor: Player.PLAYER_MOTOR,
@@ -154,16 +195,15 @@ export class Player extends CombatCharacter implements ICapsuleSource {
 
         this.spawnPoint.fromArray(spawnPosition);
         this.spawnYaw = spawnYaw;
+        this.safeGround.copy(this.spawnPoint);
+        this.safeGroundYaw = spawnYaw;
         this.equipWeapon(PLAYER_STARTING_WEAPON);
         this.proceduralRig.attachCapsule(PHYSICS.capsuleSlots.carriedWeapon, this);
-        this.followCamera = new PlayerCamera(
-            camera,
-            context.physicsWorld,
-            this.motor.collider,
-            spawnYaw + Math.PI
-        );
+        this.followCamera = new PlayerCamera(camera, context.physicsWorld, spawnYaw + Math.PI);
         this.finisherSequence = new FinisherSequence(context);
-        this.footsteps = new FootstepNoise(context.events);
+        this.footsteps = new Footsteps(context.events, this.modelInstance, (strength, point) =>
+            this.emitCue("footstep", strength, point)
+        );
         this.subscribeToCombatEvents();
         this.publishVitals();
         store.getState().hud.setHudValue("isPlayerAlive", true);
@@ -182,7 +222,7 @@ export class Player extends CombatCharacter implements ICapsuleSource {
     }
 
     update(deltaSeconds: number, interpolationAlpha: number): void {
-        this.context.combatRegistry.detailCentre.copy(this.position);
+        this.context.combatRegistry.beginFrame(this.position);
         this.applyMouseLook();
         super.update(deltaSeconds, interpolationAlpha);
         this.trackKillCam();
@@ -202,22 +242,62 @@ export class Player extends CombatCharacter implements ICapsuleSource {
         this.finisherSequence.abort();
         for (const unsubscribe of this.unsubscribers) unsubscribe();
         this.input.dispose();
-        store.getState().hud.setHudValue("prompt", null);
-        Player.clearHudTarget();
+        const hud = store.getState().hud;
+        hud.offerPrompt("finisher", null);
+        hud.offerPrompt("jump", null);
+        hud.setHudValue("isFadedOut", false);
+        Player.clearHudTarget(hud);
         super.dispose();
+    }
+
+    override fixedUpdate(fixedTimestep: number): void {
+        super.fixedUpdate(fixedTimestep);
+        this.rememberSafeGround();
+        store
+            .getState()
+            .hud.offerPrompt("jump", this.moveStateMachine.preview("jump")?.prompt ?? null);
+        if (this.motor.isCollidable) this.probeTraversalContacts();
+    }
+
+    private rememberSafeGround(): void {
+        if (
+            !this.motor.isGrounded ||
+            this.isDead ||
+            !this.context.hazards.isClear(this.position, PLAYER.safeGroundClearance)
+        )
+            return;
+        this.safeGround.copy(this.position);
+        this.safeGroundYaw = this.facingYaw;
+    }
+
+    private probeTraversalContacts(): void {
+        const { mantle, wallKeepReach } = PLAYER_MOVEMENT;
+        const probe = this.motor.isGrounded ? mantle.ground : mantle.air;
+        this.motor.keepWallContact(wallKeepReach);
+        for (const turn of probe.turns) {
+            forwardFromYaw(this.facingYaw + turn, Player.facingForward);
+            if (this.motor.probeLedge(Player.facingForward.x, Player.facingForward.z, probe)) break;
+        }
+        this.isRunnableWallInReach =
+            this.isSprinting && this.motor.probeRunnableWall(PLAYER_MOVEMENT.wallRun.probe);
+        const { plungeFrom } = PLAYER_MOVEMENT.landing;
+        this.isAbovePlungeHeight =
+            !this.motor.isGrounded && this.motor.verticalClearance(plungeFrom, -1) >= plungeFrom;
     }
 
     protected decideActions(deltaSeconds: number): void {
         const commands = this.input.read();
-        this.finisherWindows.tick(deltaSeconds);
+        if (!this.moveStateMachine.activeMove) this.finisherWindows.tick(deltaSeconds);
         if (commands.finisher) this.finisherWindows.press();
+        if (commands.interact) this.context.events.emit("interactRequested", { actor: this });
 
         this.computeCameraBasis();
         this.updateLock(commands);
         this.computeMovement(commands, deltaSeconds);
         this.handleCrouchPress(commands.crouchPressed);
         if (commands.jump) this.moveStateMachine.queue("jump");
-        this.footsteps.tick(deltaSeconds, this.footstepGait(), this.position);
+        this.footsteps.tick(deltaSeconds, this.footstepGait(), this.feetElevation);
+        this.context.effects.grassTrail.follow(this.position.x, this.position.z);
         this.updateFinisherPrompt();
         this.queueCombatActions(commands);
         this.tryCounterKillAfterDeflect();
@@ -228,7 +308,7 @@ export class Player extends CombatCharacter implements ICapsuleSource {
         if (!pressed) return;
 
         if (this.isSprinting) {
-            if (this.isLowObstacleAhead(PLAYER.slidePoseReach)) return;
+            if (this.kinematics.isLowObstacleAhead(PLAYER.slidePoseReach, this.facingYaw)) return;
             this.dodgeYaw = this.facingYaw;
             this.moveStateMachine.queue("slide");
         } else if (this.moveStateMachine.state === "locomotion")
@@ -290,6 +370,11 @@ export class Player extends CombatCharacter implements ICapsuleSource {
         this.followCamera.resetPivot();
     }
 
+    moveSpawn(position: Vector3Tuple): void {
+        this.spawnPoint.fromArray(position);
+        this.safeGround.fromArray(position);
+    }
+
     protected tickFinisher(deltaSeconds: number): void {
         this.input.discardPresses();
         this.publishVitals();
@@ -303,23 +388,34 @@ export class Player extends CombatCharacter implements ICapsuleSource {
         this.lockTarget = null;
         this.followCamera.setLockPoint(null);
         this.followCamera.endKillCam();
-        store.getState().hud.setHudValue("prompt", null);
+        store.getState().hud.offerPrompt("finisher", null);
         store.getState().hud.setHudValue("isPlayerAlive", false);
+        store.getState().hud.setHudValue("isFadedOut", this.diedFalling);
     }
 
     protected onDeadTick(elapsed: number, holdSeconds: number): void {
         this.input.discardPresses();
-        if (elapsed < holdSeconds + COMBAT_TIMING.respawnDelaySeconds) return;
+        const respawnDelay = this.diedFalling
+            ? COMBAT_TIMING.fallRespawnDelaySeconds
+            : COMBAT_TIMING.respawnDelaySeconds;
+        if (elapsed < holdSeconds + respawnDelay) return;
+        this.completeRespawn();
+    }
 
+    private completeRespawn(): void {
         this.vitals.restore();
         this.isCrouching = false;
         this.moveStateMachine.revive();
         this.motor.enableCollision();
-        this.placeAt(this.spawnPoint, this.spawnYaw);
+        if (this.diedFalling) this.placeAt(this.safeGround, this.safeGroundYaw);
+        else this.placeAt(this.spawnPoint, this.spawnYaw);
+        this.emitCue("respawn", 1);
+        this.diedFalling = false;
         this.animator.returnToLocomotion(COMBAT_TIMING.locomotionReturnFade);
-        this.freezeBonePhysics(PHYSICS.restart.holdSeconds);
+        this.proceduralRig.freezePhysics(PHYSICS.restart.holdSeconds);
         this.publishVitals();
         store.getState().hud.setHudValue("isPlayerAlive", true);
+        store.getState().hud.setHudValue("isFadedOut", false);
     }
 
     private subscribeToCombatEvents(): void {
@@ -330,6 +426,8 @@ export class Player extends CombatCharacter implements ICapsuleSource {
                 if (event.attacker === this) {
                     this.followCamera.addShake(CAMERA_SHAKE.shakeByImpact[event.impact]);
                     if (event.impact !== "light") this.followCamera.punchFov();
+                    if (event.impact === "finisher")
+                        this.context.timeDilation.requestSlowMotion(SLOW_MOTION.finisherImpact);
                 }
                 if (event.defender === this)
                     this.followCamera.addShake(CAMERA_SHAKE.shakeByImpact[event.impact] * 1.3);
@@ -347,6 +445,21 @@ export class Player extends CombatCharacter implements ICapsuleSource {
             events.on("killed", (event) => {
                 if (event.killer !== this) return;
                 this.finisherWindows.openChainKillWindow();
+            }),
+            events.on("effectCue", ({ cue, point, strength }) => {
+                const spec: IEffectCueSpec = EFFECT_CUES[cue];
+                if (!spec.shake) return;
+                const reach = metresToUnits(spec.shake.reachMetres);
+                const distanceSquared = this.sceneObject.position.distanceToSquared(point);
+                if (distanceSquared >= reach * reach) return;
+                const falloff = 1 - Math.sqrt(distanceSquared) / reach;
+                this.followCamera.addShake(spec.shake.amount * strength * falloff);
+            }),
+            events.on("shrineRested", ({ restPoint, restYaw }) => {
+                this.spawnPoint.copy(restPoint);
+                this.spawnYaw = restYaw;
+                this.vitals.restore();
+                this.publishVitals();
             })
         );
     }
@@ -394,8 +507,10 @@ export class Player extends CombatCharacter implements ICapsuleSource {
         this.isLockedTargetFar =
             this.facesTarget &&
             this.lockTarget !== null &&
-            horizontalDistance(this.sceneObject.position, this.lockTarget.sceneObject.position) >
-                TARGETING.gapCloseMinDistance;
+            horizontalDistanceSquared(
+                this.sceneObject.position,
+                this.lockTarget.sceneObject.position
+            ) > Player.GAP_CLOSE_DISTANCE_SQUARED;
 
         this.desiredVelocity.copy(Player.moveDirection).multiplyScalar(this.locomotionSpeed());
         this.locomotionOverride =
@@ -422,8 +537,8 @@ export class Player extends CombatCharacter implements ICapsuleSource {
         if (current?.isDead) this.lockTarget = this.acquireLockTarget();
         else if (
             current &&
-            horizontalDistance(this.sceneObject.position, current.sceneObject.position) >
-                TARGETING.lockBreakRange
+            horizontalDistanceSquared(this.sceneObject.position, current.sceneObject.position) >
+                Player.LOCK_BREAK_RANGE_SQUARED
         )
             this.lockTarget = null;
 
@@ -446,13 +561,18 @@ export class Player extends CombatCharacter implements ICapsuleSource {
     }
 
     private acquireLockTarget(): ICombatant | null {
-        return selectTarget(
-            this.sceneObject.position,
-            Player.cameraForward,
-            this.opponentsWithin(TARGETING.lockRange, Player.opponents),
-            TARGETING.lockRange,
-            TARGETING.lockMinDot
-        );
+        this.opponentsWithin(TARGETING.lockRange, Player.opponents);
+        for (const minDot of TARGETING.lockConeDots) {
+            const target = selectTarget(
+                this.sceneObject.position,
+                Player.cameraForward,
+                Player.opponents,
+                TARGETING.lockRange,
+                minDot
+            );
+            if (target) return target;
+        }
+        return null;
     }
 
     private queueCombatActions(commands: IPlayerCommands): void {
@@ -476,29 +596,29 @@ export class Player extends CombatCharacter implements ICapsuleSource {
             this.moveStateMachine.queue("heavy");
         }
 
-        if (commands.dodge) {
-            this.dodgeYaw = this.facingYaw;
-            this.dodgeSide = null;
-            if (this.hasDirectionalInput) {
-                const referenceYaw = this.facesTarget
-                    ? this.facingYaw
-                    : yawFromDirection(Player.cameraForward.x, Player.cameraForward.z);
-                const inputOffset = shortestAngleBetween(
-                    referenceYaw,
-                    yawFromDirection(Player.moveDirection.x, Player.moveDirection.z)
-                );
-                const isSideways =
-                    Math.abs(inputOffset) >= DODGE.minSideAngle &&
-                    Math.abs(inputOffset) <= DODGE.maxSideAngle;
-                if (isSideways) {
-                    this.dodgeSide = inputOffset > 0 ? "left" : "right";
-                    this.dodgeYaw = referenceYaw;
-                }
-            }
-            this.moveStateMachine.queue("dodge");
-        }
-
+        if (commands.dodge) this.queueDodge();
         if (commands.parry) this.moveStateMachine.queue("parry");
+    }
+
+    private queueDodge(): void {
+        this.dodgeYaw = this.facingYaw;
+        this.dodgeSide = null;
+        if (this.hasDirectionalInput) {
+            const referenceYaw = this.facesTarget
+                ? this.facingYaw
+                : yawFromDirection(Player.cameraForward.x, Player.cameraForward.z);
+            const inputOffset = shortestAngleBetween(
+                referenceYaw,
+                yawFromDirection(Player.moveDirection.x, Player.moveDirection.z)
+            );
+            const angle = Math.abs(inputOffset);
+            const isSideways = angle >= DODGE.minSideAngle && angle <= DODGE.maxSideAngle;
+            if (isSideways) {
+                this.dodgeSide = inputOffset > 0 ? "left" : "right";
+                this.dodgeYaw = referenceYaw;
+            }
+        }
+        this.moveStateMachine.queue("dodge");
     }
 
     private pickAttackTarget(): void {
@@ -526,12 +646,28 @@ export class Player extends CombatCharacter implements ICapsuleSource {
 
         store
             .getState()
-            .hud.setHudValue(
-                "prompt",
+            .hud.offerPrompt(
+                "finisher",
                 this.finisherCandidateKind
                     ? HUD_TEXT.finisherPrompts[this.finisherCandidateKind]
                     : null
             );
+    }
+
+    private preferredFinisherTarget(position: Vector3, radius: number): ICombatant | null {
+        const { lockTarget } = this;
+        if (lockTarget && Player.opponents.includes(lockTarget)) return lockTarget;
+
+        let widestRadius = 0;
+        for (const opponent of Player.opponents)
+            widestRadius = Math.max(widestRadius, opponent.bodyRadius);
+        return selectTarget(
+            position,
+            this.intentFacing(),
+            Player.opponents,
+            radius + widestRadius,
+            0
+        );
     }
 
     private findFinisherCandidate(): void {
@@ -540,22 +676,22 @@ export class Player extends CombatCharacter implements ICapsuleSource {
             ? FINISHER_RULES.chainKillReach
             : Math.max(FINISHER_RULES.executionReach, FINISHER_RULES.backstabReach);
         const position = this.sceneObject.position;
-        this.opponentsWithin(reach + this.bodyRadius, Player.opponents);
-        let widestRadius = 0;
-        for (const opponent of Player.opponents)
-            widestRadius = Math.max(widestRadius, opponent.bodyRadius);
-
-        const candidate =
-            this.lockTarget && Player.opponents.includes(this.lockTarget)
-                ? this.lockTarget
-                : selectTarget(
-                      position,
-                      this.intentFacing(),
-                      Player.opponents,
-                      reach + this.bodyRadius + widestRadius,
-                      0
-                  );
-
+        const finisherRadius = reach + this.bodyRadius;
+        if (this.motor.isGrounded) {
+            const nearby = this.opponentsWithin(
+                Math.max(finisherRadius, Player.AIR_TAKEDOWN_RADIUS),
+                Player.nearbyOpponents
+            );
+            CombatRegistry.collectLivingWithin(
+                nearby,
+                position,
+                Player.AIR_TAKEDOWN_RADIUS,
+                Player.opponents
+            );
+            if (this.findAirTakedownCandidate()) return;
+            CombatRegistry.collectLivingWithin(nearby, position, finisherRadius, Player.opponents);
+        } else this.opponentsWithin(finisherRadius, Player.opponents);
+        const candidate = this.preferredFinisherTarget(position, finisherRadius);
         if (!(candidate instanceof CombatCharacter)) return;
 
         const victimPosition = candidate.sceneObject.position;
@@ -577,6 +713,90 @@ export class Player extends CombatCharacter implements ICapsuleSource {
         this.finisherCandidateKind = kind;
     }
 
+    private findAirTakedownCandidate(): boolean {
+        const { airTakedownReach, airTakedownMinFacingDot } = FINISHER_RULES;
+        const feet = this.motor.feetElevation;
+        const below = Player.takedownOpponents;
+        emptyArray(below);
+        for (const opponent of Player.opponents)
+            if (
+                opponent instanceof CombatCharacter &&
+                opponent.rank !== "boss" &&
+                feet - opponent.feetElevation >= PLAYER_MOVEMENT.landing.plungeFrom
+            )
+                below.push(opponent);
+
+        let apexClearance = Number.NaN;
+        while (below.length > 0) {
+            const candidate = selectTarget(
+                this.sceneObject.position,
+                this.intentFacing(),
+                below,
+                airTakedownReach,
+                airTakedownMinFacingDot
+            );
+            if (!(candidate instanceof CombatCharacter)) return false;
+            if (Number.isNaN(apexClearance))
+                apexClearance = this.motor.verticalClearance(
+                    PLAYER_MOVEMENT.plunge.leapApexRise,
+                    1
+                );
+            if (this.hasClearLeapTo(candidate, apexClearance)) {
+                this.finisherCandidate = candidate;
+                this.finisherCandidateKind = "airTakedown";
+                return true;
+            }
+            below.splice(below.indexOf(candidate), 1);
+        }
+        return false;
+    }
+
+    private hasClearLeapTo(victim: CombatCharacter, apexClearance: number): boolean {
+        const { leapApexRise, leapArcSamples } = PLAYER_MOVEMENT.plunge;
+        const own = Player.leapStart.copy(this.sceneObject.position);
+        const direction = Player.leapDirection;
+        const distance = horizontalDirection(own, victim.sceneObject.position, direction);
+        const gravity = GRAVITY_MAGNITUDE;
+        const launch = leapLaunch(
+            leapApexRise,
+            apexClearance,
+            this.motor.feetElevation - victim.feetElevation,
+            leapTravel(distance, this.bodyRadius, victim.bodyRadius),
+            gravity,
+            Player.scratchLeap
+        );
+        const floor =
+            victim.feetElevation + PLAYER_MOVEMENT.mantle.ground.minimum + PLAYER.height / 2;
+        const previous = Player.leapOrigin.copy(own);
+        const step = Player.leapStep;
+        const velocityX = direction.x * launch.groundSpeed;
+        const velocityZ = direction.z * launch.groundSpeed;
+        for (let sample = 1; sample <= leapArcSamples; sample += 1) {
+            const seconds = (launch.airSeconds * sample) / leapArcSamples;
+            step.set(
+                own.x + velocityX * seconds,
+                own.y + launch.riseSpeed * seconds - (gravity * seconds * seconds) / 2,
+                own.z + velocityZ * seconds
+            ).sub(previous);
+            const length = step.length();
+            if (length < COMBAT_MOVEMENT.minimumPlanarLength) continue;
+
+            step.divideScalar(length);
+            const travel = this.motor.bodyTravelAlong(previous, step, length);
+            if (travel !== null) return previous.y + step.y * travel <= floor;
+            previous.addScaledVector(step, length);
+        }
+        return true;
+    }
+
+    private startAirTakedown(victim: CombatCharacter): boolean {
+        this.target = victim;
+        if (!this.moveStateMachine.startMove("air_takedown")) return false;
+
+        this.finisherWindows.reset();
+        return true;
+    }
+
     private tryFinisher(): boolean {
         const victim = this.finisherCandidate;
         const kind = this.finisherCandidateKind;
@@ -591,6 +811,8 @@ export class Player extends CombatCharacter implements ICapsuleSource {
     }
 
     private startFinisher(victim: CombatCharacter, kind: FinisherKind): boolean {
+        if (kind === "airTakedown") return this.startAirTakedown(victim);
+
         const finisher = selectFinisher(FINISHERS, kind, this.lastFinisherId, Math.random);
         if (!finisher || !this.hasClearApproach(victim, finisher)) return false;
         if (!this.finisherSequence.start(this, victim, finisher)) return false;
@@ -653,7 +875,7 @@ export class Player extends CombatCharacter implements ICapsuleSource {
             finisherCentreDistance(finisher.distance, this.bodyRadius, victim.bodyRadius);
         if (travel <= 0 || distance < COMBAT_MOVEMENT.minimumPlanarLength) return true;
 
-        return !this.motor.isObstacleAhead(
+        return !this.isObstacleAhead(
             Player.approachDirection.x,
             Player.approachDirection.z,
             travel
@@ -661,26 +883,25 @@ export class Player extends CombatCharacter implements ICapsuleSource {
     }
 
     private publishVitals(): void {
-        store.getState().hud.setMeter("health", this.vitals.health, this.vitals.spec.maxHealth);
-        store.getState().hud.setMeter("stamina", this.vitals.stamina, this.vitals.spec.maxStamina);
-        store.getState().hud.setMeter("focus", this.vitals.focus, this.vitals.spec.maxFocus);
+        const hud = store.getState().hud;
+        hud.setMeter("health", this.vitals.health, this.vitals.spec.maxHealth);
+        hud.setMeter("stamina", this.vitals.stamina, this.vitals.spec.maxStamina);
+        hud.setMeter("focus", this.vitals.focus, this.vitals.spec.maxFocus);
 
         const shown = this.lockTarget ?? this.target;
         if (
             shown instanceof CombatCharacter &&
             !shown.isDead &&
-            horizontalDistance(this.sceneObject.position, shown.sceneObject.position) <
-                TARGETING.lockBreakRange
+            horizontalDistanceSquared(this.sceneObject.position, shown.sceneObject.position) <
+                Player.LOCK_BREAK_RANGE_SQUARED
         )
-            store
-                .getState()
-                .hud.setTarget(
-                    true,
-                    shown.displayName,
-                    shown.healthFraction,
-                    shown.vitals.poiseFraction
-                );
-        else Player.clearHudTarget();
+            hud.setTarget(
+                true,
+                shown.displayName,
+                shown.healthFraction,
+                shown.vitals.poiseFraction
+            );
+        else Player.clearHudTarget(hud);
     }
 
     private intentFacing(): Vector3 {

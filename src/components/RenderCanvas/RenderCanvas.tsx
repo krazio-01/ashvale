@@ -1,25 +1,38 @@
 "use client";
 import type { ReactNode } from "react";
 import { Canvas } from "@react-three/fiber";
-import type { CanvasProps } from "@react-three/fiber";
+import type { CanvasProps, RootState } from "@react-three/fiber";
 import { NoToneMapping } from "three";
-import { POST_PROCESSING } from "@/constants/world";
-import type { IThemeEnvironment } from "@/types/world";
+import { STYLE } from "@/constants/world";
+import { DEV_OVERRIDES_ENABLED } from "@/constants/realm";
+import type { IThemeEnvironment } from "@/types/themes";
 import { useRenderPixelRatio } from "@/hooks/useRenderPixelRatio";
 import { FrameLimiter } from "@/components/FrameLimiter/FrameLimiter";
 import { FrameRateMeter } from "@/components/FrameRateMeter/FrameRateMeter";
-import SkyDome from "@/components/SkyDome";
-import SceneLighting from "@/components/SceneLighting";
+import SkyDome from "@/components/SkyDome/SkyDome";
+import SceneLighting from "@/components/SceneLighting/SceneLighting";
 import PostProcessing from "@/components/PostProcessing/PostProcessing";
-import PerformanceOverlay from "@/components/PerformanceOverlay";
+import PerformanceOverlay from "@/components/PerformanceOverlay/PerformanceOverlay";
+
+const RENDERER_OPTIONS: CanvasProps["gl"] = {
+    antialias: false,
+    toneMapping: NoToneMapping,
+    toneMappingExposure: STYLE.toneMappingExposure,
+};
 
 interface IRenderCanvasProps {
     environment: IThemeEnvironment;
     camera: CanvasProps["camera"];
+    rendersOnlyWhilePlaying?: boolean;
     children: ReactNode;
 }
 
-export function RenderCanvas({ environment, camera, children }: IRenderCanvasProps) {
+export function RenderCanvas({
+    environment,
+    camera,
+    rendersOnlyWhilePlaying = false,
+    children,
+}: IRenderCanvasProps) {
     const pixelRatio = useRenderPixelRatio();
 
     return (
@@ -29,20 +42,21 @@ export function RenderCanvas({ environment, camera, children }: IRenderCanvasPro
                 frameloop="never"
                 dpr={pixelRatio}
                 camera={camera}
-                gl={{
-                    antialias: false,
-                    toneMapping: NoToneMapping,
-                    toneMappingExposure: POST_PROCESSING.exposure,
-                }}
+                gl={RENDERER_OPTIONS}
+                onCreated={configureRenderer}
             >
-                <FrameLimiter />
+                <FrameLimiter rendersOnlyWhilePlaying={rendersOnlyWhilePlaying} />
                 <SkyDome environment={environment} />
                 <SceneLighting environment={environment} />
                 {children}
-                <PostProcessing environment={environment} />
+                <PostProcessing />
                 <PerformanceOverlay />
             </Canvas>
-            <FrameRateMeter />
+            <FrameRateMeter rendersOnlyWhilePlaying={rendersOnlyWhilePlaying} />
         </>
     );
+}
+
+function configureRenderer({ gl }: RootState): void {
+    gl.debug.checkShaderErrors = DEV_OVERRIDES_ENABLED;
 }

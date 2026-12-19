@@ -5,8 +5,7 @@ import type { ICombatEventMap } from "@/events/CombatEvents";
 import { isConnected } from "@/systems/combat/hit/HitResolver";
 import { SweptHitDetector } from "@/systems/combat/hit/SweptHitDetector";
 import { overlapsInterval } from "@/systems/combat/actions/MoveTimeline";
-import { COMBAT_TIMING, FOCUS, HITSTOP, COMBAT_MOVEMENT } from "@/constants/combat";
-import { clamp, horizontalDirection } from "@/lib/helpers";
+import { COMBAT_TIMING, FOCUS, HITSTOP } from "@/constants/combat";
 import type {
     HitShape,
     ICombatant,
@@ -30,93 +29,64 @@ export interface IAttackOwner extends ICombatant {
 }
 
 export class AttackExecutor {
-    private static readonly scratchSegment: ICapsule = {
+    private readonly scratchSegment: ICapsule = {
         start: new Vector3(),
         end: new Vector3(),
         radius: 0,
     };
 
-    private static readonly scratchToTarget = new Vector3();
-
-    private static readonly scratchHitPoint = new Vector3();
+    private readonly scratchHitPoint = new Vector3();
 
     isWeaponStriking = false;
 
     private readonly owner: IAttackOwner;
     private readonly context: CombatServices;
     private readonly sweeps: SweptHitDetector[] = [];
+    private usedSweepCount = 0;
     private readonly hitDefenders: ICombatant[] = [];
     private readonly payload: IHitPayload;
     private readonly hitEvent: ICombatEventMap["hitLanded"];
-    private gapCloseTarget: ICombatant | null = null;
-    private focusPips = 0;
+    private readonly sweptEvent: ICombatEventMap["weaponSwept"];
+    private focusDamageScale = 1;
+    private focusPoiseScale = 1;
 
     constructor(owner: IAttackOwner, context: CombatServices) {
         this.owner = owner;
         this.context = context;
         this.payload = createHitPayload(owner, false);
         this.hitEvent = createHitEvent(owner);
+        this.sweptEvent = { attacker: owner, segment: this.scratchSegment, swingId: 0 };
     }
 
-    begin(move: IMoveDefinition, target: ICombatant | null, focusPips: number): void {
+    begin(move: IMoveDefinition, focusPips: number): void {
         while (this.sweeps.length < move.hits.length) this.sweeps.push(new SweptHitDetector());
-        for (const sweep of this.sweeps) sweep.begin();
+        for (let index = 0; index < this.usedSweepCount; index += 1) this.sweeps[index].begin();
+        this.usedSweepCount = 0;
+        this.sweptEvent.swingId += 1;
 
-        this.focusPips = focusPips;
-        this.gapCloseTarget = move.gapClose && target && !target.isDead ? target : null;
+        this.focusDamageScale = 1 + focusPips * FOCUS.damagePerFocusPoint;
+        this.focusPoiseScale = 1 + focusPips * FOCUS.poisePerFocusPoint;
         this.isWeaponStriking = false;
-    }
-
-    applyGapClose(
-        move: IMoveDefinition,
-        previousProgress: number,
-        progress: number,
-        displacement: Vector3,
-        deltaSeconds: number
-    ): void {
-        const gapClose = move.gapClose;
-        const target = this.gapCloseTarget;
-        if (!gapClose || !target || target.isDead) return;
-
-        const from = Math.max(previousProgress, gapClose.from);
-        const to = Math.min(progress, gapClose.to);
-        if (to <= from) return;
-
-        const centreDistance = horizontalDirection(
-            this.owner.position,
-            target.position,
-            AttackExecutor.scratchToTarget
-        );
-        const gap = centreDistance - target.bodyRadius - this.owner.bodyRadius;
-        if (centreDistance < 1e-6 || gap > gapClose.maxDistance) return;
-
-        const shortfall = gap - gapClose.strikeDistance;
-        const frameShare = (to - from) / (gapClose.to - from);
-        const clipTravelThisFrame = Math.max(0, displacement.dot(AttackExecutor.scratchToTarget));
-        const correction = clamp(
-            shortfall * frameShare - clipTravelThisFrame,
-            -clipTravelThisFrame,
-            COMBAT_MOVEMENT.gapCloseMaxSpeed * deltaSeconds
-        );
-        displacement.addScaledVector(AttackExecutor.scratchToTarget, correction);
     }
 
     checkHitWindows(move: IMoveDefinition, output: IMoveStateOutput): void {
         this.isWeaponStriking = false;
 
-        for (let index = 0; index < move.hits.length; index += 1) {
-            const window = move.hits[index];
-            const sweep = this.sweeps[index];
-            if (!sweep || !overlapsInterval(window, output.previousProgress, output.progress))
-                continue;
+        const windows = move.hits;
+        const windowCount = Math.min(windows.length, this.sweeps.length);
+        for (let index = 0; index < windowCount; index += 1) {
+            const window = windows[index];
+            if (!overlapsInterval(window, output.previousProgress, output.progress)) continue;
 
             if (window.shape.kind === "weapon") this.isWeaponStriking = true;
-            if (!this.owner.sampleHitShape(window.shape, AttackExecutor.scratchSegment)) continue;
+            if (!this.owner.sampleHitShape(window.shape, this.scratchSegment)) continue;
+            this.context.events.emit("weaponSwept", this.sweptEvent);
 
-            const count = sweep.sweep(
-                AttackExecutor.scratchSegment.start,
-                AttackExecutor.scratchSegment.end,
-                AttackExecutor.scratchSegment.radius,
+            this.usedSweepCount = Math.max(this.usedSweepCount, index + 1);
+            const count = this.sweeps[index].sweep(
+                this.scratchSegment.start,
+                this.scratchSegment.end,
+                this.scratchSegment.radius,
                 this.owner.team,
                 this.context.combatRegistry,
                 this.hitDefenders
@@ -143,17 +113,15 @@ export class AttackExecutor {
 
         payload.moveId = move.id;
         payload.damage =
-            this.owner.attackPower *
-            window.damageScale *
-            chargeMultiplier *
-            (1 + this.focusPips * FOCUS.damagePerFocusPoint);
-        payload.poiseDamage =
-            window.poiseDamage * chargeMultiplier * (1 + this.focusPips * FOCUS.poisePerFocusPoint);
+            this.owner.attackPower * window.damageScale * chargeMultiplier * this.focusDamageScale;
+        payload.poiseDamage = window.poiseDamage * chargeMultiplier * this.focusPoiseScale;
         payload.impact = window.impact;
         payload.knockback = window.knockback;
         payload.parryable = window.parryable;
         payload.dodgeOnly = window.dodgeOnly;
         payload.swing = window.swing;
+        payload.forcesStagger = window.forcesStagger;
+        payload.nonLethalTo = window.nonLethalTo;
         payload.origin.copy(this.owner.position);
 
         const outcome = defender.receiveHit(payload);
@@ -169,8 +137,8 @@ export class AttackExecutor {
         this.context.timeDilation.hitstop(this.owner, hitstopFrames.attacker);
         this.context.timeDilation.hitstop(defender, hitstopFrames.defender);
 
-        AttackExecutor.scratchHitPoint
-            .copy(AttackExecutor.scratchSegment.end)
+        this.scratchHitPoint
+            .copy(this.scratchSegment.end)
             .lerp(defender.sceneObject.position, 0.35);
         emitHitLanded(
             this.context.events,
@@ -178,7 +146,7 @@ export class AttackExecutor {
             defender,
             outcome,
             window.impact,
-            AttackExecutor.scratchHitPoint
+            this.scratchHitPoint
         );
 
         this.owner.onHitConfirmed(defender, outcome, move);

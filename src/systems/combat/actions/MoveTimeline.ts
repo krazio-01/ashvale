@@ -9,6 +9,11 @@ export function overlapsInterval(window: IMoveWindow, from: number, to: number):
     return window.from <= to && window.to >= from;
 }
 
+export function clipShareAt(move: IMoveDefinition, progress: number): number {
+    const window = move.clipWindow;
+    return window ? window.from + progress * (window.to - window.from) : progress;
+}
+
 export function hasCrossed(mark: number | undefined, previous: number, current: number): boolean {
     return mark !== undefined && previous < mark && current >= mark;
 }
@@ -20,7 +25,7 @@ export function allowsCancel(
     opensEarly: boolean
 ): boolean {
     for (const cancel of move.cancels)
-        if (cancel.into.includes(tag) && (opensEarly ? time <= cancel.to : isWithin(cancel, time)))
+        if ((opensEarly ? time <= cancel.to : isWithin(cancel, time)) && cancel.into.includes(tag))
             return true;
     return false;
 }
@@ -40,10 +45,9 @@ export function firstStrikeAt(move: IMoveDefinition): number | null {
 }
 
 export function attackWarningTime(
-    move: IMoveDefinition,
+    strikeAt: number | null,
     moveSecondsDuringWindup: number
 ): number | null {
-    const strikeAt = firstStrikeAt(move);
     if (strikeAt === null) return null;
     return Math.max(
         0,

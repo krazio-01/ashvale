@@ -1,22 +1,34 @@
-import { metresToUnits, range, vec3 } from "@/lib/helpers";
+import { focalPixelsOf, keysOf, range } from "@/lib/helpers";
+import { vec3 } from "@/lib/meshes";
 import type {
-    GraphicsPresetValues,
+    AntiAliasingQuality,
+    PromptAction,
     IGameSettings,
     IHudVitalDescriptor,
+    IQualityPreset,
     ISettingControlDescriptor,
-    OutlineQuality,
     PresetQuality,
     SettingControlsMap,
     SettingSection,
     ShadowQuality,
 } from "@/types/ui";
 import { HUD_TEXT, OPTION_TEXT, SETTINGS_TEXT } from "@/constants/strings";
-import { ATMOSPHERE, LIGHT } from "@/constants/world";
-import type { IEnvironmentOverrides } from "@/types/world";
+import { ATMOSPHERE, LIGHT, VIEW_DISTANCE, metresToUnits } from "@/constants/world";
+import { CAMERA } from "@/constants/player";
+import type { IEnvironmentOverrides } from "@/types/themes";
+import type { IChapterLook } from "@/themes/Themes";
 
-export const PALETTE = {
+const PALETTE = {
     ember: "#ff7a3c",
     gold: "#d4af37",
+};
+
+export const FRAME_RATE_METER = {
+    strugglingBelow: 30,
+    smoothFrom: 55,
+    sampleWindowMs: 500,
+    startingFps: 60,
+    maxPendingGpuQueries: 4,
 };
 
 export const HUD = {
@@ -36,6 +48,7 @@ export const HUD = {
     alertMarkerLift: 0.62,
     alertFlashSeconds: 1.6,
     styleRoundingSteps: 1000,
+    promptPriority: { finisher: 2, interact: 1, jump: 0 } satisfies Record<PromptAction, number>,
 };
 
 export const HUD_VITALS: IHudVitalDescriptor[] = [
@@ -117,6 +130,8 @@ export const LANDING_FIREFLIES = {
     size: 0.1,
 };
 
+export const LANDING_LOOK: IChapterLook = { themeId: "woodland", seasonId: "summer" };
+
 export const LANDING_ENVIRONMENT: IEnvironmentOverrides = {
     sky: {
         zenith: "#0a0e1c",
@@ -130,18 +145,21 @@ export const LANDING_ENVIRONMENT: IEnvironmentOverrides = {
         sunSize: 0.03,
         glowFalloff: 28,
         hazeStrength: 3.4,
+        cloudCover: 0,
     },
     lighting: {
         sunLightColor: "#d8e2ff",
-        sunLightIntensity: 1.1,
-        rimColor: PALETTE.ember,
-        rimIntensity: 0.6,
-        hemisphereSkyColor: "#4b5a8c",
-        hemisphereGroundColor: "#14152a",
-        hemisphereIntensity: 0.6,
+        sunLightIntensity: 2.8,
+        rim: { color: PALETTE.ember, intensity: 1.2 },
+        sunToFill: 1.75,
     },
-    fogDensity: 0.0022,
-    outlineColor: "#0a0c16",
+    atmosphere: {
+        density: 0.0011,
+        heightFalloff: 0.006,
+        base: 0,
+        sunColor: "#2b3a66",
+        sunStrength: 0.4,
+    },
 };
 
 export const LANDING_MOUNTAINS = {
@@ -218,183 +236,264 @@ export const LANDING_CAMERA = {
     diveSwoopSpeed: 0.09,
 };
 
-export const GRAPHICS_PRESET_KEYS = [
-    "shadows",
-    "bloom",
-    "antiAliasing",
-    "outlines",
-    "atmosphere",
-] as const satisfies readonly (keyof GraphicsPresetValues)[];
-
-export const QUALITY_PRESETS: Record<PresetQuality, GraphicsPresetValues> = {
+export const QUALITY_PRESETS: Record<PresetQuality, IQualityPreset> = {
     low: {
-        shadows: "off",
-        bloom: false,
-        antiAliasing: "off",
-        outlines: "off",
-        atmosphere: false,
+        graphics: {
+            shadows: "off",
+            bloom: false,
+            antiAliasing: "off",
+            resolutionScale: 1,
+        },
+        world: {
+            lookTier: "low",
+            maximumPixelRatio: 1,
+            colliderLimit: 700,
+            farTreeDistance: 450,
+            groundCoverReach: 0.75,
+            groundCoverSpacing: 1.45,
+            specular: false,
+            shadowRange: metresToUnits(20),
+            effectsScale: 0.35,
+            grassTrailSide: 256,
+            enemyDrawDistance: metresToUnits(70),
+            clothStepStride: 2,
+            lodErrorScale: 3,
+        },
     },
     medium: {
-        shadows: "low",
-        bloom: true,
-        antiAliasing: "smaa",
-        outlines: "low",
-        atmosphere: true,
+        graphics: {
+            shadows: "low",
+            bloom: true,
+            antiAliasing: "smaa",
+            resolutionScale: 1,
+        },
+        world: {
+            lookTier: "medium",
+            maximumPixelRatio: 1,
+            colliderLimit: 900,
+            farTreeDistance: 550,
+            groundCoverReach: 0.85,
+            groundCoverSpacing: 1.25,
+            specular: true,
+            shadowRange: metresToUnits(25),
+            effectsScale: 0.6,
+            grassTrailSide: 256,
+            enemyDrawDistance: metresToUnits(90),
+            clothStepStride: 1,
+            lodErrorScale: 2,
+        },
     },
     high: {
-        shadows: "medium",
-        bloom: true,
-        antiAliasing: "smaa",
-        outlines: "high",
-        atmosphere: true,
+        graphics: {
+            shadows: "medium",
+            bloom: true,
+            antiAliasing: "smaa",
+            resolutionScale: 1,
+        },
+        world: {
+            lookTier: "high",
+            maximumPixelRatio: 1.5,
+            colliderLimit: 1200,
+            farTreeDistance: 650,
+            groundCoverReach: 0.92,
+            groundCoverSpacing: 1.15,
+            specular: true,
+            shadowRange: metresToUnits(30),
+            effectsScale: 0.85,
+            grassTrailSide: 384,
+            enemyDrawDistance: metresToUnits(110),
+            clothStepStride: 1,
+            lodErrorScale: 2,
+        },
     },
     ultra: {
-        shadows: "high",
-        bloom: true,
-        antiAliasing: "smaa",
-        outlines: "high",
-        atmosphere: true,
+        graphics: {
+            shadows: "high",
+            bloom: true,
+            antiAliasing: "msaa2",
+            resolutionScale: 1,
+        },
+        world: {
+            lookTier: "high",
+            maximumPixelRatio: 1.5,
+            colliderLimit: 1500,
+            farTreeDistance: VIEW_DISTANCE,
+            groundCoverReach: 1,
+            groundCoverSpacing: 1,
+            specular: true,
+            shadowRange: metresToUnits(40),
+            effectsScale: 1,
+            grassTrailSide: 512,
+            enemyDrawDistance: metresToUnits(140),
+            clothStepStride: 1,
+            lodErrorScale: 2,
+        },
     },
+};
+
+export const GRAPHICS_PRESET_KEYS = keysOf(QUALITY_PRESETS.low.graphics);
+
+export const HIGHEST_PIXEL_RATIO = Math.max(
+    ...keysOf(QUALITY_PRESETS).map((tier) => QUALITY_PRESETS[tier].world.maximumPixelRatio)
+);
+
+const LOD_REFERENCE_HEIGHT = 1080;
+
+export const LOD_REFERENCE_FOCAL_PIXELS = focalPixelsOf(
+    LOD_REFERENCE_HEIGHT * HIGHEST_PIXEL_RATIO,
+    CAMERA.fovRange[0]
+);
+
+export const QUALITY_PROBE = {
+    tolerance: 0.03,
+    missMargin: 0.5,
+    missedFramesAllowed: 1,
+    refreshSampleFrames: 20,
+    rampFrames: 30,
+    warmupFrames: 8,
+    warmupLimitSeconds: 5,
+    measuredFrames: 48,
 };
 
 export const SHADOW_MAP_SIZES: Record<ShadowQuality, number> = {
     off: 0,
     low: Math.floor(LIGHT.shadowMapSize / 2),
     medium: LIGHT.shadowMapSize,
-    high: LIGHT.shadowMapSize * 2,
+    high: LIGHT.shadowMapSize * 1.3125,
 };
 
-export const FOLIAGE_OUTLINE_MASK_SCALES: Record<OutlineQuality, number> = {
-    off: 0,
-    low: 0.25,
-    high: 1.0,
-};
+export const ANTI_ALIASING_MODES: Record<AntiAliasingQuality, { samples: number; smaa: boolean }> =
+    {
+        off: { samples: 0, smaa: false },
+        smaa: { samples: 0, smaa: true },
+        msaa2: { samples: 2, smaa: false },
+    };
 
 export const DEFAULT_SETTINGS: IGameSettings = {
     frameRateLimit: 60,
     showFps: false,
-    resolutionScale: 1.0,
 
-    qualityPreset: "high",
-    ...QUALITY_PRESETS.high,
+    autoQuality: true,
+    autoQualityMeasured: false,
+    qualityPreset: "medium",
+    worldTier: "medium",
+    ...QUALITY_PRESETS.medium.graphics,
 
     mouseSensitivity: 1.0,
     invertY: false,
-    fov: 55,
+    fov: CAMERA.fovRange[0],
 };
 
 export const SETTING_CONTROLS: SettingControlsMap = {
     frameRateLimit: {
-        section: "Display",
+        section: "display",
         type: "choice",
         ...SETTINGS_TEXT.frameRateLimit,
         options: ([30, 60, 120] as const).map((value) => ({ label: `${value}`, value })),
     },
     showFps: {
-        section: "Display",
+        section: "display",
         type: "toggle",
         ...SETTINGS_TEXT.showFps,
         onLabel: OPTION_TEXT.shown,
         offLabel: OPTION_TEXT.hidden,
     },
+
+    autoQuality: {
+        section: "graphics",
+        type: "toggle",
+        ...SETTINGS_TEXT.autoQuality,
+        onLabel: OPTION_TEXT.on,
+        offLabel: OPTION_TEXT.off,
+    },
+    qualityPreset: {
+        section: "graphics",
+        type: "choice",
+        ...SETTINGS_TEXT.qualityPreset,
+        options: [
+            ...keysOf(QUALITY_PRESETS).map((tier) => ({ label: OPTION_TEXT[tier], value: tier })),
+            { label: OPTION_TEXT.custom, value: "custom", isDerivedOnly: true },
+        ],
+    },
     resolutionScale: {
-        section: "Display",
+        section: "graphics",
         type: "choice",
         ...SETTINGS_TEXT.resolutionScale,
-        options: ([0.75, 1, 1.25, 1.5] as const).map((value) => ({
+        options: ([0.6, 0.75, 1, 1.25, 1.5] as const).map((value) => ({
             label: `${value * 100}%`,
             value,
         })),
     },
-
-    qualityPreset: {
-        section: "Graphics",
-        type: "choice",
-        ...SETTINGS_TEXT.qualityPreset,
-        options: [
-            { label: OPTION_TEXT.low, value: "low" },
-            { label: OPTION_TEXT.medium, value: "medium" },
-            { label: OPTION_TEXT.high, value: "high" },
-            { label: OPTION_TEXT.ultra, value: "ultra" },
-            { label: OPTION_TEXT.custom, value: "custom" },
-        ],
-    },
     shadows: {
-        section: "Graphics",
+        section: "graphics",
         type: "choice",
         ...SETTINGS_TEXT.shadows,
-        options: [
-            { label: OPTION_TEXT.off, value: "off" },
-            { label: OPTION_TEXT.low, value: "low" },
-            { label: OPTION_TEXT.medium, value: "medium" },
-            { label: OPTION_TEXT.high, value: "high" },
-        ],
+        options: keysOf(SHADOW_MAP_SIZES).map((quality) => ({
+            label: OPTION_TEXT[quality],
+            value: quality,
+        })),
     },
     bloom: {
-        section: "Graphics",
+        section: "graphics",
         type: "toggle",
         ...SETTINGS_TEXT.bloom,
         onLabel: OPTION_TEXT.on,
         offLabel: OPTION_TEXT.off,
     },
     antiAliasing: {
-        section: "Graphics",
+        section: "graphics",
         type: "choice",
         ...SETTINGS_TEXT.antiAliasing,
-        options: [
-            { label: OPTION_TEXT.off, value: "off" },
-            { label: OPTION_TEXT.smaa, value: "smaa" },
-        ],
+        options: keysOf(ANTI_ALIASING_MODES).map((mode) => ({
+            label: OPTION_TEXT[mode],
+            value: mode,
+        })),
     },
-    outlines: {
-        section: "Graphics",
-        type: "choice",
-        ...SETTINGS_TEXT.outlines,
-        options: [
-            { label: OPTION_TEXT.off, value: "off" },
-            { label: OPTION_TEXT.low, value: "low" },
-            { label: OPTION_TEXT.high, value: "high" },
-        ],
-    },
-    atmosphere: {
-        section: "Graphics",
-        type: "toggle",
-        ...SETTINGS_TEXT.atmosphere,
-        onLabel: OPTION_TEXT.on,
-        offLabel: OPTION_TEXT.off,
-    },
-
     mouseSensitivity: {
-        section: "Controls",
+        section: "controls",
         type: "slider",
         ...SETTINGS_TEXT.mouseSensitivity,
         min: 0.2,
         max: 3.0,
         step: 0.1,
-        formatValue: (val: number) => `${val.toFixed(1)}x`,
+        formatValue: OPTION_TEXT.multiplier,
     },
     invertY: {
-        section: "Controls",
+        section: "controls",
         type: "toggle",
         ...SETTINGS_TEXT.invertY,
         onLabel: OPTION_TEXT.inverted,
         offLabel: OPTION_TEXT.normal,
     },
     fov: {
-        section: "Controls",
+        section: "controls",
         type: "slider",
         ...SETTINGS_TEXT.fov,
-        min: 55,
-        max: 80,
+        min: CAMERA.fovRange[0],
+        max: CAMERA.fovRange[1],
         step: 1,
-        formatValue: (val: number) => `${val}°`,
+        formatValue: OPTION_TEXT.degrees,
     },
 };
 
-export const SETTING_SECTIONS: readonly SettingSection[] = ["Display", "Graphics", "Controls"];
+export const SETTING_SECTIONS: readonly SettingSection[] = [
+    "display",
+    "graphics",
+    "controls",
+    "journal",
+];
 
-export function getControlsForSection(section: SettingSection): ISettingControlDescriptor[] {
-    return Object.entries(SETTING_CONTROLS)
-        .filter(([, descriptor]) => descriptor.section === section)
-        .map(([key, descriptor]) => ({ ...descriptor, key }) as ISettingControlDescriptor);
+const CONTROLS_BY_SECTION = new Map<SettingSection, ISettingControlDescriptor[]>();
+for (const [key, descriptor] of Object.entries(SETTING_CONTROLS)) {
+    const controls = CONTROLS_BY_SECTION.get(descriptor.section) ?? [];
+    controls.push({ ...descriptor, key } as ISettingControlDescriptor);
+    CONTROLS_BY_SECTION.set(descriptor.section, controls);
+}
+
+const NO_CONTROLS: readonly ISettingControlDescriptor[] = [];
+
+export function getControlsForSection(
+    section: SettingSection
+): readonly ISettingControlDescriptor[] {
+    return CONTROLS_BY_SECTION.get(section) ?? NO_CONTROLS;
 }

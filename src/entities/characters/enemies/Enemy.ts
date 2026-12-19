@@ -1,6 +1,6 @@
-import { Vector3 } from "three";
-import type { Vector3Tuple } from "three";
-import { CombatCharacter } from "@/entities/characters/CombatCharacter";
+import { Mesh, Vector3 } from "three";
+import type { IUniform, Material, Vector3Tuple } from "three";
+import { CombatCharacter } from "@/entities/characters/combatCharacter/CombatCharacter";
 import { enemyCombatLocomotion, enemyRelaxedLocomotion } from "@/entities/characters/locomotion";
 import { BehaviourSelector } from "@/systems/enemyBehaviour/behaviours/EnemyBehaviour";
 import type { IEnemyCombatBody } from "@/systems/enemyBehaviour/behaviours/EnemyBehaviour";
@@ -13,6 +13,7 @@ import {
 } from "@/systems/enemyBehaviour/behaviours/AmbientBehaviours";
 import { EnemySteering } from "@/systems/enemyBehaviour/EnemySteering";
 import { EnemyPerception } from "@/systems/enemyBehaviour/perception/EnemyPerception";
+import { MaterialOverride } from "@/systems/effects/Effects";
 import type { IEnemyArchetype, AwarenessState, ICombatant, IHitPayload } from "@/types/combat";
 import { IDLE_VARIATION } from "@/constants/characters";
 import { ENEMY_MOVEMENT, SIGHT } from "@/constants/enemies";
@@ -20,11 +21,20 @@ import { COMBAT_MOVEMENT } from "@/constants/combat";
 import { HUD } from "@/constants/ui";
 import { alertMarkerFillFor, alertMarkerKindFor } from "@/world/HudTrackers";
 import type { IAlertMarkerSource } from "@/world/HudTrackers";
-import { horizontalDirection, randomOffset } from "@/lib/helpers";
+import {
+    horizontalDirection,
+    horizontalDistanceSquared,
+    moveTowards,
+    randomOffset,
+} from "@/lib/helpers";
 import type { AlertMarkerKind } from "@/types/ui";
 import type { IWorldContext } from "@/types/world";
+import type { MaterialLibrary } from "@/world/assets/MaterialLibrary";
 import type { IMotorSpec } from "@/types/physics";
+import { TRANSITION } from "@/constants/placement";
 import { ERRORS } from "@/constants/strings";
+import { store } from "@/store/store";
+import { worldTierOf } from "@/store/settingsSlice";
 
 interface IEnemyOptions {
     id: string;
@@ -33,97 +43,131 @@ interface IEnemyOptions {
     spawnPosition: Vector3Tuple;
     spawnYaw: number;
     player: CombatCharacter | null;
-    passive: boolean;
+    wakeZone: { center: Vector3Tuple; radius: number } | null;
+}
+
+interface IEnemyBrain {
+    readonly perception: EnemyPerception;
+    readonly engageBehaviour: EngageBehaviour;
+    readonly behaviourSelector: BehaviourSelector;
+}
+
+interface IEnemyWakeZone {
+    readonly x: number;
+    readonly z: number;
+    readonly radiusSquared: number;
+}
+
+interface IFadePart {
+    readonly materialOverride: MaterialOverride;
+    readonly meshes: readonly Mesh[];
+}
+
+class DrawFade {
+    private readonly fade: IUniform<number> = { value: 0 };
+    private readonly layers: { materialOverride: MaterialOverride; copies: Material[] }[];
+    private isShowing = false;
+
+    constructor(
+        private readonly materialLibrary: MaterialLibrary,
+        parts: readonly IFadePart[]
+    ) {
+        this.layers = parts.map(({ materialOverride, meshes }) => {
+            const copies = meshes.map((mesh) =>
+                materialLibrary.createObjectFadeCopy(mesh.material, this.fade)
+            );
+            materialOverride.reserve(copies);
+            return { materialOverride, copies };
+        });
+    }
+
+    step(deltaSeconds: number, isInRange: boolean): boolean {
+        const target = isInRange ? 1 : 0;
+        const current = this.fade.value;
+        if (current === target) return current > 0;
+
+        const alpha = moveTowards(current, target, deltaSeconds / TRANSITION.fadeSeconds);
+        this.fade.value = alpha;
+        const isFading = alpha > 0 && alpha < 1;
+        if (isFading !== this.isShowing) {
+            for (const { materialOverride, copies } of this.layers) {
+                if (isFading) materialOverride.apply(copies);
+                else materialOverride.release(copies);
+            }
+            this.isShowing = isFading;
+        }
+        return alpha > 0;
+    }
+
+    dispose(): void {
+        for (const { materialOverride, copies } of this.layers) {
+            if (this.isShowing) materialOverride.release(copies);
+            for (const copy of copies) this.materialLibrary.release(copy);
+        }
+        this.isShowing = false;
+    }
 }
 
 export class Enemy extends CombatCharacter implements IEnemyCombatBody, IAlertMarkerSource {
-    private static enemyMotor(archetype: IEnemyArchetype): IMotorSpec {
-        return {
-            height: archetype.height,
-            radius: archetype.radius,
-            ...ENEMY_MOVEMENT.motor,
-            pushesDynamicBodies: false,
-        };
-    }
-
     readonly archetype: IEnemyArchetype;
 
     readonly home: Vector3;
     private readonly player: CombatCharacter | null;
     private readonly steering: EnemySteering;
-    private readonly brain: {
-        perception: EnemyPerception;
-        engageBehaviour: EngageBehaviour;
-        behaviourSelector: BehaviourSelector;
-    } | null;
+    private wakeZone: IEnemyWakeZone | null;
+    private readonly brain: IEnemyBrain | null;
     private hasStoppedDeciding = false;
+    private readonly drawDistanceSquared =
+        worldTierOf(store.getState().settings.values).enemyDrawDistance ** 2;
+    private readonly drawFade: DrawFade;
 
     constructor(options: IEnemyOptions) {
-        const model = options.context.assetLibrary.getSkinnedModel(options.archetype.modelPath);
-        if (!model) throw new Error(ERRORS.modelNotLoaded("enemy", options.archetype.modelPath));
+        const { id, archetype, context, spawnPosition, spawnYaw, player, wakeZone } = options;
+        const model = context.assetLibrary.getSkinnedModel(archetype.modelPath);
+        if (!model) throw new Error(ERRORS.assetNotLoaded("enemy model", archetype.modelPath));
 
         super({
-            id: options.id,
+            id,
             team: "enemy",
-            context: options.context,
+            rank: archetype.rank,
+            context,
             model,
-            motor: Enemy.enemyMotor(options.archetype),
-            vitals: options.archetype.vitals,
-            moveSet: options.archetype.moveSet,
+            motor: Enemy.createMotor(archetype),
+            vitals: archetype.vitals,
+            moveSet: archetype.moveSet,
             freeLocomotion: enemyRelaxedLocomotion(
-                options.archetype.height,
+                archetype.height,
                 IDLE_VARIATION.relaxedDelaySeconds *
                     (1 + randomOffset(Math.random, IDLE_VARIATION.delayJitter))
             ),
-            strafeLocomotion: enemyCombatLocomotion(options.archetype.height),
-            victimRig: options.archetype.victimRig,
+            strafeLocomotion: enemyCombatLocomotion(archetype.height),
+            victimRig: archetype.victimRig,
             turnSmoothing: ENEMY_MOVEMENT.turnSmoothing,
             modelYawOffset: 0,
-            spawnPosition: options.spawnPosition,
-            spawnYaw: options.spawnYaw,
+            spawnPosition,
+            spawnYaw,
             hitEffect: "hitFlash",
         });
 
-        this.archetype = options.archetype;
-        if (options.archetype.weapon) this.equipWeapon(options.archetype.weapon);
-        this.home = new Vector3().fromArray(options.spawnPosition);
-        this.player = options.player;
-        this.steering = new EnemySteering(this, options.context.combatRegistry);
-
-        if (options.passive || !options.player) {
-            this.brain = null;
-            return;
-        }
-
-        const perception = new EnemyPerception(
-            this,
-            options.player,
-            options.context.physicsWorld,
-            this.motor.collider,
-            options.context.events
-        );
-        const awareness = perception.awareness;
-        const random = Math.random;
-        const engageBehaviour = new EngageBehaviour(
-            this,
-            awareness,
-            options.player,
-            random,
-            options.context.attackCoordinator,
-            options.id
-        );
-
-        this.brain = {
-            perception,
-            engageBehaviour,
-            behaviourSelector: new BehaviourSelector({
-                unaware: new PatrolBehaviour(this, awareness, random),
-                suspicious: new InvestigateBehaviour(this, awareness, random),
-                alert: engageBehaviour,
-                searching: new SearchBehaviour(this, awareness, random),
-                returning: new ReturnHomeBehaviour(this, awareness, random),
-            }),
+        this.archetype = archetype;
+        if (archetype.weapon) this.equipWeapon(archetype.weapon);
+        const weaponMeshes: Mesh[] = [];
+        this.weapon?.model.traverse((object) => {
+            if (object instanceof Mesh) weaponMeshes.push(object);
+        });
+        this.drawFade = new DrawFade(context.materialLibrary, [
+            { materialOverride: this.materialOverride, meshes: this.renderMeshes },
+            { materialOverride: new MaterialOverride(weaponMeshes), meshes: weaponMeshes },
+        ]);
+        this.home = new Vector3().fromArray(spawnPosition);
+        this.player = player;
+        this.steering = new EnemySteering(this, context.combatRegistry);
+        this.wakeZone = wakeZone && {
+            x: wakeZone.center[0],
+            z: wakeZone.center[2],
+            radiusSquared: wakeZone.radius ** 2,
         };
+        this.brain = player ? this.createBrain(player, context, id) : null;
     }
 
     get attackPower(): number {
@@ -166,7 +210,7 @@ export class Enemy extends CombatCharacter implements IEnemyCombatBody, IAlertMa
             return distance;
         }
 
-        this.steering.steer(this.desiredVelocity, speed, distance - this.bodyRadius - pointRadius);
+        this.steer(speed, distance - this.bodyRadius - pointRadius);
         return distance;
     }
 
@@ -177,12 +221,12 @@ export class Enemy extends CombatCharacter implements IEnemyCombatBody, IAlertMa
             return;
         }
 
-        this.steering.steer(this.desiredVelocity, speed, Number.POSITIVE_INFINITY);
+        this.steer(speed, Number.POSITIVE_INFINITY);
     }
 
     holdStill(): void {
         this.desiredVelocity.set(0, 0, 0);
-        this.steering.steer(this.desiredVelocity, this.archetype.patrolSpeed, 0);
+        this.steer(this.archetype.patrolSpeed, 0);
     }
 
     setFacingYaw(yaw: number): void {
@@ -203,27 +247,31 @@ export class Enemy extends CombatCharacter implements IEnemyCombatBody, IAlertMa
         return this.moveStateMachine.startMove(moveId);
     }
 
-    isObstacleAhead(directionX: number, directionZ: number, distance: number): boolean {
-        return this.motor.isObstacleAhead(directionX, directionZ, distance);
-    }
-
-    dispose(): void {
-        this.stopDeciding();
-        super.dispose();
+    protected override updateDrawFade(deltaSeconds: number): boolean {
+        const player = this.player;
+        const isInRange =
+            !player ||
+            horizontalDistanceSquared(player.sceneObject.position, this.sceneObject.position) <=
+                this.drawDistanceSquared;
+        return this.drawFade.step(deltaSeconds, isInRange);
     }
 
     protected decideActions(deltaSeconds: number): void {
         this.steering.tick(deltaSeconds);
         const brain = this.brain;
-        if (!brain) return;
+        if (!brain || this.isDormant()) return;
 
         brain.perception.tick(deltaSeconds);
         brain.behaviourSelector.tick(brain.perception.awareness.phase, deltaSeconds);
     }
 
     protected onDamaged(payload: IHitPayload): void {
-        this.brain?.perception.notifyDamaged(payload.origin);
-        if (payload.impact === "light") this.brain?.engageBehaviour.notifyLightHitLanded();
+        this.wakeZone = null;
+        const brain = this.brain;
+        if (!brain) return;
+
+        brain.perception.notifyDamaged(payload.origin);
+        if (payload.impact === "light") brain.engageBehaviour.notifyLightHitLanded();
     }
 
     protected onParrySucceeded(attacker: ICombatant): void {
@@ -235,10 +283,84 @@ export class Enemy extends CombatCharacter implements IEnemyCombatBody, IAlertMa
         this.stopDeciding();
     }
 
+    override dispose(): void {
+        this.stopDeciding();
+        this.drawFade.dispose();
+        super.dispose();
+    }
+
+    private static createMotor(archetype: IEnemyArchetype): IMotorSpec {
+        return {
+            height: archetype.height,
+            radius: archetype.radius,
+            ...ENEMY_MOVEMENT.motor,
+            pushesDynamicBodies: false,
+        };
+    }
+
+    private createBrain(
+        player: CombatCharacter,
+        context: IWorldContext,
+        enemyId: string
+    ): IEnemyBrain {
+        const random = Math.random;
+        const perception = new EnemyPerception(
+            this,
+            player,
+            context.physicsWorld,
+            this.motor.collider,
+            context.events
+        );
+        const awareness = perception.awareness;
+        const engageBehaviour = new EngageBehaviour(
+            this,
+            awareness,
+            player,
+            random,
+            context.attackCoordinator,
+            enemyId
+        );
+
+        return {
+            perception,
+            engageBehaviour,
+            behaviourSelector: new BehaviourSelector({
+                unaware: new PatrolBehaviour(this, awareness, random),
+                suspicious: new InvestigateBehaviour(this, awareness, random),
+                alert: engageBehaviour,
+                searching: new SearchBehaviour(this, awareness, random),
+                returning: new ReturnHomeBehaviour(this, awareness, random),
+            }),
+        };
+    }
+
+    private steer(speed: number, clearance: number): void {
+        this.steering.steer(this.desiredVelocity, speed, clearance);
+    }
+
+    private isDormant(): boolean {
+        const wakeZone = this.wakeZone;
+        if (!wakeZone) return false;
+
+        const player = this.player;
+        if (
+            !player ||
+            horizontalDistanceSquared(player.sceneObject.position, wakeZone) >
+                wakeZone.radiusSquared
+        )
+            return true;
+
+        this.wakeZone = null;
+        return false;
+    }
+
     private stopDeciding(): void {
         if (this.hasStoppedDeciding) return;
         this.hasStoppedDeciding = true;
-        this.brain?.behaviourSelector.stop();
-        this.brain?.perception.dispose();
+        const brain = this.brain;
+        if (!brain) return;
+
+        brain.behaviourSelector.stop();
+        brain.perception.dispose();
     }
 }

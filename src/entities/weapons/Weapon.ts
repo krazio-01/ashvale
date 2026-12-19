@@ -1,7 +1,8 @@
 import { Box3, Euler, Group, Mesh, Object3D, Quaternion, Vector3 } from "three";
 import { BLADE_THICKNESS_SLICES, HAND_GRIP } from "@/constants/combat";
-import { axisVector, degreesToRadians, lerp, measureBladeAxes } from "@/lib/helpers";
-import type { Axis, IBladeAxes } from "@/lib/helpers";
+import { degreesToRadians, lerp } from "@/lib/helpers";
+import { axisVector, measureBladeAxes } from "@/lib/meshes";
+import type { Axis, IBladeAxes } from "@/lib/meshes";
 import { EffectSet } from "@/systems/effects/Effects";
 import type {
     ICapsule,
@@ -13,7 +14,7 @@ import type {
     WeaponMount,
     WeaponDefinition,
 } from "@/types/combat";
-import type { IModelTemplate } from "@/types/world";
+import type { IModelTemplate, IWorldContext } from "@/types/world";
 import { ERRORS } from "@/constants/strings";
 
 interface IMountPose {
@@ -135,7 +136,7 @@ export abstract class Weapon<Spec extends IWeaponSpec = IWeaponSpec> {
 
         const bounds = new Box3().setFromObject(this.model);
         this.axes = measureBladeAxes(bounds);
-        const { size, lengthAxis } = this.axes;
+        const { size, lengthAxis, thicknessAxis } = this.axes;
         const tipAtMaximum = this.axes.tipDirectionSign > 0;
         this.tipCoordinate = tipAtMaximum ? bounds.max[lengthAxis] : bounds.min[lengthAxis];
         this.pommelCoordinate = tipAtMaximum ? bounds.min[lengthAxis] : bounds.max[lengthAxis];
@@ -146,8 +147,8 @@ export abstract class Weapon<Spec extends IWeaponSpec = IWeaponSpec> {
             this.poses.carry = this.buildCarryPose(spec.carry, carryRig.bone);
             this.halfThickness = Weapon.measureBladeHalfThickness(
                 this.model,
-                this.axes.lengthAxis,
-                this.axes.thicknessAxis,
+                lengthAxis,
+                thicknessAxis,
                 this.coordinateAt(spec.guardFraction),
                 this.tipCoordinate
             );
@@ -173,16 +174,13 @@ export abstract class Weapon<Spec extends IWeaponSpec = IWeaponSpec> {
     abstract getStrikeCapsule(segment: ICapsule): boolean;
 
     worldCapsule(pommel: Vector3, tip: Vector3): number {
-        this.model.updateWorldMatrix(true, false);
-        const matrix = this.model.matrixWorld;
-        this.axisPoint(this.pommelCoordinate, pommel).applyMatrix4(matrix);
-        this.axisPoint(this.tipCoordinate, tip).applyMatrix4(matrix);
-        return this.halfThickness * matrix.getMaxScaleOnAxis();
+        this.writeBladeEnds(pommel, tip);
+        return this.halfThickness * this.model.matrixWorld.getMaxScaleOnAxis();
     }
 
     getBladeSegment(pommel: Vector3, tip: Vector3): boolean {
         if (this.mountedOn !== "hand") return false;
-        this.worldCapsule(pommel, tip);
+        this.writeBladeEnds(pommel, tip);
         return true;
     }
 
@@ -200,6 +198,13 @@ export abstract class Weapon<Spec extends IWeaponSpec = IWeaponSpec> {
         out.set(0, 0, 0);
         out[this.axes.lengthAxis] = coordinate;
         return out;
+    }
+
+    private writeBladeEnds(pommel: Vector3, tip: Vector3): void {
+        this.model.updateWorldMatrix(true, false);
+        const matrix = this.model.matrixWorld;
+        this.axisPoint(this.pommelCoordinate, pommel).applyMatrix4(matrix);
+        this.axisPoint(this.tipCoordinate, tip).applyMatrix4(matrix);
     }
 
     private mountScale(boneScale: number): number {
@@ -297,7 +302,7 @@ class MeleeWeapon extends Weapon<IMeleeWeaponSpec> {
         template: IModelTemplate,
         spec: IMeleeWeaponSpec,
         handRig: IHandRig,
-        effectsRoot: Object3D,
+        context: IWorldContext,
         carryRig?: ICarryRig
     ) {
         super(template, spec, handRig, carryRig);
@@ -306,7 +311,8 @@ class MeleeWeapon extends Weapon<IMeleeWeaponSpec> {
         this.axisPoint(this.coordinateAt(spec.guardFraction), this.localGuard);
 
         this.effects = new EffectSet(["slashTrail"], {
-            sceneRoot: effectsRoot,
+            sceneRoot: context.sceneRoot,
+            materialLibrary: context.materialLibrary,
             color: spec.trailColor,
         });
     }
@@ -340,11 +346,11 @@ export function createWeapon(
     definition: WeaponDefinition,
     template: IModelTemplate,
     handRig: IHandRig,
-    effectsRoot: Object3D,
+    context: IWorldContext,
     carryRig?: ICarryRig
 ): Weapon {
     switch (definition.kind) {
         case "melee":
-            return new MeleeWeapon(template, definition, handRig, effectsRoot, carryRig);
+            return new MeleeWeapon(template, definition, handRig, context, carryRig);
     }
 }

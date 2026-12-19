@@ -1,0 +1,405 @@
+{
+  "asset": {
+    "generator": "glTF-Transform v4.5.0",
+    "version": "2.0"
+  },
+  "accessors": [
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 677,
+      "max": [
+        0.38252243399620056,
+        1.840449333190918,
+        0.3339523673057556
+      ],
+      "min": [
+        -0.3825240731239319,
+        0,
+        -0.3339534103870392
+      ],
+      "bufferView": 0,
+      "byteOffset": 0
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 677,
+      "bufferView": 0,
+      "byteOffset": 12
+    },
+    {
+      "type": "VEC2",
+      "componentType": 5126,
+      "count": 677,
+      "bufferView": 0,
+      "byteOffset": 24
+    },
+    {
+      "type": "SCALAR",
+      "componentType": 5123,
+      "count": 2016,
+      "bufferView": 1,
+      "byteOffset": 0
+    },
+    {
+      "type": "SCALAR",
+      "componentType": 5123,
+      "count": 4056,
+      "bufferView": 1,
+      "byteOffset": 4032
+    },
+    {
+      "type": "SCALAR",
+      "componentType": 5123,
+      "count": 1284,
+      "bufferView": 1,
+      "byteOffset": 12144
+    },
+    {
+      "type": "SCALAR",
+      "componentType": 5123,
+      "count": 1572,
+      "bufferView": 1,
+      "byteOffset": 14712
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 1504,
+      "max": [
+        2.252774953842163,
+        0.16986273229122162,
+        2.254225730895996
+      ],
+      "min": [
+        -2.2497785091400146,
+        0,
+        -2.2501797676086426
+      ],
+      "bufferView": 2,
+      "byteOffset": 0
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 1504,
+      "bufferView": 2,
+      "byteOffset": 12
+    },
+    {
+      "type": "VEC2",
+      "componentType": 5126,
+      "count": 1504,
+      "bufferView": 2,
+      "byteOffset": 24
+    },
+    {
+      "type": "SCALAR",
+      "componentType": 5126,
+      "count": 516,
+      "bufferView": 3,
+      "byteOffset": 0
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 516,
+      "max": [
+        2.902247190475464,
+        4.373988628387451,
+        0.06732197105884552
+      ],
+      "min": [
+        -2.902247190475464,
+        0,
+        -0.06732197105884552
+      ],
+      "bufferView": 3,
+      "byteOffset": 4
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 516,
+      "bufferView": 3,
+      "byteOffset": 16
+    },
+    {
+      "type": "VEC2",
+      "componentType": 5126,
+      "count": 516,
+      "bufferView": 3,
+      "byteOffset": 28
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 649,
+      "max": [
+        2.288764238357544,
+        4.522640228271484,
+        0.15708433091640472
+      ],
+      "min": [
+        -2.2887637615203857,
+        0,
+        -0.15708443522453308
+      ],
+      "bufferView": 4,
+      "byteOffset": 0
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 649,
+      "bufferView": 4,
+      "byteOffset": 12
+    },
+    {
+      "type": "VEC2",
+      "componentType": 5126,
+      "count": 649,
+      "bufferView": 4,
+      "byteOffset": 24
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 21664,
+      "byteStride": 32,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 21664,
+      "byteLength": 17856,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 39520,
+      "byteLength": 48128,
+      "byteStride": 32,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 87648,
+      "byteLength": 18576,
+      "byteStride": 36,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 106224,
+      "byteLength": 20768,
+      "byteStride": 32,
+      "target": 34962
+    }
+  ],
+  "samplers": [
+    {
+      "magFilter": 9729,
+      "minFilter": 9987,
+      "wrapS": 10497,
+      "wrapT": 10497
+    }
+  ],
+  "textures": [
+    {
+      "source": 1,
+      "sampler": 0
+    },
+    {
+      "source": 0,
+      "sampler": 0
+    }
+  ],
+  "images": [
+    {
+      "name": "normal",
+      "mimeType": "image/png",
+      "uri": "WoodlandShrine_normal.png"
+    },
+    {
+      "name": "albedo",
+      "mimeType": "image/png",
+      "uri": "WoodlandShrine_baseColor.png"
+    }
+  ],
+  "buffers": [
+    {
+      "uri": "WoodlandShrine.bin",
+      "byteLength": 126992
+    }
+  ],
+  "materials": [
+    {
+      "name": "baked",
+      "doubleSided": true,
+      "pbrMetallicRoughness": {
+        "roughnessFactor": 0.8500000238418579,
+        "metallicFactor": 0,
+        "baseColorTexture": {
+          "index": 0
+        }
+      },
+      "normalTexture": {
+        "index": 1,
+        "scale": 0.30000001192092896
+      }
+    }
+  ],
+  "meshes": [
+    {
+      "name": "lantern",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1,
+            "TEXCOORD_0": 2
+          },
+          "mode": 4,
+          "material": 0,
+          "indices": 3
+        }
+      ]
+    },
+    {
+      "name": "paving",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 7,
+            "NORMAL": 8,
+            "TEXCOORD_0": 9
+          },
+          "mode": 4,
+          "material": 0,
+          "indices": 4
+        }
+      ]
+    },
+    {
+      "name": "prayerFlags",
+      "primitives": [
+        {
+          "attributes": {
+            "_SWAY": 10,
+            "POSITION": 11,
+            "NORMAL": 12,
+            "TEXCOORD_0": 13
+          },
+          "mode": 4,
+          "material": 0,
+          "indices": 5
+        }
+      ]
+    },
+    {
+      "name": "sacredRope",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 14,
+            "NORMAL": 15,
+            "TEXCOORD_0": 16
+          },
+          "mode": 4,
+          "material": 0,
+          "indices": 6
+        }
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "lantern",
+      "extras": {
+        "role": "light",
+        "wallRunnable": false,
+        "sockets": [
+          {
+            "name": "light",
+            "at": [
+              0,
+              1.1797752808988764,
+              -3.2745342018438606e-17
+            ]
+          }
+        ]
+      },
+      "mesh": 0
+    },
+    {
+      "name": "paving",
+      "extras": {
+        "role": "floor",
+        "wallRunnable": false,
+        "sockets": [
+          {
+            "name": "core",
+            "at": [
+              -0.002119627683790015,
+              0.14157303370786517,
+              0.013956374661081752
+            ]
+          },
+          {
+            "name": "lanternLeft",
+            "at": [
+              -1.4768387288073854,
+              0.14157303370786517,
+              1.4886754757846772
+            ]
+          },
+          {
+            "name": "lanternRight",
+            "at": [
+              1.4725994734398056,
+              0.14157303370786517,
+              1.4886754757846772
+            ]
+          }
+        ]
+      },
+      "mesh": 1
+    },
+    {
+      "name": "prayerFlags",
+      "extras": {
+        "role": "prop",
+        "wallRunnable": false,
+        "sockets": [],
+        "spanLowestShare": 0.7982455013678925
+      },
+      "mesh": 2
+    },
+    {
+      "name": "sacredRope",
+      "extras": {
+        "role": "prop",
+        "wallRunnable": false,
+        "sockets": [],
+        "spanLowestShare": 0.768356458765512
+      },
+      "mesh": 3
+    }
+  ],
+  "scenes": [
+    {
+      "name": "Scene",
+      "nodes": [
+        0,
+        1,
+        2,
+        3
+      ]
+    }
+  ],
+  "scene": 0
+}

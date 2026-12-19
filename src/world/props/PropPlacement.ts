@@ -1,12 +1,22 @@
 import type { Vector3Tuple } from "three";
-import { PropLayer, type IThemeProp, type IPropGroup } from "@/types/world";
 import {
-    createGridSample,
-    type IGridSample,
-    type TerrainSampleGrid,
-} from "@/world/terrain/TerrainGeneration";
-import { WATER_CHANNEL, WORLD_EDGE, TERRAIN } from "@/constants/world";
-import { PROP_SCATTER, PROP_TRANSFORM_STRIDE, PROP_LAYER_RULES } from "@/constants/placement";
+    PropLayer,
+    type IModelTemplate,
+    type IPropGroup,
+    type PropColliderShape,
+} from "@/types/world";
+import type { IThemeProp } from "@/types/themes";
+import { createGridSample } from "@/world/terrain/landMap/TerrainGrid";
+import type { IGridSample } from "@/world/terrain/landMap/TerrainGrid";
+import type { LandMap } from "@/world/terrain/landMap/LandMap";
+import { TERRAIN, isWetDepth } from "@/constants/world";
+import {
+    PROP_SCATTER,
+    PROP_TRANSFORM_STRIDE,
+    layerCollides,
+    PROP_LAYER_RULES,
+    ROCK_EMBED,
+} from "@/constants/placement";
 import {
     clamp,
     lerp,
@@ -16,12 +26,27 @@ import {
     pointAtAngle,
     pickRandomOrNull,
     firstFit,
+    type RandomSource,
 } from "@/lib/helpers";
-import type { RandomSource } from "@/lib/helpers";
+import { AssetLibrary } from "@/world/assets/AssetLibrary";
 
 const rimProbeSample = createGridSample();
 
 const RIM_PROBE_COUNT = 6;
+
+const CELL_KEY_OFFSET = 1 << 20;
+
+const LEVEL_LIMIT_FLOOR = 0.4;
+
+const LEVEL_LIMIT_PER_RADIUS = 0.4;
+
+const RIM_PROBE_COSINES = Float64Array.from({ length: RIM_PROBE_COUNT }, (_, probe) =>
+    Math.cos((probe / RIM_PROBE_COUNT) * FULL_TURN)
+);
+
+const RIM_PROBE_SINES = Float64Array.from({ length: RIM_PROBE_COUNT }, (_, probe) =>
+    Math.sin((probe / RIM_PROBE_COUNT) * FULL_TURN)
+);
 
 export enum PlacementOutcome {
     Placed = "placed",
@@ -30,261 +55,162 @@ export enum PlacementOutcome {
 }
 
 export interface IPropScatterContext {
-    sampleGrid: TerrainSampleGrid;
+    landMap: LandMap;
     center: Vector3Tuple;
-    occupancy: PropOccupancy;
     collector: PropCollector;
     scratchSample: IGridSample;
-    remainingColliderBudget: number;
     nextRandom: () => number;
-    clutterSpecies: IThemeProp[];
+    clutterSpecies: readonly IThemeProp[];
+    templateOf: (modelPath: string) => IModelTemplate | null;
+}
+
+interface IPropSeat {
+    footprintRadius: number;
+    sink: number;
+    levelLimit: number | null;
 }
 
 export interface IPlacementRules {
-    density: number;
     slopeLimit: number;
     scaleBoost: [number, number];
     centreBias: number;
     spacingGap: number;
 }
 
-interface IGroupBuilder {
+export type ColliderNeed = "none" | "budgeted" | "always";
+
+interface IPlacedInstance {
     prop: IThemeProp;
-    hasCollider: boolean;
-    transformValues: number[];
+    collider: ColliderNeed;
+    isTreeline: boolean;
+    trailDistance: number;
+    transform: readonly number[];
 }
 
-export class PropOccupancy {
-    private static readonly EMPTY_CELL = -1;
+interface IPropKey {
+    baseId: number;
+    colliderShape: PropColliderShape;
+}
 
-    private static readonly INITIAL_CAPACITY = 512;
-
-    private static growFloats(values: Float32Array, capacity: number): Float32Array {
-        const grown = new Float32Array(capacity);
-        grown.set(values);
-
-        return grown;
-    }
-
-    private static growIntegers(values: Int32Array, capacity: number): Int32Array {
-        const grown = new Int32Array(capacity);
-        grown.set(values);
-
-        return grown;
-    }
-
-    private readonly cellSize: number;
-    private readonly cellsPerSide: number;
-    private readonly halfSpan: number;
-    private readonly cellHead: Int32Array;
-
-    private discCenterX: Float32Array = new Float32Array(PropOccupancy.INITIAL_CAPACITY);
-    private discCenterZ: Float32Array = new Float32Array(PropOccupancy.INITIAL_CAPACITY);
-    private discRadius: Float32Array = new Float32Array(PropOccupancy.INITIAL_CAPACITY);
-    private discVisitedInQuery: Int32Array = new Int32Array(PropOccupancy.INITIAL_CAPACITY);
-    private discCount = 0;
-
-    private entryDisc: Int32Array = new Int32Array(PropOccupancy.INITIAL_CAPACITY);
-    private entryNextInCell: Int32Array = new Int32Array(PropOccupancy.INITIAL_CAPACITY);
-    private entryCount = 0;
-
-    private queryStamp = 0;
-
-    constructor(halfSpan: number, cellSize: number) {
-        this.halfSpan = halfSpan;
-        this.cellSize = cellSize;
-        this.cellsPerSide = Math.max(1, Math.ceil((halfSpan * 2) / cellSize));
-        this.cellHead = new Int32Array(this.cellsPerSide * this.cellsPerSide).fill(
-            PropOccupancy.EMPTY_CELL
-        );
-    }
-
-    reserve(centerX: number, centerZ: number, radius: number): void {
-        const disc = this.discCount;
-        this.growDiscsIfFull();
-
-        this.discCenterX[disc] = centerX;
-        this.discCenterZ[disc] = centerZ;
-        this.discRadius[disc] = radius;
-        this.discCount += 1;
-
-        const firstColumn = this.cellIndexFor(centerX - radius);
-        const lastColumn = this.cellIndexFor(centerX + radius);
-        const firstRow = this.cellIndexFor(centerZ - radius);
-        const lastRow = this.cellIndexFor(centerZ + radius);
-
-        for (let row = firstRow; row <= lastRow; row += 1) {
-            for (let column = firstColumn; column <= lastColumn; column += 1) {
-                this.linkIntoCell(disc, row * this.cellsPerSide + column);
-            }
-        }
-    }
-
-    reserveLane(fromX: number, fromZ: number, toX: number, toZ: number, radius: number): void {
-        const spanX = toX - fromX;
-        const spanZ = toZ - fromZ;
-        const spanLength = Math.hypot(spanX, spanZ);
-        const discCount = Math.max(1, Math.ceil(spanLength / radius));
-
-        for (let step = 0; step <= discCount; step += 1) {
-            const alongRatio = step / discCount;
-            this.reserve(fromX + spanX * alongRatio, fromZ + spanZ * alongRatio, radius);
-        }
-    }
-
-    isClear(centerX: number, centerZ: number, radius: number): boolean {
-        this.queryStamp += 1;
-
-        const firstColumn = this.cellIndexFor(centerX - radius);
-        const lastColumn = this.cellIndexFor(centerX + radius);
-        const firstRow = this.cellIndexFor(centerZ - radius);
-        const lastRow = this.cellIndexFor(centerZ + radius);
-
-        for (let row = firstRow; row <= lastRow; row += 1) {
-            for (let column = firstColumn; column <= lastColumn; column += 1) {
-                let entry = this.cellHead[row * this.cellsPerSide + column];
-
-                while (entry !== PropOccupancy.EMPTY_CELL) {
-                    const disc = this.entryDisc[entry];
-                    entry = this.entryNextInCell[entry];
-
-                    if (this.discVisitedInQuery[disc] === this.queryStamp) continue;
-                    this.discVisitedInQuery[disc] = this.queryStamp;
-
-                    const gapX = centerX - this.discCenterX[disc];
-                    const gapZ = centerZ - this.discCenterZ[disc];
-                    const contactDistance = radius + this.discRadius[disc];
-
-                    if (gapX * gapX + gapZ * gapZ < contactDistance * contactDistance) return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    private cellIndexFor(coordinate: number): number {
-        return clamp(
-            Math.floor((coordinate + this.halfSpan) / this.cellSize),
-            0,
-            this.cellsPerSide - 1
-        );
-    }
-
-    private linkIntoCell(disc: number, cell: number): void {
-        const entry = this.entryCount;
-        this.growEntriesIfFull();
-
-        this.entryDisc[entry] = disc;
-        this.entryNextInCell[entry] = this.cellHead[cell];
-        this.cellHead[cell] = entry;
-        this.entryCount += 1;
-    }
-
-    private growDiscsIfFull(): void {
-        if (this.discCount < this.discCenterX.length) return;
-
-        const capacity = this.discCenterX.length * 2;
-        this.discCenterX = PropOccupancy.growFloats(this.discCenterX, capacity);
-        this.discCenterZ = PropOccupancy.growFloats(this.discCenterZ, capacity);
-        this.discRadius = PropOccupancy.growFloats(this.discRadius, capacity);
-        this.discVisitedInQuery = PropOccupancy.growIntegers(this.discVisitedInQuery, capacity);
-    }
-
-    private growEntriesIfFull(): void {
-        if (this.entryCount < this.entryDisc.length) return;
-
-        const capacity = this.entryDisc.length * 2;
-        this.entryDisc = PropOccupancy.growIntegers(this.entryDisc, capacity);
-        this.entryNextInCell = PropOccupancy.growIntegers(this.entryNextInCell, capacity);
-    }
+interface IGroupBuilder {
+    group: IPropGroup;
+    written: number;
 }
 
 export class PropCollector {
-    private static readonly BUCKET_KEY_OFFSET = 1 << 20;
+    private static readonly GROUP_FLAG_BITS = 3;
 
-    private static bucketKeyFor(worldX: number, worldZ: number): number {
-        const bucketX =
-            Math.floor(worldX / TERRAIN.propGroupCellSize) + PropCollector.BUCKET_KEY_OFFSET;
-        const bucketZ =
-            Math.floor(worldZ / TERRAIN.propGroupCellSize) + PropCollector.BUCKET_KEY_OFFSET;
+    private static readonly NO_TRANSFORMS = new Float32Array(0);
 
-        return bucketX * (PropCollector.BUCKET_KEY_OFFSET * 2) + bucketZ;
-    }
-
-    private readonly buildersByBucket = new Map<number, Map<string, IGroupBuilder>>();
-
-    private static groupKeyFor(
-        modelPath: string,
-        hasCollider: boolean,
-        colliderShape?: "cylinder" | "cuboid"
-    ): string {
-        return `${modelPath}:${hasCollider ? 1 : 0}:${colliderShape ?? "cylinder"}`;
-    }
+    private readonly instances: IPlacedInstance[] = [];
 
     add(
         prop: IThemeProp,
-        hasCollider: boolean,
-        worldX: number,
-        worldY: number,
-        worldZ: number,
-        rotationY: number,
-        scale: number
+        transform: readonly [number, number, number, number, number],
+        placement: Pick<IPlacedInstance, "collider" | "isTreeline" | "trailDistance">
     ): void {
-        const builder = this.builderFor(prop, hasCollider, worldX, worldZ);
-        builder.transformValues.push(worldX, worldY, worldZ, rotationY, scale);
+        this.instances.push({ prop, transform, ...placement });
     }
 
-    toChunks(): IPropGroup[][] {
-        const chunks: IPropGroup[][] = [];
+    toField(colliderLimit: number): IPropGroup[][] {
+        const selected = this.selectedBudgetedColliders(colliderLimit);
+        const keysByProp = new Map<IThemeProp, IPropKey>();
+        const baseIds = new Map<string, number>();
+        const buildersByBucket = new Map<number, Map<number, IGroupBuilder>>();
+        const instances = this.instances;
+        const builderOfInstance: IGroupBuilder[] = new Array(instances.length);
 
-        for (const buildersByModelPath of this.buildersByBucket.values()) {
+        for (let index = 0; index < instances.length; index += 1) {
+            const instance = instances[index];
+            const { prop, transform, isTreeline } = instance;
+            let propKey = keysByProp.get(prop);
+            if (!propKey) {
+                const colliderShape =
+                    prop.colliderShape ?? PROP_LAYER_RULES[prop.layer].colliderShape;
+                const baseKey = `${prop.modelPath}|${prop.layer}|${colliderShape}|${prop.footprintRadius}`;
+                let baseId = baseIds.get(baseKey);
+                if (baseId === undefined) {
+                    baseId = baseIds.size;
+                    baseIds.set(baseKey, baseId);
+                }
+                propKey = { baseId, colliderShape };
+                keysByProp.set(prop, propKey);
+            }
+            const hasCollider =
+                instance.collider === "always" ||
+                (instance.collider === "budgeted" && (selected === null || selected.has(instance)));
+            const isSmall =
+                !isTreeline &&
+                prop.layer === PROP_SCATTER.smallProps.layer &&
+                prop.footprintRadius * transform[4] <= PROP_SCATTER.smallProps.maxRadius;
+            const groupKey =
+                (propKey.baseId << PropCollector.GROUP_FLAG_BITS) |
+                (hasCollider ? 4 : 0) |
+                (isTreeline ? 2 : 0) |
+                (isSmall ? 1 : 0);
+            const bucketKey = propCellKeyOf(transform[0], transform[2]);
+            let builders = buildersByBucket.get(bucketKey);
+            if (!builders) {
+                builders = new Map();
+                buildersByBucket.set(bucketKey, builders);
+            }
+            let builder = builders.get(groupKey);
+            if (!builder) {
+                builder = {
+                    group: {
+                        modelPath: prop.modelPath,
+                        layer: prop.layer,
+                        hasCollider,
+                        colliderShape: propKey.colliderShape,
+                        footprintRadius: prop.footprintRadius,
+                        isTreeline,
+                        isSmall,
+                        instanceCount: 0,
+                        transforms: PropCollector.NO_TRANSFORMS,
+                    },
+                    written: 0,
+                };
+                builders.set(groupKey, builder);
+            }
+            builder.group.instanceCount += 1;
+            builderOfInstance[index] = builder;
+        }
+
+        const field: IPropGroup[][] = [];
+        for (const builders of buildersByBucket.values()) {
             const groups: IPropGroup[] = [];
-
-            for (const builder of buildersByModelPath.values())
-                groups.push({
-                    modelPath: builder.prop.modelPath,
-                    layer: builder.prop.layer,
-                    hasCollider: builder.hasCollider,
-                    colliderShape: builder.prop.colliderShape,
-                    footprintRadius: builder.prop.footprintRadius,
-                    instanceCount: builder.transformValues.length / PROP_TRANSFORM_STRIDE,
-                    transforms: new Float32Array(builder.transformValues),
-                });
-
-            if (groups.length > 0) chunks.push(groups);
+            for (const { group } of builders.values()) {
+                group.transforms = new Float32Array(group.instanceCount * PROP_TRANSFORM_STRIDE);
+                groups.push(group);
+            }
+            field.push(groups);
         }
-
-        return chunks;
+        for (let index = 0; index < instances.length; index += 1) {
+            const builder = builderOfInstance[index];
+            builder.group.transforms.set(instances[index].transform, builder.written);
+            builder.written += PROP_TRANSFORM_STRIDE;
+        }
+        return field;
     }
 
-    private builderFor(
-        prop: IThemeProp,
-        hasCollider: boolean,
-        worldX: number,
-        worldZ: number
-    ): IGroupBuilder {
-        const bucketKey = PropCollector.bucketKeyFor(worldX, worldZ);
-
-        let buildersByModelPath = this.buildersByBucket.get(bucketKey);
-        if (!buildersByModelPath) {
-            buildersByModelPath = new Map<string, IGroupBuilder>();
-            this.buildersByBucket.set(bucketKey, buildersByModelPath);
-        }
-
-        const groupKey = PropCollector.groupKeyFor(prop.modelPath, hasCollider, prop.colliderShape);
-        const existing = buildersByModelPath.get(groupKey);
-        if (existing) return existing;
-
-        const builder: IGroupBuilder = { prop, hasCollider, transformValues: [] };
-        buildersByModelPath.set(groupKey, builder);
-
-        return builder;
+    private selectedBudgetedColliders(limit: number): Set<IPlacedInstance> | null {
+        if (limit === 0) return new Set();
+        if (limit >= this.instances.length) return null;
+        const eligible = this.instances.filter((instance) => instance.collider === "budgeted");
+        if (limit >= eligible.length) return null;
+        eligible.sort((first, second) => first.trailDistance - second.trailDistance);
+        return new Set(eligible.slice(0, limit));
     }
 }
 
 export const collidesWithPlayer = (prop: IThemeProp): boolean =>
-    prop.collides ?? PROP_LAYER_RULES[prop.layer].collidesByDefault;
+    layerCollides(prop.layer, prop.collides);
+
+export function propCellKeyOf(worldX: number, worldZ: number): number {
+    const cellX = Math.floor(worldX / TERRAIN.propGroupCellSize) + CELL_KEY_OFFSET;
+    const cellZ = Math.floor(worldZ / TERRAIN.propGroupCellSize) + CELL_KEY_OFFSET;
+    return cellX * (CELL_KEY_OFFSET * 2) + cellZ;
+}
 
 export function rollPropScale(
     prop: IThemeProp,
@@ -309,7 +235,7 @@ export function placeUnlessBlocked(
 }
 
 export function scatterSpecies(
-    species: IThemeProp[],
+    species: readonly IThemeProp[],
     count: number,
     nextRandom: RandomSource,
     placeOne: (prop: IThemeProp, index: number) => void
@@ -336,36 +262,19 @@ export function placeProp(
     scatter: IPropScatterContext
 ): PlacementOutcome {
     const collides = collidesWithPlayer(prop);
-    if (collides && scatter.remainingColliderBudget <= 0) return PlacementOutcome.Blocked;
-
     const scale = rollPropScale(prop, rules.scaleBoost, scatter.nextRandom);
-    const footprintRadius = prop.footprintRadius * scale;
+    const seat = seatOf(prop, scale, scatter);
 
-    const sample = passesHardLimits(
-        prop,
-        localX,
-        localZ,
-        footprintRadius,
-        collides,
-        rules,
-        scatter
-    );
+    const sample = passesHardLimits(prop, localX, localZ, seat, collides, rules, scatter);
     if (!sample) return PlacementOutcome.Blocked;
 
     if (
         PROP_LAYER_RULES[prop.layer].softEdged &&
-        scatter.nextRandom() >= edgeDensityAt(sample, rules)
+        scatter.nextRandom() >= edgeDensityAt(sample, rules, scatter.landMap.border.flatReach)
     )
         return PlacementOutcome.Thinned;
 
-    commitProp(
-        prop,
-        localX,
-        localZ,
-        sample.elevation - PROP_SCATTER.sinkIntoGround,
-        scale,
-        scatter
-    );
+    commitProp(prop, localX, localZ, sample, scale, seat, collides, scatter);
 
     return PlacementOutcome.Placed;
 }
@@ -374,69 +283,77 @@ function passesHardLimits(
     prop: IThemeProp,
     localX: number,
     localZ: number,
-    footprintRadius: number,
+    { footprintRadius, levelLimit }: IPropSeat,
     collides: boolean,
     rules: IPlacementRules,
     scatter: IPropScatterContext
 ): IGridSample | undefined {
-    if (!scatter.occupancy.isClear(localX, localZ, footprintRadius + rules.spacingGap))
+    if (
+        !scatter.landMap.occupancy.isClear(
+            localX,
+            localZ,
+            footprintRadius + rules.spacingGap,
+            "prop"
+        )
+    )
         return undefined;
 
     const slopeLimit = prop.slopeLimit ?? rules.slopeLimit;
-    const sample = scatter.sampleGrid.sampleAt(localX, localZ, scatter.scratchSample);
-    if (sample.footprintDistance > WORLD_EDGE.flatBorderWidth) return undefined;
-    if (sample.waterDepth > -WATER_CHANNEL.propBankMargin) return undefined;
+    const sample = scatter.landMap.sampleAt(localX, localZ, scatter.scratchSample);
+    if (sample.footprintDistance > scatter.landMap.border.flatReach) return undefined;
+    if (isWetDepth(sample.waterDepth)) return undefined;
     if (sample.steepness > slopeLimit) return undefined;
     if (sample.trailDistance < PROP_SCATTER.softEdges.trailClearance + footprintRadius)
         return undefined;
     if (
-        collides &&
-        !hasLevelRim(localX, localZ, footprintRadius, slopeLimit, scatter, sample.elevation)
+        (collides || levelLimit !== null) &&
+        !hasLevelRim(
+            localX,
+            localZ,
+            footprintRadius,
+            slopeLimit,
+            scatter,
+            sample.elevation,
+            levelLimit ?? Math.max(LEVEL_LIMIT_FLOOR, footprintRadius * LEVEL_LIMIT_PER_RADIUS)
+        )
     )
         return undefined;
 
     return sample;
 }
 
-export function forceProp(
-    prop: IThemeProp,
-    localX: number,
-    localZ: number,
-    scale: number,
-    sink: number,
-    scatter: IPropScatterContext
-): void {
-    const sample = scatter.sampleGrid.sampleAt(localX, localZ, scatter.scratchSample);
-
-    commitProp(prop, localX, localZ, sample.elevation - sink, scale, scatter, false);
-}
-
 function commitProp(
     prop: IThemeProp,
     localX: number,
     localZ: number,
-    elevation: number,
+    sample: IGridSample,
     scale: number,
+    { footprintRadius, sink }: IPropSeat,
+    collides: boolean,
     scatter: IPropScatterContext,
     embedClutter = true
 ): void {
-    const collides = collidesWithPlayer(prop);
-    const footprintRadius = prop.footprintRadius * scale;
+    const { elevation, trailDistance } = sample;
 
-    if (collides && embedClutter && prop.pack !== "architecture" && prop.layer !== PropLayer.Debris)
+    if (
+        collides &&
+        embedClutter &&
+        AssetLibrary.entryOf(prop.modelPath)?.category !== "architecture" &&
+        prop.layer !== PropLayer.Debris
+    )
         embedClutterAroundHost(localX, localZ, footprintRadius, scatter);
 
-    scatter.occupancy.reserve(localX, localZ, footprintRadius);
-    if (collides) scatter.remainingColliderBudget -= 1;
-
+    scatter.landMap.occupancy.reserve("solidFootprint", localX, localZ, footprintRadius);
     scatter.collector.add(
         prop,
-        collides,
-        scatter.center[0] + localX,
-        elevation + (prop.groundOffset ?? 0) * scale,
-        scatter.center[2] + localZ,
-        randomRotationFor(prop, scatter.nextRandom),
-        scale
+        [
+            scatter.center[0] + localX,
+            elevation - PROP_SCATTER.sinkIntoGround - sink + (prop.groundOffset ?? 0) * scale,
+            scatter.center[2] + localZ,
+            randomRotationFor(prop, scatter.nextRandom),
+            scale,
+        ],
+        { collider: collides ? "budgeted" : "none", isTreeline: false, trailDistance }
     );
 }
 
@@ -468,13 +385,13 @@ function embedClutterAroundHost(
             const [localX, localZ] = pointAtAngle(hostX, hostZ, angle, distance);
 
             const scale = rollPropScale(prop, settings.rules.scaleBoost, scatter.nextRandom);
-            const footprintRadius = prop.footprintRadius * scale;
+            const seat = seatOf(prop, scale, scatter);
 
             const sample = passesHardLimits(
                 prop,
                 localX,
                 localZ,
-                footprintRadius,
+                seat,
                 false,
                 settings.rules,
                 scatter
@@ -485,8 +402,10 @@ function embedClutterAroundHost(
                 prop,
                 localX,
                 localZ,
-                sample.elevation - PROP_SCATTER.sinkIntoGround,
+                sample,
                 scale,
+                seat,
+                collidesWithPlayer(prop),
                 scatter,
                 false
             );
@@ -495,7 +414,21 @@ function embedClutterAroundHost(
     );
 }
 
-function edgeDensityAt(sample: IGridSample, rules: IPlacementRules): number {
+function seatOf(prop: IThemeProp, scale: number, scatter: IPropScatterContext): IPropSeat {
+    const template = PROP_LAYER_RULES[prop.layer].isSolidMass
+        ? scatter.templateOf(prop.modelPath)
+        : null;
+    if (!template)
+        return { footprintRadius: prop.footprintRadius * scale, sink: 0, levelLimit: null };
+    const sink = template.height * scale * ROCK_EMBED.sinkShare;
+    return {
+        footprintRadius: template.baseRadius * scale,
+        sink,
+        levelLimit: Math.max(sink, ROCK_EMBED.buryDepth),
+    };
+}
+
+function edgeDensityAt(sample: IGridSample, rules: IPlacementRules, flatReach: number): number {
     const { trailClearance, trailFadeWidth, slopeFadeRatio, apronFadeWidth } =
         PROP_SCATTER.softEdges;
 
@@ -507,12 +440,7 @@ function edgeDensityAt(sample: IGridSample, rules: IPlacementRules): number {
     const offSteepGround =
         1 - smoothstep(rules.slopeLimit * slopeFadeRatio, rules.slopeLimit, sample.steepness);
     const insideApron =
-        1 -
-        smoothstep(
-            WORLD_EDGE.flatBorderWidth - apronFadeWidth,
-            WORLD_EDGE.flatBorderWidth,
-            sample.footprintDistance
-        );
+        1 - smoothstep(flatReach - apronFadeWidth, flatReach, sample.footprintDistance);
 
     return offTrail * offSteepGround * insideApron;
 }
@@ -523,24 +451,25 @@ function hasLevelRim(
     clearanceRadius: number,
     slopeLimit: number,
     scatter: IPropScatterContext,
-    centerElevation: number
+    centerElevation: number,
+    elevationDeltaLimit: number
 ): boolean {
-    const elevationDeltaLimit = Math.max(0.4, clearanceRadius * 0.4);
-
+    const { landMap } = scatter;
+    const flatReach = landMap.border.flatReach;
+    const trailClearance = PROP_SCATTER.softEdges.trailClearance;
     for (let probe = 0; probe < RIM_PROBE_COUNT; probe += 1) {
-        const angle = (probe / RIM_PROBE_COUNT) * FULL_TURN;
-
-        scatter.sampleGrid.sampleAt(
-            ...pointAtAngle(localX, localZ, angle, clearanceRadius),
+        landMap.sampleAt(
+            localX + RIM_PROBE_COSINES[probe] * clearanceRadius,
+            localZ + RIM_PROBE_SINES[probe] * clearanceRadius,
             rimProbeSample
         );
 
         if (rimProbeSample.steepness > slopeLimit) return false;
         if (Math.abs(rimProbeSample.elevation - centerElevation) > elevationDeltaLimit)
             return false;
-        if (rimProbeSample.waterDepth > -WATER_CHANNEL.propBankMargin) return false;
-        if (rimProbeSample.footprintDistance > WORLD_EDGE.flatBorderWidth) return false;
-        if (rimProbeSample.trailDistance < PROP_SCATTER.softEdges.trailClearance) return false;
+        if (isWetDepth(rimProbeSample.waterDepth)) return false;
+        if (rimProbeSample.footprintDistance > flatReach) return false;
+        if (rimProbeSample.trailDistance < trailClearance) return false;
     }
 
     return true;

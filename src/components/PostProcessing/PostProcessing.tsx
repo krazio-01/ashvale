@@ -1,135 +1,99 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import {
-    Bloom,
-    BrightnessContrast,
-    EffectComposer,
-    HueSaturation,
-    SMAA,
-    ToneMapping,
-} from "@react-three/postprocessing";
-import { ToneMappingMode } from "postprocessing";
-import { Vector2 } from "three";
-import type { Texture, WebGLRenderer } from "three";
-import {
-    AtmosphereEffect,
-    OutlineEffect,
-    FoliageMaskPass,
-} from "@/world/postProcessing/PostProcessPasses";
-import type { IThemeEnvironment } from "@/types/world";
-import { POST_PROCESSING, RENDER } from "@/constants/world";
-import { useStoreState } from "@/hooks/useStoreState";
+import { Bloom, EffectComposer, SMAA, ToneMapping } from "@react-three/postprocessing";
+import { EffectPass, ToneMappingMode } from "postprocessing";
+import type { EffectComposer as PostEffectComposer } from "postprocessing";
+import { createColourEffects } from "@/world/postProcessing/PostProcessPasses";
+import { ShaderWarmer } from "@/world/ShaderWarmer";
+import { STYLE } from "@/constants/world";
+import { ANTI_ALIASING_MODES } from "@/constants/ui";
+import { useGameStore } from "@/hooks/useGameStore";
 import { store } from "@/store/store";
-import { FOLIAGE_OUTLINE_MASK_SCALES } from "@/constants/ui";
 
-const FOLIAGE_MASK_RENDER_PRIORITY = 0;
+const TONE_MAPPING_MODE = ToneMappingMode.NEUTRAL;
 
-const MINIMUM_MASK_SCALE = 0.1;
+const COMPOSER_RENDER_PRIORITY = 1;
 
-const maskSizeFor = (gl: WebGLRenderer, scale: number): Vector2 =>
-    gl
-        .getDrawingBufferSize(new Vector2())
-        .multiplyScalar(Math.max(scale, MINIMUM_MASK_SCALE))
-        .floor();
+const PostProcessing = () => {
+    const bloom = useGameStore((state) => state.settings.values.bloom);
+    const antiAliasing = useGameStore((state) => state.settings.values.antiAliasing);
+    const colour = useMemo(() => createColourEffects(), []);
+    const composer = useRef<PostEffectComposer>(null);
+    const renderer = useThree((state) => state.gl);
 
-const useFoliageMaskTexture = (enabled: boolean, scale: number): Texture => {
-    const gl = useThree((state) => state.gl);
-    const scene = useThree((state) => state.scene);
-    const camera = useThree((state) => state.camera);
-    const canvasSize = useThree((state) => state.size);
+    useEffect(
+        () => () => {
+            for (const effect of Object.values(colour)) effect.dispose();
+        },
+        [colour]
+    );
 
-    const [pass] = useState(() => {
-        const size = maskSizeFor(gl, scale);
-        return new FoliageMaskPass(size.x, size.y);
-    });
+    const effects = useMemo(() => {
+        const list: ReactElement[] = [];
+        if (bloom)
+            list.push(
+                <Bloom
+                    key="bloom"
+                    mipmapBlur
+                    intensity={STYLE.bloom.intensity}
+                    luminanceThreshold={STYLE.bloom.threshold}
+                    luminanceSmoothing={STYLE.bloom.smoothing}
+                    radius={STYLE.bloom.radius}
+                />
+            );
+        list.push(<primitive key="grade" object={colour.grade} dispose={null} />);
+        list.push(<ToneMapping key="tonemapping" mode={TONE_MAPPING_MODE} />);
+        list.push(<primitive key="punch" object={colour.punch} dispose={null} />);
+        if (ANTI_ALIASING_MODES[antiAliasing].smaa) list.push(<SMAA key="smaa" />);
+        return list;
+    }, [bloom, antiAliasing, colour]);
 
     useEffect(() => {
-        if (!enabled) return;
-        const size = maskSizeFor(gl, scale);
-        pass.setSize(size.x, size.y);
-    }, [gl, pass, canvasSize, enabled, scale]);
-
-    useEffect(() => () => pass.dispose(), [pass]);
-
-    useFrame(() => {
-        if (!enabled) return;
-        pass.render(gl, scene, camera);
-    }, FOLIAGE_MASK_RENDER_PRIORITY);
-
-    return pass.renderTarget.texture;
-};
-
-const PostProcessing = ({ environment }: { environment: IThemeEnvironment }) => {
-    const {
-        bloom,
-        antiAliasing,
-        outlines,
-        atmosphere: atmosphereEnabled,
-    } = useStoreState(store, (state) => state.settings.values);
-    const camera = useThree((state) => state.camera);
-
-    const foliageMaskScale = FOLIAGE_OUTLINE_MASK_SCALES[outlines];
-    const foliageMaskEnabled = foliageMaskScale > 0;
-    const foliageMask = useFoliageMaskTexture(foliageMaskEnabled, foliageMaskScale);
-
-    const outline = useMemo(
-        () => new OutlineEffect({ camera, foliageMask, outlineColor: environment.outlineColor }),
-        [camera, foliageMask, environment.outlineColor]
-    );
-
-    const atmosphere = useMemo(
-        () =>
-            new AtmosphereEffect({
-                camera,
-                sky: environment.sky,
-                fogDensity: environment.fogDensity,
-            }),
-        [camera, environment.sky, environment.fogDensity]
-    );
-
-    useEffect(() => () => outline.dispose(), [outline]);
-    useEffect(() => () => atmosphere.dispose(), [atmosphere]);
-
-    const effects: ReactElement[] = [];
-
-    if (outlines !== "off") {
-        effects.push(<primitive key="outline" object={outline} dispose={null} />);
-    }
-
-    if (atmosphereEnabled) {
-        effects.push(<primitive key="atmosphere" object={atmosphere} dispose={null} />);
-    }
-
-    if (bloom) {
-        effects.push(
-            <Bloom
-                key="bloom"
-                mipmapBlur
-                intensity={POST_PROCESSING.bloomIntensity}
-                luminanceThreshold={POST_PROCESSING.bloomThreshold}
-                luminanceSmoothing={POST_PROCESSING.bloomSmoothing}
-                radius={POST_PROCESSING.bloomRadius}
-            />
+        const effectPasses = (composer.current?.passes ?? []).filter(
+            (pass): pass is EffectPass => pass instanceof EffectPass
         );
-    }
+        for (const pass of effectPasses) pass.dithering = pass === effectPasses.at(-1);
+    }, [effects]);
 
-    effects.push(<ToneMapping key="tonemapping" mode={ToneMappingMode.NEUTRAL} />);
-    effects.push(<HueSaturation key="huesat" saturation={POST_PROCESSING.saturationBoost} />);
-    effects.push(
-        <BrightnessContrast
-            key="brightcontrast"
-            brightness={POST_PROCESSING.brightnessLift}
-            contrast={POST_PROCESSING.contrastBoost}
-        />
+    const samples = ANTI_ALIASING_MODES[antiAliasing].samples;
+    useEffect(() => {
+        const built = composer.current;
+        return () => built?.dispose();
+    }, [samples]);
+
+    const [warmEffects, setWarmEffects] = useState<ReactElement[] | null>(null);
+    const isWarm = warmEffects === effects;
+    useFrame(() => {}, isWarm ? 0 : COMPOSER_RENDER_PRIORITY);
+
+    useEffect(() => {
+        if (isWarm) store.getState().hud.frame.isStillFrameDue = true;
+    }, [isWarm]);
+
+    useEffect(() => {
+        const warming = composer.current;
+        if (!warming) return;
+        const controller = new AbortController();
+        ShaderWarmer.warmRenders(renderer, () => warming.render(0), controller.signal).then(
+            () => setWarmEffects(effects),
+            (error: unknown) => {
+                if (!controller.signal.aborted) throw error;
+            }
+        );
+        return () => controller.abort();
+    }, [effects, renderer]);
+
+    return (
+        <EffectComposer
+            ref={composer}
+            enabled={isWarm}
+            renderPriority={COMPOSER_RENDER_PRIORITY}
+            multisampling={samples}
+        >
+            {effects}
+        </EffectComposer>
     );
-
-    if (antiAliasing === "smaa") {
-        effects.push(<SMAA key="smaa" />);
-    }
-
-    return <EffectComposer multisampling={RENDER.multisampling}>{effects}</EffectComposer>;
 };
 
-export default PostProcessing;
+export default memo(PostProcessing);

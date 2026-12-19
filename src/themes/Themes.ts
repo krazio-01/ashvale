@@ -1,129 +1,136 @@
-import { Vector3 } from "three";
 import { WEAPONS } from "@/constants/combat";
-import { ATMOSPHERE } from "@/constants/world";
-import { ChapterSeason, ChapterTheme } from "@/types/realm";
+import { CHAPTER_DESIGN } from "@/constants/realm";
+import type { IEraSignals } from "@/types/realm";
+import type { ChapterResponse } from "@/responses/realm/RealmResponse";
 import type {
-    IEnvironmentOverrides,
+    IEraFit,
     ISeasonProfile,
-    ISeasonTint,
-    ISkyGradient,
+    SeasonId,
+    IThemeGroundCover,
     IThemeConfig,
-    IThemeEnvironment,
-    IThemeLighting,
-} from "@/types/world";
-import { BIOME_THEMES } from "@/themes/Biomes";
-import { SEASONS } from "@/themes/Seasons";
-import { blendColors, clamp, mapFields, shiftColorHsl, tintKeepingLightness } from "@/lib/helpers";
+} from "@/types/themes";
+import { BIOME_THEMES, type ThemeId } from "@/themes/Biomes";
+import { SEASON_ORDER } from "@/themes/Seasons";
+import { keysOf, shareOfIndex } from "@/lib/helpers";
+import { shiftColorPerceptual } from "@/lib/color";
+import { seasonFor, seasonalEnvironment } from "@/themes/Environment";
 
-const SKY_TINTED_KEYS = [
-    "zenith",
-    "middle",
-    "horizon",
-    "belowHorizonColor",
-    "glow",
-    "sun",
-] as const satisfies readonly (keyof ISkyGradient)[];
+const WEAPON_MODEL_PATHS = Object.values(WEAPONS).map((weapon) => weapon.modelPath);
 
-const LIGHT_TINTED_KEYS = [
-    "sunLightColor",
-    "rimColor",
-    "hemisphereSkyColor",
-    "hemisphereGroundColor",
-] as const satisfies readonly (keyof IThemeLighting)[];
+export interface IChapterLook {
+    themeId: ThemeId;
+    seasonId: SeasonId;
+}
 
-const GROUND_SHIFTED_KEYS = ["grassColor", "rockColor", "peakColor"] as const;
+export function pickChapterLooks(chapters: readonly ChapterResponse[]): IChapterLook[] {
+    const themeIds = keysOf(BIOME_THEMES);
+    const seasonOffset = chapters[0]?.seed ?? 0;
+    const firstPinnedTheme = themeIds.find((id) => BIOME_THEMES[id].eraFit.pin === "first") ?? null;
+    const lastPinnedTheme = themeIds.find((id) => BIOME_THEMES[id].eraFit.pin === "last") ?? null;
+    const pinnedTheme = (index: number) =>
+        index === 0 ? firstPinnedTheme : index === chapters.length - 1 ? lastPinnedTheme : null;
+    const maxUses = Math.ceil(chapters.length / themeIds.length);
+    const uses = new Map<ThemeId, number>();
+    const countUse = (id: ThemeId) => uses.set(id, (uses.get(id) ?? 0) + 1);
+    if (chapters.length > 0)
+        for (const index of new Set([0, chapters.length - 1])) {
+            const pinned = pinnedTheme(index);
+            if (pinned !== null) countUse(pinned);
+        }
+    let previousThemeId: ThemeId | null = null;
 
-const seasonalThemes = new Map<string, IThemeConfig>();
+    return chapters.map((chapter, index) => {
+        const pinned = pinnedTheme(index);
+        let themeId = pinned;
+        if (themeId === null) {
+            const nextPin = pinnedTheme(index + 1);
+            const neighbours = themeIds.filter((id) => id !== previousThemeId && id !== nextPin);
+            const unspent = neighbours.filter((id) => (uses.get(id) ?? 0) < maxUses);
+            themeId = pickBestFitTheme(
+                unspent.length ? unspent : neighbours,
+                chapter.eraSignals,
+                uses
+            );
+        }
+        if (pinned === null) countUse(themeId);
+        previousThemeId = themeId;
 
-export function resolveTheme(theme: ChapterTheme, season: ChapterSeason): IThemeConfig {
-    const pairingKey = `${theme}:${season}`;
-    const cached = seasonalThemes.get(pairingKey);
-    if (cached) return cached;
+        const progress = shareOfIndex(index, chapters.length);
+        const seasonStep = Math.min(
+            Math.floor(progress * SEASON_ORDER.length),
+            SEASON_ORDER.length - 1
+        );
 
-    const biomeTheme = BIOME_THEMES[theme];
-    const composed: IThemeConfig = {
+        return {
+            themeId,
+            seasonId: SEASON_ORDER[(seasonStep + seasonOffset) % SEASON_ORDER.length],
+        };
+    });
+}
+
+export function resolveTheme({ themeId, seasonId }: IChapterLook): IThemeConfig {
+    const biomeTheme = BIOME_THEMES[themeId];
+    const season = seasonFor(biomeTheme.environment, seasonId);
+    return {
         ...biomeTheme,
-        environment: seasonalEnvironment(biomeTheme.environment, SEASONS[season]),
-        extraPreloadModelPaths: [
-            ...(biomeTheme.extraPreloadModelPaths ?? []),
-            ...Object.values(WEAPONS).map((weapon) => weapon.modelPath),
-        ],
+        environment: seasonalEnvironment(biomeTheme.environment, season),
+        groundCover: biomeTheme.environment.seasonTargets.includes("ground")
+            ? seasonalGroundCover(biomeTheme.groundCover, season)
+            : biomeTheme.groundCover,
+        extraPreloadModelPaths: WEAPON_MODEL_PATHS,
     };
-
-    seasonalThemes.set(pairingKey, composed);
-
-    return composed;
 }
 
-export function withEnvironmentOverrides(
-    theme: IThemeConfig,
-    { sky, lighting, ...rest }: IEnvironmentOverrides
-): IThemeConfig {
-    const environment = theme.environment;
+function pickBestFitTheme(
+    candidates: ThemeId[],
+    eraSignals: IEraSignals,
+    uses: ReadonlyMap<ThemeId, number>
+): ThemeId {
+    let best = candidates[0];
+    let bestScore = scoreEraFit(BIOME_THEMES[best].eraFit, eraSignals);
+    for (let index = 1; index < candidates.length; index++) {
+        const candidate = candidates[index];
+        const score = scoreEraFit(BIOME_THEMES[candidate].eraFit, eraSignals);
+        if (
+            score > bestScore ||
+            (score === bestScore && (uses.get(candidate) ?? 0) < (uses.get(best) ?? 0))
+        ) {
+            best = candidate;
+            bestScore = score;
+        }
+    }
+    return best;
+}
+
+function scoreEraFit({ weights }: IEraFit, eraSignals: IEraSignals): number {
+    let score = 0;
+    let weightTotal = 0;
+
+    for (const signal of keysOf(weights)) {
+        const weight = weights[signal] ?? 0;
+        score += weight * (eraSignals[signal] - CHAPTER_DESIGN.eraSignalNeutral);
+        weightTotal += Math.abs(weight);
+    }
+
+    return weightTotal === 0 ? 0 : score / weightTotal;
+}
+
+function seasonalGroundCover(
+    groundCover: IThemeGroundCover,
+    { bloom }: ISeasonProfile
+): IThemeGroundCover {
+    const { flowers } = groundCover;
 
     return {
-        ...theme,
-        environment: {
-            ...environment,
-            sky: { ...environment.sky, ...sky },
-            lighting: { ...environment.lighting, ...lighting },
-            ...rest,
+        ...groundCover,
+        flowers: {
+            ...flowers,
+            palette: [
+                shiftColorPerceptual(flowers.palette[0], bloom.colorShift),
+                shiftColorPerceptual(flowers.palette[1], bloom.colorShift),
+                shiftColorPerceptual(flowers.palette[2], bloom.colorShift),
+            ],
+            coverage: flowers.coverage * bloom.coverageScale,
         },
     };
-}
-
-function seasonalEnvironment(
-    environment: IThemeEnvironment,
-    season: ISeasonProfile
-): IThemeEnvironment {
-    const soilTint = season.soilTint;
-
-    return {
-        ...environment,
-        sky: seasonalSky(environment.sky, season),
-        lighting: seasonalLighting(environment.lighting, season),
-        fogDensity: environment.fogDensity * season.fogDensityScale,
-        terrain: {
-            ...mapFields(environment.terrain, GROUND_SHIFTED_KEYS, (hex) =>
-                shiftColorHsl(hex, season.groundColorShift)
-            ),
-            soilColor: tintKeepingLightness(
-                environment.terrain.soilColor,
-                soilTint.color,
-                soilTint.strength,
-                soilTint.lightnessShift
-            ),
-        },
-    };
-}
-
-const applyTint = (tint: ISeasonTint) => (hex: string) =>
-    blendColors(hex, tint.color, tint.strength);
-
-function seasonalSky(sky: ISkyGradient, season: ISeasonProfile): ISkyGradient {
-    return {
-        ...mapFields(sky, SKY_TINTED_KEYS, applyTint(season.skyTint)),
-        sunElevation: clamp(
-            sky.sunElevation + season.sunElevationDelta,
-            ...ATMOSPHERE.seasonalSunElevationRange
-        ),
-    };
-}
-
-function seasonalLighting(lighting: IThemeLighting, season: ISeasonProfile): IThemeLighting {
-    return {
-        ...mapFields(lighting, LIGHT_TINTED_KEYS, applyTint(season.lightTint)),
-        sunLightIntensity: lighting.sunLightIntensity * season.keyIntensityScale,
-        hemisphereIntensity: lighting.hemisphereIntensity * season.hemisphereIntensityScale,
-    };
-}
-
-export function sunDirectionFromSky(sky: ISkyGradient): Vector3 {
-    const horizontalScale = Math.cos(sky.sunElevation);
-
-    return new Vector3(
-        horizontalScale * Math.sin(sky.sunAzimuth),
-        Math.sin(sky.sunElevation),
-        horizontalScale * Math.cos(sky.sunAzimuth)
-    ).normalize();
 }

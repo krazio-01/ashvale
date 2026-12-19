@@ -1,38 +1,102 @@
-import RAPIER from "@dimforge/rapier3d-compat";
-import { createFixedBody } from "@/systems/physics/RapierWorld";
-import type { RigidBody, World as PhysicsWorld } from "@dimforge/rapier3d-compat";
-import { Camera, Group, InstancedMesh, Object3D, Vector3 } from "three";
-import type { IPropGroup, IModelTemplate, IWorldContext, IWorldEntity } from "@/types/world";
-import { FOLIAGE_LAYER } from "@/constants/world";
-import { PROP_SCATTER, PROP_TRANSFORM_STRIDE, PROP_LAYER_RULES } from "@/constants/placement";
 import {
-    createSeededRandom,
-    hashString,
-    lerp,
-    freezeTransform,
-    yawQuaternion,
-} from "@/lib/helpers";
+    addStaticColliderSteps,
+    createStaticBody,
+    templateShapeCollider,
+} from "@/systems/physics/RapierWorld";
+import type { RigidBody, World as PhysicsWorld } from "@dimforge/rapier3d-compat";
+import { Group, type Camera } from "three";
+import type { IModelTemplate, IPropGroup, IWorldContext, IWorldEntity } from "@/types/world";
+import type { StaticCollider } from "@/types/physics";
+import type { IGameSettings } from "@/types/ui";
+import { store } from "@/store/store";
+import { worldTierOf } from "@/store/settingsSlice";
+import { PROP_SCATTER, PROP_LAYER_RULES, PROP_TRANSFORM_STRIDE } from "@/constants/placement";
+import { createSeededRandom, hashString, lerp } from "@/lib/helpers";
+import { freezeTransform } from "@/lib/meshes";
+import type { IPoolRange, InstancePool } from "@/world/props/InstancePool";
+
+const MATRIX_SIZE = 16;
+
+type ChunkDetail = "near" | "far" | "hidden";
+
+interface IFootprintBounds {
+    minimumX: number;
+    maximumX: number;
+    minimumZ: number;
+    maximumZ: number;
+}
 
 export class PropChunk implements IWorldEntity {
-    private static readonly instanceTransform = new Object3D();
+    private static farTreeSettings: IGameSettings | null = null;
 
-    private static readonly cameraGroundPosition = new Vector3();
+    private static farTreeDistance = 0;
 
-    private static buildInstanceMatrices(group: IPropGroup): Float32Array {
-        const matrices = new Float32Array(group.instanceCount * 16);
+    private static placeInstances(
+        group: IPropGroup,
+        template: IModelTemplate | null,
+        colliders: StaticCollider[],
+        footprint: IFootprintBounds
+    ): Float32Array {
+        const { transforms, instanceCount, footprintRadius } = group;
+        const matrices = new Float32Array(template ? instanceCount * MATRIX_SIZE : 0);
+        const colliderShape = group.hasCollider ? group.colliderShape : null;
+        const trunkHeight = template?.trunk?.height ?? template?.height ?? 0;
+        const trunkRadius = Math.min(template?.trunk?.radius ?? footprintRadius, footprintRadius);
 
-        for (let instance = 0; instance < group.instanceCount; instance += 1) {
+        for (let instance = 0; instance < instanceCount; instance += 1) {
             const offset = instance * PROP_TRANSFORM_STRIDE;
+            const x = transforms[offset];
+            const y = transforms[offset + 1];
+            const z = transforms[offset + 2];
+            const yaw = transforms[offset + 3];
+            const scale = transforms[offset + 4];
+            const radius = footprintRadius * scale;
+            if (x - radius < footprint.minimumX) footprint.minimumX = x - radius;
+            if (x + radius > footprint.maximumX) footprint.maximumX = x + radius;
+            if (z - radius < footprint.minimumZ) footprint.minimumZ = z - radius;
+            if (z + radius > footprint.maximumZ) footprint.maximumZ = z + radius;
+            if (!template) continue;
 
-            PropChunk.instanceTransform.position.set(
-                group.transforms[offset],
-                group.transforms[offset + 1],
-                group.transforms[offset + 2]
-            );
-            PropChunk.instanceTransform.rotation.y = group.transforms[offset + 3];
-            PropChunk.instanceTransform.scale.setScalar(group.transforms[offset + 4]);
-            PropChunk.instanceTransform.updateMatrix();
-            PropChunk.instanceTransform.matrix.toArray(matrices, instance * 16);
+            const halfSine = Math.sin(yaw / 2);
+            const doubleSine = halfSine + halfSine;
+            const turn = Math.cos(yaw / 2) * doubleSine * scale;
+            const diagonal = (1 - halfSine * doubleSine) * scale;
+            const element = instance * MATRIX_SIZE;
+            matrices[element] = diagonal;
+            matrices[element + 2] = -turn;
+            matrices[element + 5] = scale;
+            matrices[element + 8] = turn;
+            matrices[element + 10] = diagonal;
+            matrices[element + 12] = x;
+            matrices[element + 13] = y;
+            matrices[element + 14] = z;
+            matrices[element + 15] = 1;
+
+            if (colliderShape === null) continue;
+            if (colliderShape !== "cylinder") {
+                const collider = templateShapeCollider(
+                    colliderShape,
+                    template,
+                    [x, y, z],
+                    yaw,
+                    [scale, scale, scale],
+                    false
+                );
+                if (collider) colliders.push(collider);
+                continue;
+            }
+
+            const halfHeight = (trunkHeight * scale) / 2;
+            const cylinderRadius = trunkRadius * scale;
+            if (!(halfHeight > 0) || !(cylinderRadius > 0)) continue;
+
+            colliders.push({
+                kind: "cylinder",
+                halfHeight,
+                radius: cylinderRadius,
+                at: [x, y + halfHeight, z],
+                wallRunnable: false,
+            });
         }
 
         return matrices;
@@ -42,168 +106,168 @@ export class PropChunk implements IWorldEntity {
 
     private readonly physicsWorld: PhysicsWorld;
     private readonly camera: Camera;
-    private readonly instancedMeshes: InstancedMesh[] = [];
-    private readonly rigidBody: RigidBody;
+    private readonly rigidBody: RigidBody | null;
+    private pendingColliders: readonly StaticCollider[];
+    private readonly nearRanges: IPoolRange[] = [];
+    private readonly distantRanges: IPoolRange[] = [];
+    private readonly smallRanges: IPoolRange[] = [];
 
+    private isDisposed = false;
+    private detail: ChunkDetail = "hidden";
+    private showsSmall = false;
     private footprintCenterX = 0;
     private footprintCenterZ = 0;
-    private activationDistanceSquared = Infinity;
-    private deactivationDistanceSquared = Infinity;
+    private footprintReach = 0;
+    private readonly nearEnterSquared: number;
+    private readonly nearKeepSquared: number;
+    private readonly smallEnterSquared: number;
+    private readonly smallKeepSquared: number;
 
-    constructor(context: IWorldContext, camera: Camera, groups: IPropGroup[]) {
+    constructor(
+        context: IWorldContext,
+        camera: Camera,
+        groups: IPropGroup[],
+        private readonly pool: InstancePool
+    ) {
         this.camera = camera;
         this.physicsWorld = context.physicsWorld;
-        this.rigidBody = createFixedBody(context.physicsWorld);
+        const colliders: StaticCollider[] = [];
+        const footprint: IFootprintBounds = {
+            minimumX: Infinity,
+            maximumX: -Infinity,
+            minimumZ: Infinity,
+            maximumZ: -Infinity,
+        };
 
         for (const group of groups) {
             if (group.instanceCount === 0) continue;
 
-            const template = context.assetLibrary.getTemplate(group.modelPath);
+            const chain = context.assetLibrary.chainOf(group.modelPath);
+            const template = chain.length > 0 ? chain[0] : null;
+            const matrices = PropChunk.placeInstances(group, template, colliders, footprint);
             if (!template) continue;
 
-            this.addInstancedMeshes(group, template);
-            if (group.hasCollider) this.addColliders(group, template);
+            if (group.isSmall && !group.isTreeline) {
+                this.smallRanges.push(pool.register(chain, matrices, false, null));
+                continue;
+            }
+
+            const castsShadow = group.isTreeline
+                ? false
+                : PROP_LAYER_RULES[group.layer].castsShadow;
+            const range = pool.register(chain, matrices, castsShadow, null);
+            if (chain.length > 1 || group.isTreeline) this.distantRanges.push(range);
+            else this.nearRanges.push(range);
         }
 
+        this.pendingColliders = colliders;
+        this.rigidBody = colliders.length ? createStaticBody(this.physicsWorld) : null;
         freezeTransform(this.sceneObject);
-        for (const instancedMesh of this.instancedMeshes)
-            instancedMesh.matrixWorldAutoUpdate = false;
 
-        this.measureFootprint(groups);
-        this.sceneObject.visible = false;
+        const nearDistance = this.settleFootprint(footprint);
+        const { deactivationMargin, smallProps } = PROP_SCATTER;
+        const nearKeep = nearDistance + deactivationMargin;
+        const smallEnter = smallProps.viewDistance + this.footprintReach;
+        const smallKeep = smallEnter + deactivationMargin;
+        this.nearEnterSquared = nearDistance * nearDistance;
+        this.nearKeepSquared = nearKeep * nearKeep;
+        this.smallEnterSquared = smallEnter * smallEnter;
+        this.smallKeepSquared = smallKeep * smallKeep;
         this.update();
     }
 
-    update(): void {
-        this.camera.getWorldPosition(PropChunk.cameraGroundPosition);
+    *attachColliders(): Generator<void> {
+        if (this.isDisposed || !this.rigidBody || this.pendingColliders.length === 0) return;
+        const colliders = this.pendingColliders;
+        this.pendingColliders = [];
+        for (const step of addStaticColliderSteps(this.physicsWorld, this.rigidBody, colliders)) {
+            yield step;
+            if (this.isDisposed) return;
+        }
+        this.physicsWorld.step();
+    }
 
-        const offsetX = PropChunk.cameraGroundPosition.x - this.footprintCenterX;
-        const offsetZ = PropChunk.cameraGroundPosition.z - this.footprintCenterZ;
+    update(): void {
+        if (this.isDisposed) return;
+        if (!this.nearRanges.length && !this.distantRanges.length && !this.smallRanges.length)
+            return;
+        const cameraElements = this.camera.matrixWorld.elements;
+        const offsetX = cameraElements[12] - this.footprintCenterX;
+        const offsetZ = cameraElements[14] - this.footprintCenterZ;
         const distanceSquared = offsetX * offsetX + offsetZ * offsetZ;
 
-        this.sceneObject.visible = this.sceneObject.visible
-            ? distanceSquared <= this.deactivationDistanceSquared
-            : distanceSquared <= this.activationDistanceSquared;
+        let detail: ChunkDetail = "near";
+        if (
+            distanceSquared >
+            (this.detail === "near" ? this.nearKeepSquared : this.nearEnterSquared)
+        ) {
+            detail = this.distantDetail(distanceSquared);
+        }
+        const showsSmall =
+            detail === "near" &&
+            distanceSquared <= (this.showsSmall ? this.smallKeepSquared : this.smallEnterSquared);
+        if (detail !== this.detail || showsSmall !== this.showsSmall)
+            this.showDetail(detail, showsSmall);
     }
 
     dispose(): void {
-        this.physicsWorld.removeRigidBody(this.rigidBody);
-
-        for (const instancedMesh of this.instancedMeshes) instancedMesh.dispose();
-
-        this.instancedMeshes.length = 0;
-        this.sceneObject.clear();
+        if (this.isDisposed) return;
+        this.isDisposed = true;
+        this.pendingColliders = [];
+        this.showDetail("hidden", false);
+        this.nearRanges.length = 0;
+        this.distantRanges.length = 0;
+        this.smallRanges.length = 0;
+        if (this.rigidBody) this.physicsWorld.removeRigidBody(this.rigidBody);
     }
 
-    private addInstancedMeshes(group: IPropGroup, template: IModelTemplate): void {
-        const matrices = PropChunk.buildInstanceMatrices(group);
-        const castsShadow = PROP_LAYER_RULES[group.layer].castsShadow;
-
-        for (const part of template.parts) {
-            const instancedMesh = new InstancedMesh(
-                part.geometry,
-                part.material,
-                group.instanceCount
-            );
-            instancedMesh.castShadow = castsShadow;
-            instancedMesh.receiveShadow = true;
-            instancedMesh.matrixAutoUpdate = false;
-            if (part.isFoliage) instancedMesh.layers.enable(FOLIAGE_LAYER);
-
-            instancedMesh.instanceMatrix.array.set(matrices);
-            instancedMesh.instanceMatrix.needsUpdate = true;
-            instancedMesh.computeBoundingSphere();
-
-            this.instancedMeshes.push(instancedMesh);
-            this.sceneObject.add(instancedMesh);
+    private distantDetail(distanceSquared: number): ChunkDetail {
+        if (!this.distantRanges.length) return "hidden";
+        const settings = store.getState().settings.values;
+        if (settings !== PropChunk.farTreeSettings) {
+            PropChunk.farTreeSettings = settings;
+            PropChunk.farTreeDistance = worldTierOf(settings).farTreeDistance;
         }
+        const farReach =
+            PropChunk.farTreeDistance +
+            this.footprintReach +
+            (this.detail === "hidden" ? 0 : PROP_SCATTER.deactivationMargin);
+        return distanceSquared <= farReach * farReach ? "far" : "hidden";
     }
 
-    private addColliders(group: IPropGroup, template: IModelTemplate): void {
-        const isCuboid = group.colliderShape === "cuboid";
-
-        for (let instance = 0; instance < group.instanceCount; instance += 1) {
-            const offset = instance * PROP_TRANSFORM_STRIDE;
-            const scale = group.transforms[offset + 4];
-            const x = group.transforms[offset];
-            const y = group.transforms[offset + 1];
-            const z = group.transforms[offset + 2];
-            const yaw = group.transforms[offset + 3];
-
-            if (isCuboid) {
-                const hx = template.halfExtents.x * scale;
-                const hy = template.halfExtents.y * scale;
-                const hz = template.halfExtents.z * scale;
-                if (!(hx > 0) || !(hy > 0) || !(hz > 0)) continue;
-
-                const cosYaw = Math.cos(yaw);
-                const sinYaw = Math.sin(yaw);
-                const offsetX =
-                    (template.centerOffset.x * cosYaw + template.centerOffset.z * sinYaw) * scale;
-                const offsetY = template.centerOffset.y * scale;
-                const offsetZ =
-                    (-template.centerOffset.x * sinYaw + template.centerOffset.z * cosYaw) * scale;
-
-                const colliderDesc = RAPIER.ColliderDesc.cuboid(hx, hy, hz)
-                    .setTranslation(x + offsetX, y + offsetY, z + offsetZ)
-                    .setRotation(yawQuaternion(yaw));
-
-                this.physicsWorld.createCollider(colliderDesc, this.rigidBody);
-            } else {
-                const halfHeight = (template.height * scale) / 2;
-                const radius = group.footprintRadius * scale;
-                if (!(halfHeight > 0) || !(radius > 0)) continue;
-
-                const colliderDesc = RAPIER.ColliderDesc.cylinder(
-                    halfHeight,
-                    radius
-                ).setTranslation(x, y + halfHeight, z);
-
-                this.physicsWorld.createCollider(colliderDesc, this.rigidBody);
-            }
-        }
+    private showDetail(detail: ChunkDetail, showsSmall: boolean): void {
+        const previous = this.detail;
+        const isNear = detail === "near";
+        const isVisible = detail !== "hidden";
+        if (showsSmall !== this.showsSmall)
+            for (const range of this.smallRanges) this.pool.show(range, showsSmall, true);
+        if (isNear !== (previous === "near"))
+            for (const range of this.nearRanges) this.pool.show(range, isNear, true);
+        if (isVisible !== (previous !== "hidden"))
+            for (const range of this.distantRanges) this.pool.show(range, isVisible, true);
+        this.detail = detail;
+        this.showsSmall = showsSmall;
     }
 
-    private measureFootprint(groups: IPropGroup[]): void {
-        let minimumX = Infinity;
-        let maximumX = -Infinity;
-        let minimumZ = Infinity;
-        let maximumZ = -Infinity;
-
-        for (const group of groups) {
-            const transforms = group.transforms;
-            const count = group.instanceCount;
-            for (let i = 0; i < count; i++) {
-                const offset = i * PROP_TRANSFORM_STRIDE;
-                const x = transforms[offset];
-                const z = transforms[offset + 2];
-                const scale = transforms[offset + 4];
-                const radius = group.footprintRadius * scale;
-
-                minimumX = Math.min(minimumX, x - radius);
-                maximumX = Math.max(maximumX, x + radius);
-                minimumZ = Math.min(minimumZ, z - radius);
-                maximumZ = Math.max(maximumZ, z + radius);
-            }
-        }
-
-        if (minimumX > maximumX) return;
+    private settleFootprint({ minimumX, maximumX, minimumZ, maximumZ }: IFootprintBounds): number {
+        if (minimumX > maximumX) return Infinity;
 
         this.footprintCenterX = (minimumX + maximumX) / 2;
         this.footprintCenterZ = (minimumZ + maximumZ) / 2;
+        this.footprintReach = Math.hypot(maximumX - minimumX, maximumZ - minimumZ) / 2;
 
-        const footprintReach = Math.hypot(maximumX - minimumX, maximumZ - minimumZ) / 2;
         const jitterSeed = hashString(
             `${this.footprintCenterX.toFixed(1)},${this.footprintCenterZ.toFixed(1)}`
         );
         const jitterRatio = createSeededRandom(jitterSeed)();
-        const jitteredRadius =
+        return (
             PROP_SCATTER.activationRadius *
-            lerp(1 - PROP_SCATTER.activationJitter, 1 + PROP_SCATTER.activationJitter, jitterRatio);
-        const activationDistance = jitteredRadius + footprintReach;
-        const deactivationDistance = activationDistance + PROP_SCATTER.deactivationMargin;
-
-        this.activationDistanceSquared = activationDistance * activationDistance;
-        this.deactivationDistanceSquared = deactivationDistance * deactivationDistance;
+                lerp(
+                    1 - PROP_SCATTER.activationJitter,
+                    1 + PROP_SCATTER.activationJitter,
+                    jitterRatio
+                ) +
+            this.footprintReach
+        );
     }
 }

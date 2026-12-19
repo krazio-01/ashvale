@@ -1,14 +1,17 @@
 import { Vector3 } from "three";
 import type { ICombatant, Team } from "@/types/combat";
+import { emptyArray } from "@/lib/helpers";
+
+const OPPOSING_TEAM: Record<Team, Team> = { player: "enemy", enemy: "player" };
 
 export class CombatRegistry {
-    private static collectLivingWithin(
+    static collectLivingWithin(
         candidates: readonly ICombatant[],
         center: Vector3,
         radius: number,
         out: ICombatant[]
     ): ICombatant[] {
-        out.length = 0;
+        emptyArray(out);
 
         for (let index = 0; index < candidates.length; index += 1) {
             const combatant = candidates[index];
@@ -23,28 +26,44 @@ export class CombatRegistry {
     }
 
     readonly detailCentre = new Vector3();
+    frameIndex = 0;
     private readonly combatants: ICombatant[] = [];
-    private teammates: Record<Team, ICombatant[]> = { player: [], enemy: [] };
-    private opponents: Record<Team, ICombatant[]> = { player: [], enemy: [] };
+    private readonly teammates: Record<Team, ICombatant[]> = { player: [], enemy: [] };
+
+    beginFrame(centre: Vector3): void {
+        this.detailCentre.copy(centre);
+        this.frameIndex += 1;
+    }
 
     register(combatant: ICombatant): void {
         if (this.combatants.includes(combatant)) return;
 
         this.combatants.push(combatant);
-        this.rebuildTeamLists();
+        this.teammates[combatant.team].push(combatant);
     }
 
     unregister(combatant: ICombatant): void {
         const index = this.combatants.indexOf(combatant);
         if (index < 0) return;
 
-        const last = this.combatants.pop();
-        if (last && index < this.combatants.length) this.combatants[index] = last;
+        const lastIndex = this.combatants.length - 1;
+        if (index === lastIndex) {
+            this.combatants.pop();
+            this.teammates[combatant.team].pop();
+            return;
+        }
+        this.combatants[index] = this.combatants[lastIndex];
+        this.combatants.pop();
         this.rebuildTeamLists();
     }
 
     collectOpponents(team: Team, center: Vector3, radius: number, out: ICombatant[]): ICombatant[] {
-        return CombatRegistry.collectLivingWithin(this.opponents[team], center, radius, out);
+        return CombatRegistry.collectLivingWithin(
+            this.teammates[OPPOSING_TEAM[team]],
+            center,
+            radius,
+            out
+        );
     }
 
     collectTeammates(team: Team, center: Vector3, radius: number, out: ICombatant[]): ICombatant[] {
@@ -52,9 +71,7 @@ export class CombatRegistry {
     }
 
     private rebuildTeamLists(): void {
-        for (const team of Object.keys(this.teammates) as Team[]) {
-            this.teammates[team] = this.combatants.filter((combatant) => combatant.team === team);
-            this.opponents[team] = this.combatants.filter((combatant) => combatant.team !== team);
-        }
+        for (const teammates of Object.values(this.teammates)) teammates.length = 0;
+        for (const combatant of this.combatants) this.teammates[combatant.team].push(combatant);
     }
 }

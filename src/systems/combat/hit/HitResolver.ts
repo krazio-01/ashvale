@@ -1,5 +1,11 @@
 import type { IHitOutcome, ImpactTier, ReactionTier } from "@/types/combat";
 
+const REACTION_BY_IMPACT: Record<ImpactTier, ReactionTier> = {
+    light: "flinch",
+    heavy: "knockback",
+    finisher: "knockdown",
+};
+
 type DefenseResult = "ignored" | "evaded" | "perfectEvaded" | "parried" | "connected";
 
 export interface IDefenderSnapshot {
@@ -12,12 +18,6 @@ export interface IDefenderSnapshot {
     isArmored: boolean;
     isStaggered: boolean;
 }
-
-const REACTION_BY_IMPACT: Record<ImpactTier, ReactionTier> = {
-    light: "flinch",
-    heavy: "knockback",
-    finisher: "knockdown",
-};
 
 export function resolveDefense(
     defender: IDefenderSnapshot,

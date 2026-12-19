@@ -1,42 +1,98 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
-import { type Accessor, NodeIO } from "@gltf-transform/core";
+import {
+    type Accessor,
+    type Document,
+    type Material,
+    NodeIO,
+    Primitive,
+    type Texture,
+} from "@gltf-transform/core";
 import {
     EXTMeshoptCompression,
     KHRMeshQuantization,
     KHRTextureBasisu,
 } from "@gltf-transform/extensions";
 import { MeshoptDecoder, MeshoptEncoder } from "meshoptimizer";
-import { readJsonFile } from "../pipeline";
+import { CLOSED_HULL_EXTRAS_KEY } from "@/constants/world";
+import { PIPELINE_CONFIG, execFileAsync, readJsonFile } from "../pipeline";
 
 export const TEXTURE_ROLE = { base: "base", normal: "normal", strip: "strip" } as const;
 
+const HULL_VERTEX_STRIDE = 2 ** 24;
+
 export const COOKED_EXTENSIONS = [KHRTextureBasisu, KHRMeshQuantization, EXTMeshoptCompression];
 
-const TEXTURE_SLOTS: readonly { owner?: "pbrMetallicRoughness"; key: string; role: TextureRole }[] =
-    [
-        { owner: "pbrMetallicRoughness", key: "baseColorTexture", role: TEXTURE_ROLE.base },
-        { key: "normalTexture", role: TEXTURE_ROLE.normal },
-        { key: "emissiveTexture", role: TEXTURE_ROLE.base },
-        {
-            owner: "pbrMetallicRoughness",
-            key: "metallicRoughnessTexture",
-            role: TEXTURE_ROLE.strip,
-        },
-        { key: "occlusionTexture", role: TEXTURE_ROLE.strip },
-    ];
+export const TEXTURE_SLOTS: readonly ITextureSlot[] = [
+    {
+        owner: "pbrMetallicRoughness",
+        key: "baseColorTexture",
+        role: TEXTURE_ROLE.base,
+        fileRole: "baseColor",
+        keptOnImport: true,
+        textureOf: (material) => material.getBaseColorTexture(),
+        clear: (material) => material.setBaseColorTexture(null),
+    },
+    {
+        key: "normalTexture",
+        role: TEXTURE_ROLE.normal,
+        fileRole: "normal",
+        keptOnImport: true,
+        textureOf: (material) => material.getNormalTexture(),
+        clear: (material) => material.setNormalTexture(null),
+    },
+    {
+        key: "emissiveTexture",
+        role: TEXTURE_ROLE.base,
+        fileRole: "emissive",
+        keptOnImport: false,
+        textureOf: (material) => material.getEmissiveTexture(),
+        clear: (material) => material.setEmissiveTexture(null).setEmissiveFactor([0, 0, 0]),
+    },
+    {
+        owner: "pbrMetallicRoughness",
+        key: "metallicRoughnessTexture",
+        role: TEXTURE_ROLE.strip,
+        fileRole: "orm",
+        keptOnImport: false,
+        textureOf: (material) => material.getMetallicRoughnessTexture(),
+        clear: (material) => material.setMetallicRoughnessTexture(null),
+    },
+    {
+        key: "occlusionTexture",
+        role: TEXTURE_ROLE.strip,
+        fileRole: "occlusion",
+        keptOnImport: false,
+        textureOf: (material) => material.getOcclusionTexture(),
+        clear: (material) => material.setOcclusionTexture(null),
+    },
+];
 
 type TextureRole = (typeof TEXTURE_ROLE)[keyof typeof TEXTURE_ROLE];
 
+interface ITextureSlot {
+    owner?: "pbrMetallicRoughness";
+    key: string;
+    role: TextureRole;
+    fileRole: string;
+    keptOnImport: boolean;
+    textureOf: (material: Material) => Texture | null;
+    clear: (material: Material) => void;
+}
+
 interface ITextureReference {
     index: number;
+    texCoord?: number;
+    extensions?: { KHR_texture_transform?: unknown };
 }
 
 type TextureHolder = Partial<Record<string, ITextureReference>>;
 
 interface IGltfMaterial {
+    name?: string;
+    extras?: Record<string, unknown>;
     pbrMetallicRoughness?: {
         baseColorTexture?: ITextureReference;
         metallicRoughnessTexture?: ITextureReference;
@@ -53,6 +109,7 @@ interface IBasisuTexture {
 
 interface IGltfJson {
     images?: { uri?: string }[];
+    samplers?: { magFilter?: number; minFilter?: number; wrapS?: number; wrapT?: number }[];
     textures?: {
         source?: number;
         sampler?: number;
@@ -102,7 +159,10 @@ export class TextureRoleMap {
     }
 
     encodable(): [string, TextureRole][] {
-        return [...this.rolesByFile].filter(([, role]) => role !== TEXTURE_ROLE.strip);
+        const encodable: [string, TextureRole][] = [];
+        for (const [file, role] of this.rolesByFile)
+            if (role !== TEXTURE_ROLE.strip) encodable.push([file, role]);
+        return encodable;
     }
 }
 
@@ -142,6 +202,12 @@ export class GltfDocument {
         const textureIndexMap = this.rebuildTextures(imageIndexMap);
         this.remapMaterialTextures(textureIndexMap);
         if (imageIndexMap.size > 0) this.declareBasisuExtension();
+    }
+
+    markFoliageMaterials(pattern: RegExp): void {
+        for (const material of this.json.materials ?? [])
+            if (material.name && pattern.test(material.name))
+                material.extras = { ...material.extras, foliage: true };
     }
 
     writeTo(outputPath: string): void {
@@ -216,7 +282,7 @@ export class GltfDocument {
     }
 }
 
-class ImageFile {
+export class ImageFile {
     private static readonly IMAGE_HEAD_BYTES = 65536;
 
     private static readonly PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -306,10 +372,20 @@ export class TextureEncoder {
         "200",
     ];
 
-    private static readonly execFileAsync = promisify(execFile);
+    private static readonly DFD_OFFSET_FIELD = 48;
+
+    private static readonly DFD_COLOR_MODEL = 12;
+
+    private static readonly DFD_FIRST_CHANNEL_TYPE = 31;
+
+    private static readonly UASTC_COLOR_MODEL = 166;
+
+    private static readonly UASTC_RGB_CHANNEL_IDS: ReadonlySet<number> = new Set([0, 3]);
+
+    private static readonly CHANNEL_ID_MASK = 0x0f;
 
     static assertInstalled(): void {
-        execFileSync("ktx", ["--version"], { stdio: "ignore" });
+        TextureEncoder.encoderVersion();
     }
 
     static isValidKtx2(file: string): boolean {
@@ -322,12 +398,41 @@ export class TextureEncoder {
         }
     }
 
-    static readChannelType(file: string): string | undefined {
-        const info = execFileSync("ktx", ["info", file], { encoding: "utf8" });
-        return info
-            .split("\n")
-            .find((line) => line.includes("Channel Type"))
-            ?.trim();
+    static isUastcRgb(file: string): boolean {
+        const header = ImageFile.readHead(file, TextureEncoder.DFD_OFFSET_FIELD + 4);
+        if (header.length < TextureEncoder.DFD_OFFSET_FIELD + 4) return false;
+        const dfdOffset = header.readUInt32LE(TextureEncoder.DFD_OFFSET_FIELD);
+        const head = ImageFile.readHead(
+            file,
+            dfdOffset + TextureEncoder.DFD_FIRST_CHANNEL_TYPE + 1
+        );
+        return (
+            head[dfdOffset + TextureEncoder.DFD_COLOR_MODEL] === TextureEncoder.UASTC_COLOR_MODEL &&
+            TextureEncoder.UASTC_RGB_CHANNEL_IDS.has(
+                head[dfdOffset + TextureEncoder.DFD_FIRST_CHANNEL_TYPE] &
+                    TextureEncoder.CHANNEL_ID_MASK
+            )
+        );
+    }
+
+    private static encoderVersionOutput: string | null = null;
+
+    private static get cacheDirectory(): string {
+        return path.join(PIPELINE_CONFIG.builds.workRoot, PIPELINE_CONFIG.textures.cacheFolder);
+    }
+
+    private static encoderVersion(): string {
+        TextureEncoder.encoderVersionOutput ??= execFileSync("ktx", ["--version"], {
+            encoding: "utf8",
+        });
+        return TextureEncoder.encoderVersionOutput;
+    }
+
+    static pruneCache(usedKeys: ReadonlySet<string>): void {
+        if (!fs.existsSync(TextureEncoder.cacheDirectory)) return;
+        for (const file of fs.readdirSync(TextureEncoder.cacheDirectory))
+            if (!usedKeys.has(path.parse(file).name))
+                fs.rmSync(path.join(TextureEncoder.cacheDirectory, file), { force: true });
     }
 
     static async encode(
@@ -335,7 +440,7 @@ export class TextureEncoder {
         role: TextureRole,
         outputFile: string,
         maxTextureSize: number
-    ): Promise<void> {
+    ): Promise<string> {
         fs.mkdirSync(path.dirname(outputFile), { recursive: true });
         const { width, height } = TextureEncoder.fitDimensions(sourceFile, maxTextureSize);
         const args = [
@@ -350,9 +455,25 @@ export class TextureEncoder {
                 : TextureEncoder.BASE_ENCODE_ARGS),
         ];
 
-        await TextureEncoder.execFileAsync("ktx", [...args, sourceFile, outputFile]);
-        if (!TextureEncoder.isValidKtx2(outputFile))
+        const key = createHash("sha256")
+            .update(fs.readFileSync(sourceFile))
+            .update(JSON.stringify(args))
+            .update(TextureEncoder.encoderVersion())
+            .digest("hex");
+        const cachedFile = path.join(TextureEncoder.cacheDirectory, `${key}.ktx2`);
+        if (TextureEncoder.isValidKtx2(cachedFile)) {
+            fs.copyFileSync(cachedFile, outputFile);
+            return key;
+        }
+
+        fs.mkdirSync(TextureEncoder.cacheDirectory, { recursive: true });
+        const pendingFile = `${cachedFile}.${process.pid}.${path.basename(outputFile)}.pending`;
+        await execFileAsync("ktx", [...args, sourceFile, pendingFile]);
+        if (!TextureEncoder.isValidKtx2(pendingFile))
             throw new Error(`ktx produced an invalid file: ${outputFile}`);
+        fs.renameSync(pendingFile, cachedFile);
+        fs.copyFileSync(cachedFile, outputFile);
+        return key;
     }
 
     private static fitDimensions(file: string, maxTextureSize: number): IImageDimensions {
@@ -378,11 +499,93 @@ export const createGltfIo = async (
     });
 };
 
-export const accessorElements = (accessor: Accessor): number[][] =>
-    Array.from({ length: accessor.getCount() }, (_, index) => accessor.getElement(index, []));
+export const accessorValues = (accessor: Accessor): number[] => {
+    const size = accessor.getElementSize();
+    const count = accessor.getCount();
+    const values = new Array<number>(count * size);
+    const element: number[] = [];
+    let offset = 0;
+    for (let index = 0; index < count; index += 1) {
+        accessor.getElement(index, element);
+        for (let component = 0; component < size; component += 1)
+            values[offset++] = element[component];
+    }
+    return values;
+};
 
 export const textureSlotsOf = (material: IGltfMaterial) =>
     TEXTURE_SLOTS.map(({ owner, key, role }) => {
         const holder = (owner ? material[owner] : material) as TextureHolder | undefined;
         return { holder, key, role, reference: holder?.[key] };
     });
+
+const isClosedHull = (primitive: Primitive, windingSign: number): boolean => {
+    const positions = primitive.getAttribute("POSITION");
+    if (!positions || primitive.getMode() !== Primitive.Mode.TRIANGLES) return false;
+    const indices = primitive.getIndices();
+    const indexCount = indices ? indices.getCount() : positions.getCount();
+    const vertexIds = new Map<string, number>();
+    const corners: number[][] = [[], [], []];
+    const ids = [0, 0, 0];
+    const directedEdges = new Map<number, number>();
+    let signedVolume = 0;
+    for (let first = 0; first < indexCount; first += 3) {
+        for (let corner = 0; corner < 3; corner += 1) {
+            const vertex = indices ? indices.getScalar(first + corner) : first + corner;
+            const position = positions.getElement(vertex, corners[corner]);
+            const key = position.join(",");
+            let id = vertexIds.get(key);
+            if (id === undefined) {
+                id = vertexIds.size;
+                vertexIds.set(key, id);
+            }
+            ids[corner] = id;
+        }
+        if (ids[0] === ids[1] || ids[1] === ids[2] || ids[2] === ids[0]) continue;
+        for (let corner = 0; corner < 3; corner += 1) {
+            const edge = ids[corner] * HULL_VERTEX_STRIDE + ids[(corner + 1) % 3];
+            directedEdges.set(edge, (directedEdges.get(edge) ?? 0) + 1);
+        }
+        const [a, b, c] = corners;
+        signedVolume +=
+            a[0] * (b[1] * c[2] - b[2] * c[1]) -
+            a[1] * (b[0] * c[2] - b[2] * c[0]) +
+            a[2] * (b[0] * c[1] - b[1] * c[0]);
+    }
+    if (signedVolume * windingSign <= 0) return false;
+    for (const [edge, count] of directedEdges) {
+        const from = Math.floor(edge / HULL_VERTEX_STRIDE);
+        const to = edge - from * HULL_VERTEX_STRIDE;
+        if (count !== 1 || directedEdges.get(to * HULL_VERTEX_STRIDE + from) !== 1) return false;
+    }
+    return true;
+};
+
+const windingSignOf = (matrix: readonly number[]): number =>
+    Math.sign(
+        matrix[0] * (matrix[5] * matrix[10] - matrix[6] * matrix[9]) -
+            matrix[4] * (matrix[1] * matrix[10] - matrix[2] * matrix[9]) +
+            matrix[8] * (matrix[1] * matrix[6] - matrix[2] * matrix[5])
+    );
+
+export const markClosedHulls = (document: Document): void => {
+    const closedByMaterial = new Map<Material, boolean>();
+    for (const node of document.getRoot().listNodes()) {
+        const mesh = node.getMesh();
+        if (!mesh) continue;
+        const windingSign = windingSignOf(node.getWorldMatrix());
+        for (const primitive of mesh.listPrimitives()) {
+            const material = primitive.getMaterial();
+            if (material)
+                closedByMaterial.set(
+                    material,
+                    (closedByMaterial.get(material) ?? true) && isClosedHull(primitive, windingSign)
+                );
+        }
+    }
+    for (const [material, closed] of closedByMaterial)
+        if (closed)
+            material
+                .setDoubleSided(false)
+                .setExtras({ ...material.getExtras(), [CLOSED_HULL_EXTRAS_KEY]: true });
+};

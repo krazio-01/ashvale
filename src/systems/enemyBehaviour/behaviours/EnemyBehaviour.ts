@@ -1,9 +1,7 @@
 import type { Vector3 } from "three";
 import type { AwarenessMeter } from "@/systems/enemyBehaviour/perception/AwarenessMeter";
 import type { IEnemyArchetype, AlertPhase } from "@/types/combat";
-import { LOOK_AROUND } from "@/constants/enemies";
-import { valueInRange, randomOffset } from "@/lib/helpers";
-import type { RandomSource } from "@/lib/helpers";
+import { valueInRange, randomOffset, type RandomSource } from "@/lib/helpers";
 
 export interface IEnemyBody {
     readonly position: Vector3;
@@ -26,15 +24,11 @@ export interface IEnemyCombatBody extends IEnemyBody {
 }
 
 export abstract class EnemyBehaviour<Body extends IEnemyBody = IEnemyBody> {
-    protected readonly body: Body;
-    protected readonly awareness: AwarenessMeter;
-    protected readonly random: RandomSource;
-
-    constructor(body: Body, awareness: AwarenessMeter, random: RandomSource) {
-        this.body = body;
-        this.awareness = awareness;
-        this.random = random;
-    }
+    constructor(
+        protected readonly body: Body,
+        protected readonly awareness: AwarenessMeter,
+        protected readonly random: RandomSource
+    ) {}
 
     enter(): void {}
 
@@ -44,37 +38,41 @@ export abstract class EnemyBehaviour<Body extends IEnemyBody = IEnemyBody> {
 }
 
 export class LookAround {
-    private readonly body: IEnemyBody;
-    private readonly random: RandomSource;
-    private secondsUntilGlance = 0;
+    private secondsUntilTurn = 0;
+    private isGlancing = false;
     private baseYaw = 0;
 
-    constructor(body: IEnemyBody, random: RandomSource) {
-        this.body = body;
-        this.random = random;
-    }
+    constructor(
+        private readonly body: IEnemyBody,
+        private readonly random: RandomSource
+    ) {}
 
     reset(): void {
-        this.secondsUntilGlance = 0;
+        this.isGlancing = false;
+        this.secondsUntilTurn = valueInRange(this.body.archetype.look.restSeconds, this.random());
         this.baseYaw = this.body.yaw;
     }
 
     tick(deltaSeconds: number): void {
-        this.secondsUntilGlance -= deltaSeconds;
-        if (this.secondsUntilGlance > 0) return;
+        this.secondsUntilTurn -= deltaSeconds;
+        if (this.secondsUntilTurn > 0) return;
 
-        this.secondsUntilGlance = valueInRange(LOOK_AROUND.glanceSeconds, this.random());
-        this.body.setFacingYaw(this.baseYaw + randomOffset(this.random, LOOK_AROUND.maxTurn));
+        const { restSeconds, glanceSeconds, maxTurn } = this.body.archetype.look;
+        this.isGlancing = !this.isGlancing;
+        this.secondsUntilTurn = valueInRange(
+            this.isGlancing ? glanceSeconds : restSeconds,
+            this.random()
+        );
+        this.body.setFacingYaw(
+            this.isGlancing ? this.baseYaw + randomOffset(this.random, maxTurn) : this.baseYaw
+        );
     }
 }
 
 export class BehaviourSelector {
-    private readonly behaviours: Readonly<Record<AlertPhase, EnemyBehaviour>>;
     private active: EnemyBehaviour | null = null;
 
-    constructor(behaviours: Readonly<Record<AlertPhase, EnemyBehaviour>>) {
-        this.behaviours = behaviours;
-    }
+    constructor(private readonly behaviours: Readonly<Record<AlertPhase, EnemyBehaviour>>) {}
 
     tick(phase: AlertPhase, deltaSeconds: number): void {
         const next = this.behaviours[phase];

@@ -6,6 +6,7 @@ import {
     SHARED_REACTIONS,
     WEAPON_HIT_SHAPE,
 } from "@/systems/combat/moveSets/moveDefinition";
+import type { MoveDefaults } from "@/systems/combat/moveSets/moveDefinition";
 import type {
     HitShape,
     ICancelWindow,
@@ -13,8 +14,9 @@ import type {
     IMoveSet,
     IMoveWindow,
     ImpactTier,
+    MoveTag,
     IProjectileLaunch,
-    IGapCloseWindow,
+    IWarpWindow,
     SwingDirection,
 } from "@/types/combat";
 
@@ -25,8 +27,13 @@ export const ENEMY_DEFENSE_MOVE_IDS = {
 
 const RECOVERY_CANCEL_AFTER = 0.25;
 const LATEST_MOVEMENT_CANCEL = 0.95;
-const CHAIN_INTO = ["light", "heavy"] as const;
+const CHAIN_INTO: readonly MoveTag[] = ["light", "heavy"];
 const TRACKING_TURN_RATE = 6;
+const ENEMY_MOVE_DEFAULTS: MoveDefaults = {
+    fadeSeconds: 0.08,
+    requires: "any",
+    minimumWindupSeconds: ATTACK_WARNING.minimumWindupSeconds,
+};
 
 interface IStrikeSpec {
     id: string;
@@ -43,7 +50,7 @@ interface IStrikeSpec {
     armor?: IMoveWindow;
     chainAt?: number;
     followedBy?: string;
-    gapClose?: IGapCloseWindow;
+    warp?: IWarpWindow;
 }
 
 interface IProjectileMoveSpec {
@@ -54,37 +61,38 @@ interface IProjectileMoveSpec {
     chainAt?: number;
 }
 
-function baseMove(id: string, clip: string, playbackRate: number): IMoveDefinition {
-    return defineMove(
-        {
-            fadeSeconds: 0.08,
-            requires: "any",
-            minimumWindupSeconds: ATTACK_WARNING.minimumWindupSeconds,
-        },
-        { id, clip, tags: ["light"], playbackRate }
-    );
+function baseMove(id: string, clip: string, playbackRate = 1): IMoveDefinition {
+    return defineMove(ENEMY_MOVE_DEFAULTS, { id, clip, tags: ["light"], playbackRate });
 }
 
-function attackCancels(committedUntil: number, chainAt: number | undefined): ICancelWindow[] {
-    const cancels: ICancelWindow[] = [];
-    if (chainAt !== undefined) cancels.push({ from: chainAt, to: 1, into: CHAIN_INTO });
-    cancels.push({
+function attackTracking(to: number): NonNullable<IMoveDefinition["tracking"]> {
+    return { from: 0, to, turnRate: TRACKING_TURN_RATE };
+}
+
+function attackCancels(committedUntil: number, chainAt?: number): ICancelWindow[] {
+    const movementCancel: ICancelWindow = {
         from: Math.min(committedUntil + RECOVERY_CANCEL_AFTER, LATEST_MOVEMENT_CANCEL),
         to: 1,
         into: ["movement"],
-    });
-    return cancels;
+    };
+
+    return chainAt === undefined
+        ? [movementCancel]
+        : [{ from: chainAt, to: 1, into: CHAIN_INTO }, movementCancel];
 }
 
 export function strike(spec: IStrikeSpec): IMoveDefinition {
+    return buildStrike(spec, spec.followedBy);
+}
+
+function buildStrike(spec: IStrikeSpec, followedBy: string | undefined): IMoveDefinition {
     const [from, to] = spec.window;
     const { shape = WEAPON_HIT_SHAPE, dodgeOnly = false } = spec;
-    return {
-        ...baseMove(spec.id, spec.clip, spec.playbackRate ?? 1),
+    return Object.assign(baseMove(spec.id, spec.clip, spec.playbackRate), {
         armor: spec.armor,
-        gapClose: spec.gapClose,
-        followedBy: spec.followedBy,
-        tracking: { from: 0, to: from, turnRate: TRACKING_TURN_RATE },
+        warp: spec.warp,
+        followedBy,
+        tracking: attackTracking(from),
         hits: [
             hitWindow(from, to, {
                 shape,
@@ -98,7 +106,7 @@ export function strike(spec: IStrikeSpec): IMoveDefinition {
             }),
         ],
         cancels: attackCancels(to, spec.chainAt),
-    };
+    });
 }
 
 export function strikeWithRecovery(
@@ -106,24 +114,22 @@ export function strikeWithRecovery(
     recoveryClip: string
 ): IMoveDefinition[] {
     const recoveryId = `${spec.id}_recover`;
-    return [strike({ ...spec, followedBy: recoveryId }), recovery(recoveryId, recoveryClip)];
+    return [buildStrike(spec, recoveryId), recovery(recoveryId, recoveryClip)];
 }
 
 export function projectileMove(spec: IProjectileMoveSpec): IMoveDefinition {
-    return {
-        ...baseMove(spec.id, spec.clip, spec.playbackRate ?? 1),
-        tracking: { from: 0, to: spec.projectile.at, turnRate: TRACKING_TURN_RATE },
+    return Object.assign(baseMove(spec.id, spec.clip, spec.playbackRate), {
+        tracking: attackTracking(spec.projectile.at),
         projectile: spec.projectile,
         cancels: attackCancels(spec.projectile.at, spec.chainAt),
-    };
+    });
 }
 
 function recovery(id: string, clip: string): IMoveDefinition {
-    return {
-        ...baseMove(id, clip, 1),
-        tags: [],
-        cancels: [{ from: 0.5, to: 1, into: ["movement", "dodge", "parry"] }],
-    };
+    const move = baseMove(id, clip);
+    move.tags = [];
+    move.cancels = [{ from: 0.5, to: 1, into: ["movement", "dodge", "parry"] }];
+    return move;
 }
 
 export function enemyMoveSet(
@@ -132,14 +138,14 @@ export function enemyMoveSet(
 ): IMoveSet {
     const byId: Record<string, IMoveDefinition> = {
         [ENEMY_DEFENSE_MOVE_IDS.parry]: {
-            ...baseMove(ENEMY_DEFENSE_MOVE_IDS.parry, CLIP.parry, 1),
+            ...baseMove(ENEMY_DEFENSE_MOVE_IDS.parry, CLIP.parry),
             tags: ["parry"],
             fadeSeconds: 0.03,
             parrySeconds: PARRY.windowSeconds,
             cancels: [{ from: 0.55, to: 1, into: ["movement"] }],
         },
         [ENEMY_DEFENSE_MOVE_IDS.dodge]: {
-            ...baseMove(ENEMY_DEFENSE_MOVE_IDS.dodge, dodgeClip, 1),
+            ...baseMove(ENEMY_DEFENSE_MOVE_IDS.dodge, dodgeClip),
             tags: ["dodge"],
             fadeSeconds: 0.04,
             rootMotionScale: 0.5,
@@ -152,8 +158,6 @@ export function enemyMoveSet(
     return {
         moves: byId,
         entry: {},
-        sprintEntry: {},
-        airEntry: {},
         reactions: {
             flinch: [CLIP.reactFlinch],
             knockback: [CLIP.reactKnockback],

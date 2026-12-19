@@ -1,4 +1,4 @@
-import { Matrix3, Matrix4, Quaternion, SkinnedMesh, Vector3 } from "three";
+import { Matrix4, Quaternion, SkinnedMesh, Vector3 } from "three";
 import type { Bone, Object3D, Skeleton } from "three";
 import { PHYSICS } from "@/constants/physics";
 import { sheetTangents } from "@/systems/physics/ClothBody";
@@ -9,6 +9,12 @@ interface ISkinBone {
     bone: Object3D;
     inverse: Matrix4;
     matrix: Matrix4;
+    used: boolean;
+}
+
+interface ISkinBlend {
+    matrix: Matrix4;
+    influences: { matrix: Matrix4; weight: number }[];
 }
 
 interface IBodyBinding {
@@ -16,93 +22,55 @@ interface IBodyBinding {
     rows: number;
     bones: Object3D[];
     nodeBindWorld: Matrix4[];
-    nodeGroup: Int32Array;
-    groupNode: Int32Array;
-    groupSkin: Matrix4[];
-    skinSlots: Int32Array;
-    skinWeights: Float64Array;
+    nodeSkin: Matrix4[];
+    blends: ISkinBlend[];
     restPositions: Float64Array;
     restNormals: Float64Array;
     homes: Float64Array;
     normals: Float64Array;
+    nodesOnAttachment: Matrix4[];
 }
 
 export class SkeletonBinding implements IPhysicsBinding {
-    private static readonly scratchBasisDown = new Vector3();
-
-    private static readonly scratchBasisAcross = new Vector3();
-
-    private static readonly scratchBasisNormal = new Vector3();
-
-    private static readonly scratchBasisMatrix = new Matrix4();
-
     private static readonly DEGENERATE_LENGTH_SQ = PHYSICS.epsilon.geometry;
-
-    private static readonly scratchPoint = new Vector3();
-
-    private static readonly scratchHomeDown = new Vector3();
-
-    private static readonly scratchHomeAcross = new Vector3();
-
-    private static readonly scratchRotationMatrix = new Matrix4();
-
-    private static readonly scratchNormalMatrix = new Matrix3();
-
-    private static readonly scratchHomeRotation = new Quaternion();
-
-    private static readonly scratchDelta = new Quaternion();
-
-    private static readonly scratchScale = new Vector3();
-
     private static readonly SKIN_INFLUENCES = 4;
 
+    private static readonly scratchBasisDown = new Vector3();
+    private static readonly scratchBasisAcross = new Vector3();
+    private static readonly scratchBasisNormal = new Vector3();
+    private static readonly scratchBasisMatrix = new Matrix4();
+    private static readonly scratchPoint = new Vector3();
+    private static readonly scratchHomeDown = new Vector3();
+    private static readonly scratchHomeAcross = new Vector3();
+    private static readonly scratchRotationMatrix = new Matrix4();
+    private static readonly scratchHomeRotation = new Quaternion();
+    private static readonly scratchDelta = new Quaternion();
+    private static readonly scratchScale = new Vector3();
+    private static readonly scratchAttachInverse = new Matrix4();
+    private static readonly scratchSkin = new Matrix4();
+
     private static basisQuaternion(across: Vector3, down: Vector3, out: Quaternion): Quaternion {
-        if (down.lengthSq() < SkeletonBinding.DEGENERATE_LENGTH_SQ)
-            SkeletonBinding.scratchBasisDown.set(0, -1, 0);
-        else SkeletonBinding.scratchBasisDown.copy(down).normalize();
-        SkeletonBinding.scratchBasisAcross
-            .copy(across)
-            .addScaledVector(
-                SkeletonBinding.scratchBasisDown,
-                -across.dot(SkeletonBinding.scratchBasisDown)
-            );
-        if (SkeletonBinding.scratchBasisAcross.lengthSq() < SkeletonBinding.DEGENERATE_LENGTH_SQ) {
-            if (Math.abs(SkeletonBinding.scratchBasisDown.x) > 0.9)
-                SkeletonBinding.scratchBasisAcross.set(0, 1, 0);
-            else SkeletonBinding.scratchBasisAcross.set(1, 0, 0);
-            SkeletonBinding.scratchBasisAcross.addScaledVector(
-                SkeletonBinding.scratchBasisDown,
-                -SkeletonBinding.scratchBasisAcross.dot(SkeletonBinding.scratchBasisDown)
-            );
+        const x = SkeletonBinding.scratchBasisAcross;
+        const y = SkeletonBinding.scratchBasisDown;
+        const z = SkeletonBinding.scratchBasisNormal;
+        if (down.lengthSq() < SkeletonBinding.DEGENERATE_LENGTH_SQ) y.set(0, -1, 0);
+        else y.copy(down).normalize();
+        x.copy(across).addScaledVector(y, -across.dot(y));
+        if (x.lengthSq() < SkeletonBinding.DEGENERATE_LENGTH_SQ) {
+            if (Math.abs(y.x) > 0.9) x.set(0, 1, 0);
+            else x.set(1, 0, 0);
+            x.addScaledVector(y, -x.dot(y));
         }
-        SkeletonBinding.scratchBasisAcross.normalize();
-        SkeletonBinding.scratchBasisNormal.crossVectors(
-            SkeletonBinding.scratchBasisAcross,
-            SkeletonBinding.scratchBasisDown
-        );
-        SkeletonBinding.scratchBasisMatrix.makeBasis(
-            SkeletonBinding.scratchBasisAcross,
-            SkeletonBinding.scratchBasisDown,
-            SkeletonBinding.scratchBasisNormal
-        );
-        return out.setFromRotationMatrix(SkeletonBinding.scratchBasisMatrix);
+        x.normalize();
+        z.crossVectors(x, y);
+        return out.setFromRotationMatrix(SkeletonBinding.scratchBasisMatrix.makeBasis(x, y, z));
     }
 
     private static composeAnimatedNode(body: IBodyBinding, node: number): Matrix4 {
         return body.bones[node].matrixWorld.multiplyMatrices(
-            body.groupSkin[body.nodeGroup[node]],
+            body.nodeSkin[node],
             body.nodeBindWorld[node]
         );
-    }
-
-    private static boneIndexIn(
-        skeleton: Skeleton,
-        bone: Object3D,
-        missingError: (name: string) => string
-    ): number {
-        const index = skeleton.bones.indexOf(bone as Bone);
-        if (index < 0) throw new Error(missingError(bone.name));
-        return index;
     }
 
     private readonly model: Object3D;
@@ -112,35 +80,63 @@ export class SkeletonBinding implements IPhysicsBinding {
     private readonly referenceBone: Object3D;
     private readonly skinBones: ISkinBone[] = [];
     private readonly bodies: IBodyBinding[];
+    private skinReady = false;
+    private homesReady = false;
 
     constructor(model: Object3D, definition: IPhysicsDefinition) {
         this.model = model;
         this.definition = definition;
+        const byName = new Map<string, Object3D>();
+        const skeletons: Skeleton[] = [];
+        model.traverse((bone) => {
+            if (bone instanceof SkinnedMesh) skeletons.push(bone.skeleton);
+            if (!byName.has(bone.name)) byName.set(bone.name, bone);
+        });
         const find = (name: string): Object3D => {
-            const bone = model.getObjectByName(name);
+            const bone = byName.get(name);
             if (!bone) throw new Error(ERRORS.physicsBoneMissing(name));
             return bone;
         };
-        const skeleton = SkeletonBinding.findSkeleton(
-            model,
-            find(definition.bodies[0].nodeBones[0])
-        );
+        const firstNode = find(definition.bodies[0].nodeBones[0]);
+        const skeleton = skeletons.find((candidate) => candidate.bones.includes(firstNode as Bone));
+        if (!skeleton) throw new Error(ERRORS.latticeWithoutSkin);
         this.referenceBone = find(definition.referenceBone);
+        const inverses = new Map<Object3D, Matrix4>();
+        skeleton.bones.forEach((bone, index) => {
+            if (!inverses.has(bone)) inverses.set(bone, skeleton.boneInverses[index]);
+        });
         const slots = new Map<string, number>();
         this.attachBones = definition.bodies.map((body) => find(body.attachBone));
         this.colliderBones = definition.colliders.map((collider) => find(collider.bone));
-        this.bodies = definition.bodies.map((body) => this.bindBody(body, skeleton, find, slots));
+        this.bodies = definition.bodies.map((body) => this.bindBody(body, inverses, find, slots));
+        this.skinBones = this.skinBones.filter((skin) => skin.used);
+        for (const body of this.bodies)
+            for (const bone of body.bones) {
+                bone.matrixAutoUpdate = false;
+                bone.matrixWorldAutoUpdate = false;
+            }
     }
 
     prepareFrame(includeHomes = true, isPoseCurrent = false): void {
         if (!isPoseCurrent) this.model.updateWorldMatrix(true, true);
-        for (const skin of this.skinBones)
-            skin.matrix.multiplyMatrices(skin.bone.matrixWorld, skin.inverse);
-        for (const body of this.bodies) {
-            for (let group = 0; group < body.groupSkin.length; group++) this.blendSkin(body, group);
-            if (!includeHomes) continue;
-            for (let node = 0; node < body.nodeGroup.length; node++) this.placeHome(body, node);
+        let changed = !this.skinReady;
+        const current = SkeletonBinding.scratchSkin;
+        for (const skin of this.skinBones) {
+            current.multiplyMatrices(skin.bone.matrixWorld, skin.inverse);
+            if (current.equals(skin.matrix)) continue;
+            skin.matrix.copy(current);
+            changed = true;
         }
+        if (changed) {
+            for (const body of this.bodies)
+                for (const blend of body.blends) SkeletonBinding.blendSkin(blend);
+            this.skinReady = true;
+            this.homesReady = false;
+        }
+        if (!includeHomes || this.homesReady) return;
+        for (const body of this.bodies)
+            for (let node = 0; node < body.nodeSkin.length; node++) this.placeHome(body, node);
+        this.homesReady = true;
     }
 
     referenceWorld(outPosition: Vector3, outRotation: Quaternion): void {
@@ -216,116 +212,173 @@ export class SkeletonBinding implements IPhysicsBinding {
         world.elements[14] += position.z - SkeletonBinding.scratchPoint.z;
     }
 
-    private blendSkin(body: IBodyBinding, group: number): void {
-        const elements = body.groupSkin[group].elements;
-        elements.fill(0);
-        const first = body.groupNode[group] * SkeletonBinding.SKIN_INFLUENCES;
-        for (let slot = first; slot < first + SkeletonBinding.SKIN_INFLUENCES; slot++) {
-            const weight = body.skinWeights[slot];
-            if (weight === 0) continue;
-            const source = this.skinBones[body.skinSlots[slot]].matrix.elements;
-            for (let element = 0; element < 16; element++)
-                elements[element] += source[element] * weight;
+    pinNodesToAttachments(): void {
+        const inverse = SkeletonBinding.scratchAttachInverse;
+        for (let bodyIndex = 0; bodyIndex < this.bodies.length; bodyIndex++) {
+            const body = this.bodies[bodyIndex];
+            const local = body.nodesOnAttachment;
+            inverse.copy(this.attachBones[bodyIndex].matrixWorld).invert();
+            for (let node = 0; node < body.bones.length; node++)
+                local[node].multiplyMatrices(inverse, body.bones[node].matrixWorld);
         }
     }
 
+    moveNodesWithAttachments(isPoseCurrent: boolean): void {
+        if (!isPoseCurrent) this.model.updateWorldMatrix(true, true);
+        for (let bodyIndex = 0; bodyIndex < this.bodies.length; bodyIndex++) {
+            const body = this.bodies[bodyIndex];
+            const attachment = this.attachBones[bodyIndex].matrixWorld;
+            const local = body.nodesOnAttachment;
+            for (let node = 0; node < body.bones.length; node++)
+                body.bones[node].matrixWorld.multiplyMatrices(attachment, local[node]);
+        }
+    }
+
+    private static blendSkin({ matrix, influences }: ISkinBlend): void {
+        const out = matrix.elements;
+        const count = out.length;
+        if (!influences.length) {
+            out.fill(0);
+            return;
+        }
+        const first = influences[0].matrix.elements;
+        const firstWeight = influences[0].weight;
+        if (influences.length === 1) {
+            for (let element = 0; element < count; element++)
+                out[element] = first[element] * firstWeight;
+            return;
+        }
+        const second = influences[1].matrix.elements;
+        const secondWeight = influences[1].weight;
+        if (influences.length === 2) {
+            for (let element = 0; element < count; element++)
+                out[element] = first[element] * firstWeight + second[element] * secondWeight;
+            return;
+        }
+        const third = influences[2].matrix.elements;
+        const thirdWeight = influences[2].weight;
+        if (influences.length === 3) {
+            for (let element = 0; element < count; element++)
+                out[element] =
+                    first[element] * firstWeight +
+                    second[element] * secondWeight +
+                    third[element] * thirdWeight;
+            return;
+        }
+        const fourth = influences[3].matrix.elements;
+        const fourthWeight = influences[3].weight;
+        for (let element = 0; element < count; element++)
+            out[element] =
+                first[element] * firstWeight +
+                second[element] * secondWeight +
+                third[element] * thirdWeight +
+                fourth[element] * fourthWeight;
+    }
+
     private placeHome(body: IBodyBinding, node: number): void {
-        const skin = body.groupSkin[body.nodeGroup[node]];
-        SkeletonBinding.scratchPoint
-            .fromArray(body.restPositions, node * 3)
-            .applyMatrix4(skin)
-            .toArray(body.homes, node * 3);
-        SkeletonBinding.scratchNormalMatrix.setFromMatrix4(skin);
-        SkeletonBinding.scratchPoint
-            .fromArray(body.restNormals, node * 3)
-            .applyMatrix3(SkeletonBinding.scratchNormalMatrix)
-            .normalize()
-            .toArray(body.normals, node * 3);
+        const e = body.nodeSkin[node].elements;
+        const offset = node * 3;
+        const x = body.restPositions[offset];
+        const y = body.restPositions[offset + 1];
+        const z = body.restPositions[offset + 2];
+        const w = 1 / (e[3] * x + e[7] * y + e[11] * z + e[15]);
+        body.homes[offset] = (e[0] * x + e[4] * y + e[8] * z + e[12]) * w;
+        body.homes[offset + 1] = (e[1] * x + e[5] * y + e[9] * z + e[13]) * w;
+        body.homes[offset + 2] = (e[2] * x + e[6] * y + e[10] * z + e[14]) * w;
+
+        const rx = body.restNormals[offset];
+        const ry = body.restNormals[offset + 1];
+        const rz = body.restNormals[offset + 2];
+        const nx = e[0] * rx + e[4] * ry + e[8] * rz;
+        const ny = e[1] * rx + e[5] * ry + e[9] * rz;
+        const nz = e[2] * rx + e[6] * ry + e[10] * rz;
+        const inverseLength = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+        body.normals[offset] = nx * inverseLength;
+        body.normals[offset + 1] = ny * inverseLength;
+        body.normals[offset + 2] = nz * inverseLength;
     }
 
     private bindBody(
         body: IPhysicsBodyDefinition,
-        skeleton: Skeleton,
+        inverses: ReadonlyMap<Object3D, Matrix4>,
         find: (name: string) => Object3D,
         slots: Map<string, number>
     ): IBodyBinding {
         const nodes = body.columns * body.rows;
         const bones = body.nodeBones.map(find);
-        const nodeBindWorld = bones.map((bone) =>
-            skeleton.boneInverses[
-                SkeletonBinding.boneIndexIn(skeleton, bone, ERRORS.latticeBoneMissing)
-            ]
-                .clone()
-                .invert()
-        );
-        for (const bone of bones) {
-            bone.matrixAutoUpdate = false;
-            bone.matrixWorldAutoUpdate = false;
-        }
-        const skinSlots = Int32Array.from(body.skinBones, (name) =>
-            this.skinSlot(name, skeleton, find, slots)
-        );
-        const skinWeights = Float64Array.from(body.skinWeights);
-        const groups = new Map<string, number>();
-        const nodeGroup = new Int32Array(nodes);
-        const groupNode: number[] = [];
-        for (let node = 0; node < nodes; node++) {
-            const first = node * SkeletonBinding.SKIN_INFLUENCES;
-            const key = `${skinSlots.subarray(first, first + SkeletonBinding.SKIN_INFLUENCES).join()}|${skinWeights.subarray(first, first + SkeletonBinding.SKIN_INFLUENCES).join()}`;
-            let group = groups.get(key);
-            if (group === undefined) {
-                group = groupNode.length;
-                groups.set(key, group);
-                groupNode.push(node);
-            }
-            nodeGroup[node] = group;
-        }
+        const nodeBindWorld = bones.map((bone) => {
+            const inverse = inverses.get(bone);
+            if (!inverse) throw new Error(ERRORS.latticeBoneMissing(bone.name));
+            return inverse.clone().invert();
+        });
+        const { nodeSkin, blends } = this.bindSkin(body, inverses, find, slots);
         return {
             columns: body.columns,
             rows: body.rows,
             bones,
             nodeBindWorld,
-            nodeGroup,
-            groupNode: Int32Array.from(groupNode),
-            groupSkin: groupNode.map(() => new Matrix4()),
-            skinSlots,
-            skinWeights,
+            nodeSkin,
+            blends,
             restPositions: Float64Array.from(body.restPositions),
             restNormals: Float64Array.from(body.restNormals),
             homes: new Float64Array(nodes * 3),
             normals: new Float64Array(nodes * 3),
+            nodesOnAttachment: bones.map(() => new Matrix4()),
         };
+    }
+
+    private bindSkin(
+        body: IPhysicsBodyDefinition,
+        inverses: ReadonlyMap<Object3D, Matrix4>,
+        find: (name: string) => Object3D,
+        slots: Map<string, number>
+    ): Pick<IBodyBinding, "nodeSkin" | "blends"> {
+        const nodeSkin: Matrix4[] = [];
+        const blends: ISkinBlend[] = [];
+        const groups = new Map<string, Matrix4>();
+        const weights = body.skinWeights;
+        const indices = body.skinBones.map((name) => this.skinSlot(name, inverses, find, slots));
+        for (let first = 0; first < indices.length; first += SkeletonBinding.SKIN_INFLUENCES) {
+            const end = first + SkeletonBinding.SKIN_INFLUENCES;
+            let key = "";
+            for (let slot = first; slot < end; slot++)
+                if (weights[slot] !== 0) key += `${indices[slot]}:${weights[slot]}|`;
+            let matrix = groups.get(key);
+            if (!matrix) {
+                const influences: ISkinBlend["influences"] = [];
+                for (let slot = first; slot < end; slot++) {
+                    const weight = weights[slot];
+                    if (weight === 0) continue;
+                    const skin = this.skinBones[indices[slot]];
+                    skin.used = true;
+                    influences.push({ matrix: skin.matrix, weight });
+                }
+                if (influences.length === 1 && influences[0].weight === 1)
+                    matrix = influences[0].matrix;
+                else {
+                    matrix = new Matrix4();
+                    blends.push({ matrix, influences });
+                }
+                groups.set(key, matrix);
+            }
+            nodeSkin.push(matrix);
+        }
+        return { nodeSkin, blends };
     }
 
     private skinSlot(
         name: string,
-        skeleton: Skeleton,
+        inverses: ReadonlyMap<Object3D, Matrix4>,
         find: (name: string) => Object3D,
         slots: Map<string, number>
     ): number {
         const known = slots.get(name);
         if (known !== undefined) return known;
         const bone = find(name);
-        const inverse =
-            skeleton.boneInverses[
-                SkeletonBinding.boneIndexIn(skeleton, bone, ERRORS.skinBoneMissing)
-            ];
+        const inverse = inverses.get(bone);
+        if (!inverse) throw new Error(ERRORS.skinBoneMissing(bone.name));
         slots.set(name, this.skinBones.length);
-        this.skinBones.push({ bone, inverse, matrix: new Matrix4() });
+        this.skinBones.push({ bone, inverse, matrix: new Matrix4(), used: false });
         return this.skinBones.length - 1;
-    }
-
-    private static findSkeleton(model: Object3D, anyNodeBone: Object3D): Skeleton {
-        let found: Skeleton | null = null;
-        model.traverse((object) => {
-            if (
-                !found &&
-                object instanceof SkinnedMesh &&
-                object.skeleton.bones.includes(anyNodeBone as Bone)
-            )
-                found = object.skeleton;
-        });
-        if (!found) throw new Error(ERRORS.latticeWithoutSkin);
-        return found;
     }
 }

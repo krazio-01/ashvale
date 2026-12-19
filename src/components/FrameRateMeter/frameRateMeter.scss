@@ -31,4 +31,13 @@
         font-size: 0.65rem;
         opacity: 0.6;
     }
+
+    .frame-rate-gpu {
+        font-size: 0.65rem;
+        opacity: 0.6;
+
+        &:empty {
+            display: none;
+        }
+    }
 }

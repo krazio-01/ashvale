@@ -3,53 +3,54 @@ import { connectToDatabase } from "@/config/mongo";
 import Realm, { CACHE_BUST_COUNTER } from "@/models/Realm";
 import { fetchCommitAtPosition } from "@/services/github/GithubService";
 import { generateRealm } from "@/services/realm/RealmGenerator";
-import { IFeaturedRealm, IResolvedRealm } from "@/types/realm";
-import { FEATURED_REALM_LIMIT } from "@/constants/realm";
-const NEWEST_COMMIT_POSITION = 0;
+import type { IFeaturedRealm, IGithubCommit, IResolvedRealm } from "@/types/realm";
+import { FEATURED_REALM_LIMIT, HEAD_CHECK_TTL_MS, NEWEST_COMMIT_POSITION } from "@/constants/realm";
+
+const pendingResolutions = new Map<string, Promise<IResolvedRealm>>();
 
 export async function resolveRealm(
     requestedOwner: string,
     requestedName: string
 ): Promise<IResolvedRealm> {
-    await connectToDatabase();
-
     const repositoryOwner = requestedOwner.toLowerCase();
     const repositoryName = requestedName.toLowerCase();
 
-    const [headCommit, storedRealm] = await Promise.all([
-        fetchCommitAtPosition(repositoryOwner, repositoryName, NEWEST_COMMIT_POSITION),
-        Realm.findOne({ repositoryOwner, repositoryName }).lean(),
-    ]);
+    const key = JSON.stringify([repositoryOwner, repositoryName]);
+    const pending = pendingResolutions.get(key);
+    if (pending) return pending;
 
-    const canReuseStoredRealm =
-        storedRealm !== null &&
-        storedRealm.headCommitSha === headCommit.sha &&
-        storedRealm.cacheBustCounter === CACHE_BUST_COUNTER;
+    const resolution = resolveRepository(repositoryOwner, repositoryName);
+    pendingResolutions.set(key, resolution);
+    try {
+        return await resolution;
+    } finally {
+        pendingResolutions.delete(key);
+    }
+}
 
-    if (canReuseStoredRealm) return storedRealm;
+async function resolveRepository(
+    repositoryOwner: string,
+    repositoryName: string
+): Promise<IResolvedRealm> {
+    const storedRealm = await readStoredRealm(repositoryOwner, repositoryName);
+    const isStoredRealmCurrent =
+        storedRealm !== null && storedRealm.cacheBustCounter === CACHE_BUST_COUNTER;
 
-    const { realm, headCommitSha } = await generateRealm(repositoryOwner, repositoryName);
+    if (isStoredRealmCurrent && isHeadCheckFresh(storedRealm)) return storedRealm;
 
-    await Realm.findOneAndUpdate(
-        { repositoryOwner, repositoryName },
-        {
-            $set: {
-                repositoryOwner,
-                repositoryName,
-                repositoryFullName: realm.repositoryFullName,
-                headCommitSha,
-                cacheBustCounter: CACHE_BUST_COUNTER,
-                generationSeed: realm.generationSeed,
-                starCount: realm.starCount,
-                primaryLanguage: realm.primaryLanguage,
-                totalCommitCount: realm.totalCommitCount,
-                chapters: realm.chapters,
-            },
-        },
-        { upsert: true, runValidators: true }
+    const headCommit = await fetchCommitAtPosition(
+        repositoryOwner,
+        repositoryName,
+        NEWEST_COMMIT_POSITION,
+        null
     );
 
-    return realm;
+    if (isStoredRealmCurrent && storedRealm.headCommitSha === headCommit.sha) {
+        await markHeadChecked(repositoryOwner, repositoryName);
+        return storedRealm;
+    }
+
+    return generateAndStore(repositoryOwner, repositoryName, headCommit);
 }
 
 export async function listFeaturedRealms(): Promise<IFeaturedRealm[]> {
@@ -60,4 +61,46 @@ export async function listFeaturedRealms(): Promise<IFeaturedRealm[]> {
         .select("repositoryOwner repositoryName repositoryFullName")
         .limit(FEATURED_REALM_LIMIT)
         .lean();
+}
+
+async function readStoredRealm(repositoryOwner: string, repositoryName: string) {
+    await connectToDatabase();
+
+    return Realm.findOne({ repositoryOwner, repositoryName }).lean();
+}
+
+async function generateAndStore(
+    repositoryOwner: string,
+    repositoryName: string,
+    headCommit: IGithubCommit
+): Promise<IResolvedRealm> {
+    const realm = await generateRealm(repositoryOwner, repositoryName, headCommit);
+
+    await Realm.updateOne(
+        { repositoryOwner, repositoryName },
+        {
+            $set: {
+                ...realm,
+                repositoryOwner,
+                repositoryName,
+                cacheBustCounter: CACHE_BUST_COUNTER,
+                headCheckedAt: new Date(),
+            },
+        },
+        { upsert: true, runValidators: true }
+    );
+
+    return realm;
+}
+
+function isHeadCheckFresh({ headCheckedAt }: { headCheckedAt?: Date }): boolean {
+    return headCheckedAt !== undefined && Date.now() - headCheckedAt.getTime() < HEAD_CHECK_TTL_MS;
+}
+
+async function markHeadChecked(repositoryOwner: string, repositoryName: string): Promise<void> {
+    await Realm.updateOne(
+        { repositoryOwner, repositoryName },
+        { $set: { headCheckedAt: new Date() } },
+        { timestamps: false }
+    );
 }

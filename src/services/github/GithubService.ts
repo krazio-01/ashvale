@@ -1,8 +1,15 @@
 import "server-only";
 import { env } from "@/config/env";
-import { HttpStatus, LOG_MESSAGES } from "@/constants/strings";
+import { GITHUB_API } from "@/constants/realm";
+import { ERRORS, HttpStatus, LOG_MESSAGES } from "@/constants/strings";
 import { HttpError } from "@/lib/ResponseWrapper";
 import { httpGet } from "@/services/HttpService";
+import type {
+    IEraCommitSample,
+    IGithubCommit,
+    IGithubContributor,
+    IGithubTree,
+} from "@/types/realm";
 
 const LAST_PAGE_PATTERN = /[?&]page=(\d+)>;\s*rel="last"/;
 const NEXT_PAGE_PATTERN = /[?&]page=(\d+)>;\s*rel="next"/;
@@ -22,6 +29,55 @@ const GITHUB_HEADERS = {
     "user-agent": "ashvale",
 };
 
+type ResponseHeaders = Record<string, string | undefined>;
+
+interface IGithubRepository {
+    fullName: string;
+    starCount: number;
+    primaryLanguage: string | null;
+}
+
+interface ITrackedContributor extends IGithubContributor {
+    lastCommitAt: number;
+    gapCount: number;
+    gapSum: number;
+    gapSumOfSquares: number;
+}
+
+interface IGithubResponse<T> {
+    data: T;
+    headers: ResponseHeaders;
+}
+
+interface IRepositoryPayload {
+    full_name: string;
+    stargazers_count: number;
+    language: string | null;
+}
+
+interface ICommitPayload {
+    sha: string;
+    commit: { committer: { date: string }; message: string };
+    author: ICommitAuthorPayload | null;
+}
+
+interface ICommitAuthorPayload {
+    login: string;
+    avatar_url: string;
+    type: string;
+}
+
+interface ITreePayload {
+    tree: ITreeEntryPayload[];
+    truncated: boolean;
+}
+
+interface ITreeEntryPayload {
+    path: string;
+    type: string;
+    sha: string;
+}
+
 export async function fetchRepository(owner: string, name: string): Promise<IGithubRepository> {
     const { data } = await requestGithub<IRepositoryPayload>(owner, name);
 
@@ -29,19 +85,26 @@ export async function fetchRepository(owner: string, name: string): Promise<IGit
         fullName: data.full_name,
         starCount: data.stargazers_count,
         primaryLanguage: data.language,
-        defaultBranch: data.default_branch,
     };
 }
 
-export async function fetchTotalCommitCount(owner: string, name: string): Promise<number> {
-    const { data, headers } = await requestGithub<unknown[]>(owner, name, "/commits?per_page=1");
+export async function fetchTotalCommitCount(
+    owner: string,
+    name: string,
+    ref: string
+): Promise<number> {
+    const { data, headers } = await requestGithub<unknown[]>(
+        owner,
+        name,
+        commitListPath({ per_page: "1" }, ref)
+    );
     const linkHeader = headers["link"] ?? "";
 
     const lastPageMatch = linkHeader.match(LAST_PAGE_PATTERN);
     if (lastPageMatch) return Number(lastPageMatch[1]);
 
     if (NEXT_PAGE_PATTERN.test(linkHeader))
-        throw new HttpError("github would not report a commit total", HttpStatus.BAD_GATEWAY);
+        throw new HttpError(ERRORS.githubCommitTotalMissing, HttpStatus.BAD_GATEWAY);
 
     return data.length;
 }
@@ -49,19 +112,24 @@ export async function fetchTotalCommitCount(owner: string, name: string): Promis
 export async function fetchCommitAtPosition(
     owner: string,
     name: string,
-    positionFromNewest: number
+    positionFromNewest: number,
+    ref: string | null
 ): Promise<IGithubCommit> {
     const { data } = await requestGithub<ICommitPayload[]>(
         owner,
         name,
-        `/commits?per_page=1&page=${positionFromNewest + 1}`
+        commitListPath({ per_page: "1", page: String(positionFromNewest + 1) }, ref)
     );
 
     const commit = data[0];
     if (!commit)
-        throw new HttpError(`no commit at position ${positionFromNewest}`, HttpStatus.NOT_FOUND);
+        throw new HttpError(ERRORS.commitPositionMissing(positionFromNewest), HttpStatus.NOT_FOUND);
 
-    return { sha: commit.sha, committedAt: new Date(commit.commit.committer.date) };
+    return {
+        sha: commit.sha,
+        committedAt: new Date(commit.commit.committer.date),
+        message: firstLine(commit.commit.message),
+    };
 }
 
 export async function fetchTreeAtCommit(
@@ -69,30 +137,41 @@ export async function fetchTreeAtCommit(
     name: string,
     commitSha: string
 ): Promise<IGithubTree> {
-    const tree = await fetchTreeRecursively(owner, name, commitSha);
+    const payload = await fetchRecursivePayload(owner, name, commitSha);
 
-    return tree.isTruncated ? fetchTreeThroughSubtrees(owner, name, commitSha) : tree;
+    return payload.truncated
+        ? fetchTreeThroughSubtrees(owner, name, commitSha)
+        : buildTreeFromPayload(payload);
 }
 
-export async function fetchContributorsBetweenDates(
+export async function fetchCommitSampleBetweenDates(
     owner: string,
     name: string,
     since: Date,
-    until: Date
-): Promise<IGithubContributor[]> {
-    const query = new URLSearchParams({
-        since: since.toISOString(),
-        until: until.toISOString(),
-        per_page: String(CONTRIBUTOR_SAMPLE_SIZE),
-    });
-
-    const { data } = await requestGithub<ICommitPayload[]>(owner, name, `/commits?${query}`);
+    until: Date,
+    ref: string
+): Promise<IEraCommitSample> {
+    const { data } = await requestGithub<ICommitPayload[]>(
+        owner,
+        name,
+        commitListPath(
+            {
+                since: since.toISOString(),
+                until: until.toISOString(),
+                per_page: String(CONTRIBUTOR_SAMPLE_SIZE),
+            },
+            ref
+        )
+    );
     const trackedByLogin = new Map<string, ITrackedContributor>();
+    const messages: string[] = [];
 
     for (const { author, commit } of data) {
+        const bot = author !== null && isBotAccount(author);
+        if (!bot) messages.push(firstLine(commit.message));
         if (!author) continue;
 
-        const committedAt = new Date(commit.committer.date).getTime();
+        const committedAt = Date.parse(commit.committer.date);
         const tracked = trackedByLogin.get(author.login);
 
         if (!tracked) {
@@ -101,7 +180,7 @@ export async function fetchContributorsBetweenDates(
                 avatarUrl: author.avatar_url ?? "",
                 sampledCommitCount: 1,
                 commitGapVariation: 0,
-                isBotAccount: isBotAccount(author),
+                isBotAccount: bot,
                 lastCommitAt: committedAt,
                 gapCount: 0,
                 gapSum: 0,
@@ -119,9 +198,11 @@ export async function fetchContributorsBetweenDates(
         tracked.lastCommitAt = committedAt;
     }
 
-    return [...trackedByLogin.values()]
-        .map(toContributor)
-        .sort((first, second) => second.sampledCommitCount - first.sampledCommitCount);
+    const contributors = Array.from(trackedByLogin.values(), toContributor).sort(
+        (first, second) => second.sampledCommitCount - first.sampledCommitCount
+    );
+
+    return { contributors, messages };
 }
 
 function toContributor(tracked: ITrackedContributor): IGithubContributor {
@@ -154,13 +235,20 @@ export async function isCommitDescendedFrom(
     if (ancestorSha === descendantSha) return true;
 
     try {
-        await requestGithub<unknown>(
-            owner,
-            name,
-            `/compare/${ancestorSha}...${descendantSha}?per_page=1`
-        );
+        const { data } = await requestGithub<{
+            status: "ahead" | "behind" | "identical" | "diverged";
+        }>(owner, name, `/compare/${ancestorSha}...${descendantSha}?per_page=1`);
 
-        return true;
+        switch (data.status) {
+            case "ahead":
+            case "identical":
+                return true;
+            case "behind":
+            case "diverged":
+                return false;
+            default:
+                throw new HttpError(ERRORS.githubUnknownComparison, HttpStatus.BAD_GATEWAY);
+        }
     } catch (error) {
         if (!(error instanceof HttpError)) throw error;
         if (error.statusCode === HttpStatus.NOT_FOUND) return false;
@@ -170,19 +258,18 @@ export async function isCommitDescendedFrom(
     }
 }
 
-async function fetchTreeRecursively(
+async function fetchRecursivePayload(
     owner: string,
     name: string,
-    treeSha: string,
-    pathPrefix = ""
-): Promise<IGithubTree> {
+    treeSha: string
+): Promise<ITreePayload> {
     const { data } = await requestGithub<ITreePayload>(
         owner,
         name,
         `/git/trees/${treeSha}?recursive=1`
     );
 
-    return buildTreeFromPayload(data, pathPrefix);
+    return data;
 }
 
 async function fetchTreeThroughSubtrees(
@@ -192,49 +279,72 @@ async function fetchTreeThroughSubtrees(
 ): Promise<IGithubTree> {
     const { data } = await requestGithub<ITreePayload>(owner, name, `/git/trees/${commitSha}`);
 
+    const payloadBySha = new Map<string, Promise<ITreePayload>>();
+    const loadPayload = (sha: string): Promise<ITreePayload> => {
+        const pending = payloadBySha.get(sha);
+        if (pending) return pending;
+        const payload = fetchRecursivePayload(owner, name, sha);
+        payloadBySha.set(sha, payload);
+        return payload;
+    };
+
     const subtrees = await Promise.all(
         data.tree
             .filter((entry) => entry.type === DIRECTORY_ENTRY_TYPE)
-            .map((root) => fetchSubtreeOrEmpty(owner, name, root))
+            .map((root) => fetchSubtreeOrEmpty(root, loadPayload))
     );
-
     return mergeTrees([buildTreeFromPayload(data), ...subtrees]);
 }
 
 async function fetchSubtreeOrEmpty(
-    owner: string,
-    name: string,
-    root: ITreeEntryPayload
+    root: ITreeEntryPayload,
+    loadPayload: (sha: string) => Promise<ITreePayload>
 ): Promise<IGithubTree> {
     try {
-        return await fetchTreeRecursively(owner, name, root.sha, `${root.path}/`);
+        const payload = await loadPayload(root.sha);
+
+        return buildTreeFromPayload(payload, `${root.path}/`);
     } catch (error) {
         console.warn(LOG_MESSAGES.subtreeUnavailable(root.path), error);
 
-        return { directoryPaths: [], filePaths: [], isTruncated: true };
+        return { directoryPaths: [], files: [], isTruncated: true, unavailablePaths: [root.path] };
     }
 }
 
 function buildTreeFromPayload(payload: ITreePayload, pathPrefix = ""): IGithubTree {
     const directoryPaths: string[] = [];
-    const filePaths: string[] = [];
+    const files: IGithubTree["files"] = [];
 
     for (const entry of payload.tree) {
         const path = `${pathPrefix}${entry.path}`;
 
         if (entry.type === DIRECTORY_ENTRY_TYPE) directoryPaths.push(path);
-        else if (entry.type === FILE_ENTRY_TYPE) filePaths.push(path);
+        else if (entry.type === FILE_ENTRY_TYPE) files.push({ path, sha: entry.sha });
     }
 
-    return { directoryPaths, filePaths, isTruncated: payload.truncated };
+    return { directoryPaths, files, isTruncated: payload.truncated, unavailablePaths: [] };
 }
 
 function mergeTrees(trees: IGithubTree[]): IGithubTree {
     return {
         directoryPaths: trees.flatMap((tree) => tree.directoryPaths),
-        filePaths: trees.flatMap((tree) => tree.filePaths),
+        files: trees.flatMap((tree) => tree.files),
         isTruncated: trees.some((tree) => tree.isTruncated),
+        unavailablePaths: trees.flatMap((tree) => tree.unavailablePaths),
     };
+}
+
+function commitListPath(query: Record<string, string>, ref: string | null): string {
+    const search = new URLSearchParams(query);
+    if (ref !== null) search.set("sha", ref);
+
+    return `/commits?${search}`;
+}
+
+function firstLine(message: string): string {
+    const lineEnd = message.indexOf("\n");
+
+    return (lineEnd < 0 ? message : message.slice(0, lineEnd)).trim();
 }
 
 function isBotAccount(author: ICommitAuthorPayload): boolean {
@@ -249,9 +359,9 @@ async function requestGithub<T>(
     const path = `/repos/${owner}/${name}${resourcePath}`;
 
     const response = await httpGet<T>(
-        `${env.githubApiBaseUrl}${path}`,
+        `${GITHUB_API.baseUrl}${path}`,
         GITHUB_HEADERS,
-        env.githubRequestTimeoutMs
+        GITHUB_API.requestTimeoutMs
     );
 
     if (!response.isSuccess) throw buildGithubError(response.status, response.headers, path);
@@ -261,98 +371,28 @@ async function requestGithub<T>(
 
 function buildGithubError(status: number, headers: ResponseHeaders, path: string): HttpError {
     switch (status) {
-        case 404:
-            return new HttpError(`github resource not found: ${path}`, HttpStatus.NOT_FOUND);
-        case 409:
-            return new HttpError("repository has no commits", HttpStatus.CONFLICT);
-        case 422:
-            return new HttpError(
-                `github could not process the request: ${path}`,
-                HttpStatus.UNPROCESSABLE_ENTITY
-            );
-        case 403:
-        case 429: {
-            if (headers["x-ratelimit-remaining"] !== "0")
-                return new HttpError(`github denied the request: ${path}`, HttpStatus.FORBIDDEN);
+        case HttpStatus.NOT_FOUND:
+            return new HttpError(ERRORS.githubNotFound(path), HttpStatus.NOT_FOUND);
+        case HttpStatus.CONFLICT:
+            return new HttpError(ERRORS.repositoryEmpty, HttpStatus.CONFLICT);
+        case HttpStatus.UNPROCESSABLE_ENTITY:
+            return new HttpError(ERRORS.githubUnprocessable(path), HttpStatus.UNPROCESSABLE_ENTITY);
+        case HttpStatus.FORBIDDEN:
+        case HttpStatus.TOO_MANY_REQUESTS: {
+            if (status === HttpStatus.FORBIDDEN && headers["x-ratelimit-remaining"] !== "0")
+                return new HttpError(ERRORS.githubDenied(path), HttpStatus.FORBIDDEN);
 
             const resetsAt = new Date(Number(headers["x-ratelimit-reset"]) * 1000);
 
+            if (!Number.isFinite(resetsAt.getTime()))
+                return new HttpError(ERRORS.githubRateLimited, HttpStatus.TOO_MANY_REQUESTS);
+
             return new HttpError(
-                `github rate limit exhausted, resets at ${resetsAt.toISOString()}`,
+                ERRORS.githubRateLimitedUntil(resetsAt.toISOString()),
                 HttpStatus.TOO_MANY_REQUESTS
             );
         }
         default:
-            return new HttpError(`github responded ${status}: ${path}`, HttpStatus.BAD_GATEWAY);
+            return new HttpError(ERRORS.githubResponded(status, path), HttpStatus.BAD_GATEWAY);
     }
-}
-
-type ResponseHeaders = Record<string, string | undefined>;
-
-interface IGithubRepository {
-    fullName: string;
-    starCount: number;
-    primaryLanguage: string | null;
-    defaultBranch: string;
-}
-
-export interface IGithubCommit {
-    sha: string;
-    committedAt: Date;
-}
-
-export interface IGithubTree {
-    directoryPaths: string[];
-    filePaths: string[];
-    isTruncated: boolean;
-}
-
-export interface IGithubContributor {
-    login: string;
-    avatarUrl: string;
-    sampledCommitCount: number;
-    commitGapVariation: number;
-    isBotAccount: boolean;
-}
-
-interface ITrackedContributor extends IGithubContributor {
-    lastCommitAt: number;
-    gapCount: number;
-    gapSum: number;
-    gapSumOfSquares: number;
-}
-
-interface IGithubResponse<T> {
-    data: T;
-    headers: ResponseHeaders;
-}
-
-interface IRepositoryPayload {
-    full_name: string;
-    stargazers_count: number;
-    language: string | null;
-    default_branch: string;
-}
-
-interface ICommitPayload {
-    sha: string;
-    commit: { committer: { date: string } };
-    author: ICommitAuthorPayload | null;
-}
-
-interface ICommitAuthorPayload {
-    login: string;
-    avatar_url: string;
-    type: string;
-}
-
-interface ITreePayload {
-    tree: ITreeEntryPayload[];
-    truncated: boolean;
-}
-
-interface ITreeEntryPayload {
-    path: string;
-    type: string;
-    sha: string;
 }

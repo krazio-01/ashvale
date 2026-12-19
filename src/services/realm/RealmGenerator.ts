@@ -1,119 +1,181 @@
 import "server-only";
 import {
-    CHAPTER_TITLES,
     CHAPTER_DESIGN,
     CHAPTER_TIERS_BY_COMMIT_COUNT,
     CHAPTER_TIERS_BY_DIRECTORY_COUNT,
-    FALLBACK_CHAPTER_TITLE,
+    LORE_DESIGN,
+    NEWEST_COMMIT_POSITION,
     ROOT_REGION,
     SMALL_REPOSITORY_FILE_LIMIT,
 } from "@/constants/realm";
-import {
-    IChapterArcEntry,
+import type {
     IChapterTier,
-    ChapterSeason,
-    ChapterTheme,
     IChapterBoss,
     IChapterRegion,
-    IRealmChapter,
-    IResolvedRealm,
-} from "@/types/realm";
-import { HttpStatus, LOG_MESSAGES } from "@/constants/strings";
-import { HttpError } from "@/lib/ResponseWrapper";
-import {
-    fetchCommitAtPosition,
-    fetchContributorsBetweenDates,
-    fetchRepository,
-    fetchTotalCommitCount,
-    fetchTreeAtCommit,
+    IEraCommitSample,
+    IEraSignals,
     IGithubCommit,
     IGithubContributor,
     IGithubTree,
+    IRealmChapter,
+    IRepoReference,
+    IResolvedRealm,
+} from "@/types/realm";
+import { CHAPTER_TEXT, ERRORS, HttpStatus, LOG_MESSAGES } from "@/constants/strings";
+import { HttpError } from "@/lib/ResponseWrapper";
+import { clamp, hashString, shareOfIndex } from "@/lib/helpers";
+import {
+    fetchCommitAtPosition,
+    fetchCommitSampleBetweenDates,
+    fetchRepository,
+    fetchTotalCommitCount,
+    fetchTreeAtCommit,
     isCommitDescendedFrom,
 } from "@/services/github/GithubService";
-import { packChapterRegions } from "@/services/realm/RegionPacker";
+import { planChapterWorld } from "@/services/realm/worldPlanner/WorldPlanner";
 
-const NEWEST_COMMIT_POSITION = 0;
-const SEED_HASH_MULTIPLIER = 31;
-const SEASON_PROGRESSION = [
-    ChapterSeason.Spring,
-    ChapterSeason.Summer,
-    ChapterSeason.Autumn,
-    ChapterSeason.Winter,
-];
+const MILLISECONDS_PER_DAY = 86_400_000;
+
+type ChapterPosition = "founding" | "middle" | "present";
+
+interface IRepositoryTarget extends IRepoReference {
+    ref: string;
+}
+
+interface IRealmContext {
+    target: IRepositoryTarget;
+    repositoryFullName: string;
+    chapterCount: number;
+    totalCommitCount: number;
+    repositoryDays: number;
+    headCommitTree: IGithubTree;
+    generationSeed: number;
+}
+
+interface IChapterBoundary {
+    commit: IGithubCommit;
+    position: number;
+}
+
+interface IChapterSpan {
+    startCommit: IGithubCommit;
+    endCommit: IGithubCommit;
+    commitCount: number;
+}
+
+interface IChapterEra {
+    chapterIndex: number;
+    chapterPosition: ChapterPosition;
+    span: IChapterSpan;
+    tree: IGithubTree;
+    sample: IEraCommitSample;
+}
+
+interface IChapterHistory {
+    chapterSpans: IChapterSpan[];
+    totalCommitCount: number;
+    headCommitTree: IGithubTree;
+    repositoryDays: number;
+}
+
+interface IHistoryEndpoints {
+    totalCommitCount: number;
+    foundingCommit: IGithubCommit;
+}
+
+interface IInterludeFacts {
+    repositoryFullName: string;
+    chapterPosition: ChapterPosition;
+    span: IChapterSpan;
+    repositoryFileCount: number;
+    bossRegionId: string;
+    boss: IChapterBoss | null;
+}
 
 export async function generateRealm(
     repositoryOwner: string,
-    repositoryName: string
-): Promise<IGeneratedRealm> {
-    const [repository, totalCommitCount] = await Promise.all([
+    repositoryName: string,
+    headCommit: IGithubCommit
+): Promise<IResolvedRealm> {
+    const target: IRepositoryTarget = {
+        owner: repositoryOwner,
+        name: repositoryName,
+        ref: headCommit.sha,
+    };
+    const [repository, history] = await Promise.all([
         fetchRepository(repositoryOwner, repositoryName),
-        fetchTotalCommitCount(repositoryOwner, repositoryName),
+        resolveChapterHistory(target, headCommit),
     ]);
+    const { chapterSpans, totalCommitCount, headCommitTree, repositoryDays } = history;
+    const context: IRealmContext = {
+        target,
+        repositoryFullName: repository.fullName,
+        chapterCount: chapterSpans.length,
+        totalCommitCount,
+        repositoryDays,
+        headCommitTree,
+        generationSeed: hashString(`${repositoryOwner}/${repositoryName}`),
+    };
 
-    if (totalCommitCount < CHAPTER_DESIGN.minChapters) {
-        throw new HttpError(
-            `repository has ${totalCommitCount} commits, needs at least ${CHAPTER_DESIGN.minChapters}`,
-            HttpStatus.BAD_REQUEST
-        );
-    }
+    const chapters = await buildChapters(context, chapterSpans);
 
-    const [headCommitTree, foundingCommit] = await Promise.all([
-        fetchTreeAtCommit(repositoryOwner, repositoryName, repository.defaultBranch),
-        fetchCommitAtPosition(repositoryOwner, repositoryName, totalCommitCount - 1),
+    return {
+        repositoryFullName: repository.fullName,
+        starCount: repository.starCount,
+        primaryLanguage: repository.primaryLanguage,
+        totalCommitCount,
+        generationSeed: context.generationSeed,
+        headCommitSha: headCommit.sha,
+        chapters: assignBossAppearanceCounts(chapters),
+    };
+}
+
+async function resolveChapterHistory(
+    target: IRepositoryTarget,
+    headCommit: IGithubCommit
+): Promise<IChapterHistory> {
+    const [{ totalCommitCount, foundingCommit }, headCommitTree] = await Promise.all([
+        fetchHistoryEndpoints(target, headCommit),
+        fetchTreeAtCommit(target.owner, target.name, target.ref),
     ]);
-
     const chapterCount = resolveChapterCount(
         totalCommitCount,
         headCommitTree.directoryPaths.length
     );
-
     const boundaries = await resolveChapterBoundaries(
-        repositoryOwner,
-        repositoryName,
+        target,
         foundingCommit,
+        headCommit,
         totalCommitCount,
         chapterCount
     );
 
-    const chapterSpans = buildChapterSpans(boundaries);
-    const finalSpan = chapterSpans[chapterSpans.length - 1];
-
-    if (!finalSpan)
-        throw new HttpError("failed to resolve chapter boundaries", HttpStatus.INTERNAL_ERROR);
-
-    const context: IRealmContext = {
-        repositoryOwner,
-        repositoryName,
-        repositoryFullName: repository.fullName,
-        chapterCount,
-        headCommitTree,
-        generationSeed: deriveSeed(repositoryOwner, repositoryName),
-    };
-
-    const chapters = assignBossAppearanceCounts(
-        await Promise.all(
-            chapterSpans.map((span, chapterIndex) => buildChapter(context, chapterIndex, span))
-        )
-    );
-
     return {
-        realm: {
-            repositoryFullName: repository.fullName,
-            starCount: repository.starCount,
-            primaryLanguage: repository.primaryLanguage,
-            totalCommitCount,
-            generationSeed: context.generationSeed,
-            chapters,
-        },
-        headCommitSha: finalSpan.endCommit.sha,
+        chapterSpans: buildChapterSpans(boundaries),
+        totalCommitCount,
+        headCommitTree,
+        repositoryDays: daysBetween(foundingCommit.committedAt, headCommit.committedAt),
     };
 }
 
+async function fetchHistoryEndpoints(
+    target: IRepositoryTarget,
+    headCommit: IGithubCommit
+): Promise<IHistoryEndpoints> {
+    const { owner, name, ref } = target;
+    const totalCommitCount = await fetchTotalCommitCount(owner, name, ref);
+    const foundingCommit =
+        totalCommitCount === 1
+            ? headCommit
+            : await fetchCommitAtPosition(owner, name, totalCommitCount - 1, ref);
+
+    return { totalCommitCount, foundingCommit };
+}
+
 async function resolveChapterBoundaries(
-    repositoryOwner: string,
-    repositoryName: string,
+    target: IRepositoryTarget,
     foundingCommit: IGithubCommit,
+    headCommit: IGithubCommit,
     totalCommitCount: number,
     chapterCount: number
 ): Promise<IChapterBoundary[]> {
@@ -127,102 +189,146 @@ async function resolveChapterBoundaries(
         NEWEST_COMMIT_POSITION,
     ];
 
-    const maxPositionsToSkip = Math.floor(commitsPerChapter / 2);
-
     return Promise.all(
-        plannedPositions.map((plannedPosition, boundaryIndex) =>
-            boundaryIndex === 0
-                ? { commit: foundingCommit, position: plannedPosition }
-                : resolveBoundaryOnFoundingHistory(
-                      repositoryOwner,
-                      repositoryName,
-                      plannedPosition,
-                      foundingCommit.sha,
-                      maxPositionsToSkip
-                  )
-        )
+        plannedPositions.map((plannedPosition, boundaryIndex) => {
+            if (boundaryIndex === 0) return { commit: foundingCommit, position: plannedPosition };
+            if (boundaryIndex === plannedPositions.length - 1)
+                return { commit: headCommit, position: NEWEST_COMMIT_POSITION };
+            return resolveBoundaryOnFoundingHistory(
+                target,
+                plannedPosition,
+                foundingCommit.sha,
+                plannedPositions[boundaryIndex + 1] + 1
+            );
+        })
     );
 }
 
 async function resolveBoundaryOnFoundingHistory(
-    repositoryOwner: string,
-    repositoryName: string,
+    target: IRepositoryTarget,
     plannedPosition: number,
     foundingCommitSha: string,
-    maxPositionsToSkip: number
+    newestAllowedPosition: number
 ): Promise<IChapterBoundary> {
-    for (let positionsSkipped = 0; positionsSkipped <= maxPositionsToSkip; positionsSkipped++) {
-        const position = Math.max(NEWEST_COMMIT_POSITION, plannedPosition - positionsSkipped);
-        const commit = await fetchCommitAtPosition(repositoryOwner, repositoryName, position);
+    for (let position = plannedPosition; position >= newestAllowedPosition; position--) {
+        const commit = await fetchCommitAtPosition(target.owner, target.name, position, target.ref);
 
         const isOnFoundingHistory = await isCommitDescendedFrom(
-            repositoryOwner,
-            repositoryName,
+            target.owner,
+            target.name,
             foundingCommitSha,
             commit.sha
         );
 
         if (isOnFoundingHistory) return { commit, position };
-        if (position === NEWEST_COMMIT_POSITION) break;
     }
 
     throw new HttpError(
-        `no commit on the founding history within ${maxPositionsToSkip} of position ${plannedPosition}`,
+        ERRORS.foundingHistoryCommitMissing(plannedPosition, newestAllowedPosition),
         HttpStatus.BAD_GATEWAY
     );
 }
 
 function buildChapterSpans(boundaries: IChapterBoundary[]): IChapterSpan[] {
-    const [foundingBoundary, ...laterBoundaries] = boundaries;
-    if (!foundingBoundary) return [];
-
     const spans: IChapterSpan[] = [];
-    let startBoundary = foundingBoundary;
-
-    for (const endBoundary of laterBoundaries) {
-        const isFoundingChapter = startBoundary === foundingBoundary;
-
+    for (let index = 1; index < boundaries.length; index += 1) {
+        const start = boundaries[index - 1];
+        const end = boundaries[index];
         spans.push({
-            startCommit: startBoundary.commit,
-            endCommit: endBoundary.commit,
-            commitCount:
-                startBoundary.position - endBoundary.position + (isFoundingChapter ? 1 : 0),
+            startCommit: start.commit,
+            endCommit: end.commit,
+            commitCount: start.position - end.position + (index === 1 ? 1 : 0),
         });
-
-        startBoundary = endBoundary;
     }
-
     return spans;
 }
 
-async function buildChapter(
+async function buildChapters(
+    context: IRealmContext,
+    spans: IChapterSpan[]
+): Promise<IRealmChapter[]> {
+    const chapters: IRealmChapter[] = [];
+    const readyEras: (IChapterEra | undefined)[] = new Array(spans.length);
+    let previousEra: IChapterEra | undefined;
+
+    await Promise.all(
+        spans.map(async (span, chapterIndex) => {
+            readyEras[chapterIndex] = await fetchChapterEra(context, chapterIndex, span);
+
+            let era = readyEras[chapters.length];
+
+            while (era) {
+                readyEras[chapters.length] = undefined;
+                chapters.push(buildChapter(context, era, previousEra, chapters.at(-1)));
+                previousEra = era;
+                era = readyEras[chapters.length];
+            }
+        })
+    );
+
+    return chapters;
+}
+
+async function fetchChapterEra(
     context: IRealmContext,
     chapterIndex: number,
     span: IChapterSpan
-): Promise<IRealmChapter> {
-    const chapterPosition = resolveChapterPosition(chapterIndex, context.chapterCount);
-
-    const [tree, contributors] = await Promise.all([
-        resolveChapterTree(context, span, chapterPosition),
-        resolveChapterContributors(context, span),
+): Promise<IChapterEra> {
+    const [tree, sample] = await Promise.all([
+        resolveChapterTree(context, span),
+        resolveChapterSample(context, span),
     ]);
-
-    const geometry = packChapterRegions(
-        tree.directoryPaths,
-        tree.filePaths,
-        context.generationSeed + chapterIndex * CHAPTER_DESIGN.seedOffsetPerChapter
-    );
-
-    const boss = resolveChapterBoss(contributors);
-    const arc = resolveChapterArc(chapterIndex, context.chapterCount);
 
     return {
         chapterIndex,
-        title: arc.title,
-        startedAt: span.startCommit.committedAt,
-        endedAt: span.endCommit.committedAt,
-        commitCount: span.commitCount,
-        artifactName: arc.artifactName,
+        chapterPosition: resolveChapterPosition(chapterIndex, context.chapterCount),
+        span,
+        tree,
+        sample,
+    };
+}
+
+function buildChapter(
+    context: IRealmContext,
+    era: IChapterEra,
+    previousEra: IChapterEra | undefined,
+    previousChapter: IRealmChapter | undefined
+): IRealmChapter {
+    const { chapterIndex, chapterPosition, span, tree, sample } = era;
+    const seed = context.generationSeed + chapterIndex * CHAPTER_DESIGN.seedOffsetPerChapter;
+    const eraSignals = deriveEraSignals(context, era, previousEra, previousChapter);
+    const contributors = sample.contributors;
+    const previousFiles = previousEra?.tree.files ?? [];
+    const hasHiddenBoss = contributors[CHAPTER_DESIGN.hiddenBossContributorRank] !== undefined;
+    const geometry = planChapterWorld(
+        tree,
+        previousFiles,
+        seed,
+        eraSignals.intensity,
+        hasHiddenBoss,
+        shareOfIndex(chapterIndex, context.chapterCount)
+    );
+
+    const sampledCommitTotal = contributors.reduce(
+        (sum, contributor) => sum + contributor.sampledCommitCount,
+        0
+    );
+    const boss = resolveChapterBoss(
+        contributors[CHAPTER_DESIGN.bossContributorRank],
+        sampledCommitTotal
+    );
+    const hiddenBoss =
+        geometry.secretArenaRegionId === null
+            ? null
+            : resolveChapterBoss(
+                  contributors[CHAPTER_DESIGN.hiddenBossContributorRank],
+                  sampledCommitTotal
+              );
+
+    const chapter: IRealmChapter = {
+        chapterIndex,
+        seed,
+        title: resolveChapterTitle(chapterIndex, context.chapterCount),
         interludeParagraphs: composeInterludeParagraphs({
             repositoryFullName: context.repositoryFullName,
             chapterPosition,
@@ -231,75 +337,174 @@ async function buildChapter(
             bossRegionId: geometry.bossRegionId,
             boss,
         }),
+        eraSignals,
+        loreLines: composeLoreLines(era),
         spawnRegionId: geometry.spawnRegionId,
         bossRegionId: geometry.bossRegionId,
         regions: geometry.regions,
-        pathways: geometry.pathways,
+        links: geometry.links,
+        plan: geometry.plan,
         boss,
-        theme: resolveChapterTheme(chapterIndex, context.chapterCount, context.generationSeed),
-        season: resolveChapterSeason(chapterIndex, context.chapterCount, context.generationSeed),
+        hiddenBoss,
+        hiddenBossRegionId: hiddenBoss === null ? null : geometry.secretArenaRegionId,
+    };
+    return chapter;
+}
+
+function deriveEraSignals(
+    context: IRealmContext,
+    era: IChapterEra,
+    previousEra: IChapterEra | undefined,
+    previousChapter: IRealmChapter | undefined
+): IEraSignals {
+    const fileCount = era.tree.files.length;
+    const previousFileCount = previousEra?.tree.files.length;
+    const eraCommitRate =
+        era.span.commitCount /
+        daysBetween(era.span.startCommit.committedAt, era.span.endCommit.committedAt);
+    const intensityRatio = eraCommitRate / (context.totalCommitCount / context.repositoryDays);
+
+    return {
+        vanishedShare: measureVanishedShare(era.tree, previousChapter),
+        growth:
+            previousFileCount === undefined
+                ? CHAPTER_DESIGN.eraSignalNeutral
+                : (1 +
+                      clamp(
+                          (fileCount - previousFileCount) / Math.max(previousFileCount, 1),
+                          -1,
+                          1
+                      )) /
+                  2,
+        intensity: intensityRatio / (1 + intensityRatio),
     };
 }
 
-function resolveChapterSeason(
-    chapterIndex: number,
-    chapterCount: number,
-    generationSeed: number
-): ChapterSeason {
-    const progress = chapterCount <= 1 ? 0 : chapterIndex / (chapterCount - 1);
-    const stepsForward = Math.min(
-        Math.floor(progress * SEASON_PROGRESSION.length),
-        SEASON_PROGRESSION.length - 1
-    );
-    const seasonIndex = (stepsForward + generationSeed) % SEASON_PROGRESSION.length;
-
-    return SEASON_PROGRESSION[seasonIndex] ?? ChapterSeason.Spring;
+function measureVanishedShare(
+    tree: IGithubTree,
+    previousChapter: IRealmChapter | undefined
+): number {
+    if (!previousChapter) return CHAPTER_DESIGN.eraSignalNeutral;
+    const unavailable = new Set(tree.unavailablePaths);
+    const missing = new Set<string>();
+    for (const { directoryPath } of previousChapter.regions) {
+        if (directoryPath === ROOT_REGION.id || isUnavailable(directoryPath, unavailable)) continue;
+        missing.add(directoryPath);
+    }
+    const total = missing.size;
+    if (total === 0) return CHAPTER_DESIGN.eraSignalNeutral;
+    for (const path of tree.directoryPaths) {
+        missing.delete(path);
+        if (missing.size === 0) return 0;
+    }
+    return missing.size / total;
 }
 
-function resolveChapterTheme(
-    chapterIndex: number,
-    chapterCount: number,
-    generationSeed: number
-): ChapterTheme {
-    if (chapterIndex === chapterCount - 1) return ChapterTheme.Highlands;
+function isUnavailable(path: string, roots: ReadonlySet<string>): boolean {
+    if (roots.size === 0) return false;
+    if (roots.has(path)) return true;
+    for (let slash = path.lastIndexOf("/"); slash >= 0; slash = path.lastIndexOf("/", slash - 1)) {
+        if (roots.has(path.slice(0, slash))) return true;
+        if (slash === 0) break;
+    }
+    return false;
+}
 
-    const rotatingThemes = [ChapterTheme.Woodland, ChapterTheme.Settlement, ChapterTheme.Ruins];
-    const themeIndex = (generationSeed + chapterIndex) % rotatingThemes.length;
+function daysBetween(from: Date, to: Date): number {
+    return Math.max(1, (to.getTime() - from.getTime()) / MILLISECONDS_PER_DAY);
+}
 
-    return rotatingThemes[themeIndex] ?? ChapterTheme.Woodland;
+function composeLoreLines(era: IChapterEra): string[] {
+    const { messages } = era.sample;
+    const opener =
+        era.chapterIndex === 0 ? era.span.startCommit.message : messages[messages.length - 1];
+    const releases: string[] = [];
+    const merges: string[] = [];
+    let longestRemaining: string | undefined;
+    for (const message of messages) {
+        if (LORE_DESIGN.releasePattern.test(message)) releases.push(message);
+        else if (LORE_DESIGN.mergePattern.test(message)) merges.push(message);
+        else if (
+            message !== opener &&
+            (longestRemaining === undefined || message.length > longestRemaining.length)
+        )
+            longestRemaining = message;
+    }
+
+    const loreLines = new Set<string>();
+    const addCandidate = (candidate: string | undefined): void => {
+        if (candidate === undefined || loreLines.size === LORE_DESIGN.linesPerEra) return;
+        const line = cleanLoreLine(candidate);
+        if (hasMinimumWords(line, LORE_DESIGN.minimumWords)) loreLines.add(line);
+    };
+
+    addCandidate(opener);
+    for (const group of [releases, merges]) {
+        for (const candidate of group) {
+            if (loreLines.size === LORE_DESIGN.linesPerEra) break;
+            addCandidate(candidate);
+        }
+    }
+    addCandidate(longestRemaining);
+    return [...loreLines];
+}
+
+function hasMinimumWords(line: string, minimum: number): boolean {
+    let words = 1;
+    for (
+        let space = line.indexOf(" ");
+        words < minimum && space >= 0;
+        space = line.indexOf(" ", space + 1)
+    )
+        words += 1;
+    return words >= minimum;
+}
+
+function cleanLoreLine(message: string): string {
+    const line = message
+        .replace(LORE_DESIGN.emailPattern, "")
+        .replace(LORE_DESIGN.linkPattern, "")
+        .replace(LORE_DESIGN.whitespacePattern, " ")
+        .trim();
+    if (line.length <= LORE_DESIGN.maxLength) return line;
+
+    const cut = line.slice(0, LORE_DESIGN.maxLength);
+    const lastSpaceIndex = cut.lastIndexOf(" ");
+
+    return lastSpaceIndex > 0 ? cut.slice(0, lastSpaceIndex) : cut;
 }
 
 async function resolveChapterTree(
     context: IRealmContext,
-    span: IChapterSpan,
-    chapterPosition: ChapterPosition
+    span: IChapterSpan
 ): Promise<IGithubTree> {
-    if (chapterPosition === "present") return context.headCommitTree;
+    if (span.endCommit.sha === context.target.ref) return context.headCommitTree;
 
-    return fetchTreeAtCommit(context.repositoryOwner, context.repositoryName, span.endCommit.sha);
+    return fetchTreeAtCommit(context.target.owner, context.target.name, span.endCommit.sha);
 }
 
-async function resolveChapterContributors(
+async function resolveChapterSample(
     context: IRealmContext,
     span: IChapterSpan
-): Promise<IGithubContributor[]> {
+): Promise<IEraCommitSample> {
     try {
-        const sampledContributors = await fetchContributorsBetweenDates(
-            context.repositoryOwner,
-            context.repositoryName,
+        const sample = await fetchCommitSampleBetweenDates(
+            context.target.owner,
+            context.target.name,
             span.startCommit.committedAt,
-            span.endCommit.committedAt
+            span.endCommit.committedAt,
+            context.target.ref
         );
 
-        const humans = sampledContributors.filter((contributor) => !contributor.isBotAccount);
+        const humans = sample.contributors.filter((contributor) => !contributor.isBotAccount);
 
-        return humans.length > 0 ? humans : sampledContributors;
+        return { ...sample, contributors: humans.length > 0 ? humans : sample.contributors };
     } catch (error) {
         if (isRateLimitError(error)) throw error;
 
         console.warn(LOG_MESSAGES.contributorsUnavailable(span.endCommit.sha), error);
 
-        return [];
+        return { contributors: [], messages: [] };
     }
 }
 
@@ -321,34 +526,32 @@ function assignBossAppearanceCounts(chapters: IRealmChapter[]): IRealmChapter[] 
         appearanceCountByLogin.set(chapter.boss.contributorLogin, count);
     }
 
-    return chapters.map((chapter) =>
-        chapter.boss === null
-            ? chapter
+    const withAppearanceCount = (boss: IChapterBoss | null): IChapterBoss | null =>
+        boss === null
+            ? null
             : {
-                  ...chapter,
-                  boss: {
-                      ...chapter.boss,
-                      chapterAppearanceCount:
-                          appearanceCountByLogin.get(chapter.boss.contributorLogin) ?? 1,
-                  },
-              }
-    );
+                  ...boss,
+                  chapterAppearanceCount: appearanceCountByLogin.get(boss.contributorLogin) ?? 1,
+              };
+
+    return chapters.map((chapter) => ({
+        ...chapter,
+        boss: withAppearanceCount(chapter.boss),
+        hiddenBoss: withAppearanceCount(chapter.hiddenBoss),
+    }));
 }
 
-function resolveChapterBoss(contributors: IGithubContributor[]): IChapterBoss | null {
-    const [leadContributor] = contributors;
-    if (!leadContributor) return null;
-
-    const sampledCommitTotal = contributors.reduce(
-        (total, contributor) => total + contributor.sampledCommitCount,
-        0
-    );
+function resolveChapterBoss(
+    contributor: IGithubContributor | undefined,
+    sampledCommitTotal: number
+): IChapterBoss | null {
+    if (!contributor) return null;
 
     return {
-        contributorLogin: leadContributor.login,
-        avatarUrl: leadContributor.avatarUrl,
-        commitShare: leadContributor.sampledCommitCount / sampledCommitTotal,
-        commitGapVariation: leadContributor.commitGapVariation,
+        contributorLogin: contributor.login,
+        avatarUrl: contributor.avatarUrl,
+        commitShare: contributor.sampledCommitCount / sampledCommitTotal,
+        commitGapVariation: contributor.commitGapVariation,
         chapterAppearanceCount: 1,
     };
 }
@@ -356,12 +559,12 @@ function resolveChapterBoss(contributors: IGithubContributor[]): IChapterBoss | 
 function composeInterludeParagraphs(interlude: IInterludeFacts): string[] {
     const paragraphs = [
         describeChapterOpening(interlude),
-        `${interlude.span.commitCount} commits reshaped the land in this chapter.`,
+        CHAPTER_TEXT.story.commits(interlude.span.commitCount),
     ];
 
     if (interlude.boss) {
         paragraphs.push(
-            `As it closed, its will belonged to ${interlude.boss.contributorLogin}, who waits at ${interlude.bossRegionId}.`
+            CHAPTER_TEXT.story.bossWill(interlude.boss.contributorLogin, interlude.bossRegionId)
         );
     }
 
@@ -374,14 +577,14 @@ function describeChapterOpening(interlude: IInterludeFacts): string {
     switch (interlude.chapterPosition) {
         case "founding":
             return interlude.repositoryFileCount < SMALL_REPOSITORY_FILE_LIMIT
-                ? `In the beginning ${interlude.repositoryFullName} was small enough to hold in one hand. ${timespan}.`
-                : `${interlude.repositoryFullName} was already vast when this era opened. ${timespan}.`;
+                ? CHAPTER_TEXT.story.foundingSmall(interlude.repositoryFullName, timespan)
+                : CHAPTER_TEXT.story.foundingVast(interlude.repositoryFullName, timespan);
 
         case "middle":
-            return `The realm had grown, and grown uneasy. ${timespan}.`;
+            return CHAPTER_TEXT.story.middle(timespan);
 
         case "present":
-            return `This is where the realm stands now. ${timespan}, and it has not stopped.`;
+            return CHAPTER_TEXT.story.present(timespan);
     }
 }
 
@@ -390,8 +593,8 @@ function describeTimespan(span: IChapterSpan): string {
     const endYear = span.endCommit.committedAt.getUTCFullYear();
 
     return startYear === endYear
-        ? `It lasted through ${startYear}`
-        : `It stretched from ${startYear} to ${endYear}`;
+        ? CHAPTER_TEXT.story.lasted(startYear)
+        : CHAPTER_TEXT.story.stretched(startYear, endYear);
 }
 
 function resolveRepositoryFileCount(regions: IChapterRegion[]): number {
@@ -405,21 +608,22 @@ function resolveChapterPosition(chapterIndex: number, chapterCount: number): Cha
     return "middle";
 }
 
-function resolveChapterArc(chapterIndex: number, chapterCount: number): IChapterArcEntry {
-    if (chapterCount <= 1) return CHAPTER_TITLES[0] ?? FALLBACK_CHAPTER_TITLE;
+function resolveChapterTitle(chapterIndex: number, chapterCount: number): string {
+    const arcIndex = Math.round(
+        shareOfIndex(chapterIndex, chapterCount) * (CHAPTER_TEXT.arc.length - 1)
+    );
 
-    const arcIndex = Math.round((chapterIndex * (CHAPTER_TITLES.length - 1)) / (chapterCount - 1));
-
-    return CHAPTER_TITLES[arcIndex] ?? FALLBACK_CHAPTER_TITLE;
+    return CHAPTER_TEXT.arc[arcIndex];
 }
 
 function resolveChapterCount(totalCommitCount: number, directoryCount: number): number {
-    return Math.max(
-        CHAPTER_DESIGN.minChapters,
+    return clamp(
         Math.min(
             resolveTieredChapterCount(CHAPTER_TIERS_BY_COMMIT_COUNT, totalCommitCount),
             resolveTieredChapterCount(CHAPTER_TIERS_BY_DIRECTORY_COUNT, directoryCount)
-        )
+        ),
+        CHAPTER_DESIGN.minChapters,
+        Math.max(CHAPTER_DESIGN.minChapters, totalCommitCount - 1)
     );
 }
 
@@ -427,50 +631,4 @@ function resolveTieredChapterCount(tiers: IChapterTier[], count: number): number
     for (const tier of tiers) if (count < tier.upperBound) return tier.chapterCount;
 
     return CHAPTER_DESIGN.maxChapters;
-}
-
-function deriveSeed(repositoryOwner: string, repositoryName: string): number {
-    const repositoryIdentifier = `${repositoryOwner}/${repositoryName}`;
-    let seed = 0;
-
-    for (let index = 0; index < repositoryIdentifier.length; index++)
-        seed = (seed * SEED_HASH_MULTIPLIER + repositoryIdentifier.charCodeAt(index)) >>> 0;
-
-    return seed;
-}
-
-type ChapterPosition = "founding" | "middle" | "present";
-
-interface IGeneratedRealm {
-    realm: IResolvedRealm;
-    headCommitSha: string;
-}
-
-interface IRealmContext {
-    repositoryOwner: string;
-    repositoryName: string;
-    repositoryFullName: string;
-    chapterCount: number;
-    headCommitTree: IGithubTree;
-    generationSeed: number;
-}
-
-interface IChapterBoundary {
-    commit: IGithubCommit;
-    position: number;
-}
-
-interface IChapterSpan {
-    startCommit: IGithubCommit;
-    endCommit: IGithubCommit;
-    commitCount: number;
-}
-
-interface IInterludeFacts {
-    repositoryFullName: string;
-    chapterPosition: ChapterPosition;
-    span: IChapterSpan;
-    repositoryFileCount: number;
-    bossRegionId: string;
-    boss: IChapterBoss | null;
 }

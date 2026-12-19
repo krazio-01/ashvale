@@ -1,14 +1,34 @@
 import { HUD } from "@/constants/ui";
-import type { IHudAlertMarker, IHudSlice } from "@/types/ui";
+import { keysOf } from "@/lib/helpers";
+import type { IHudAlertMarker, IHudSlice, PromptAction } from "@/types/ui";
 import type { GetState, IStoreState, SetState } from "@/types/store";
+
+const PROMPT_ACTIONS_BY_PRIORITY = keysOf(HUD.promptPriority).sort(
+    (first, second) => HUD.promptPriority[second] - HUD.promptPriority[first]
+);
+
+function ageDamageNumber(
+    number: IHudSlice["frame"]["damageNumbers"][number],
+    frame: IHudSlice["frame"],
+    deltaSeconds: number
+): void {
+    number.age += deltaSeconds;
+    if (number.age < HUD.damageNumberSeconds) return;
+    number.active = false;
+    number.onScreen = false;
+    frame.activeDamageNumbers--;
+}
 
 export function createHudSlice(set: SetState<IStoreState>, get: GetState<IStoreState>): IHudSlice {
     let damageCursor = 0;
     let damageSerial = 0;
+    const promptOffers: Partial<Record<PromptAction, string>> = {};
 
     return {
         isPlayerAlive: true,
+        isFadedOut: false,
         prompt: null,
+        reading: null,
         frame: {
             meters: {
                 health: { current: 0, maximum: 0 },
@@ -38,10 +58,33 @@ export function createHudSlice(set: SetState<IStoreState>, get: GetState<IStoreS
                 screenY: 0,
             })),
             activeAlertMarkers: 0,
+            renderedFrames: 0,
+            gpuMsSum: 0,
+            gpuMsCount: 0,
+            isStillFrameDue: true,
         },
 
         setHudValue(key, value) {
             if (get().hud[key] !== value) set((state) => ({ hud: { ...state.hud, [key]: value } }));
+        },
+
+        offerPrompt(action, label) {
+            const offer = label ?? undefined;
+            if (promptOffers[action] === offer) return;
+            promptOffers[action] = offer;
+
+            const current = get().hud.prompt;
+            for (let index = 0; index < PROMPT_ACTIONS_BY_PRIORITY.length; index += 1) {
+                const candidate = PROMPT_ACTIONS_BY_PRIORITY[index];
+                const candidateLabel = promptOffers[candidate];
+                if (candidateLabel === undefined) continue;
+                if (current?.action !== candidate || current.label !== candidateLabel)
+                    set((state) => ({
+                        hud: { ...state.hud, prompt: { action: candidate, label: candidateLabel } },
+                    }));
+                return;
+            }
+            if (current !== null) set((state) => ({ hud: { ...state.hud, prompt: null } }));
         },
 
         setMeter(id, current, maximum) {
@@ -80,15 +123,17 @@ export function createHudSlice(set: SetState<IStoreState>, get: GetState<IStoreS
             const frame = get().hud.frame;
             if (frame.activeDamageNumbers === 0) return;
 
-            for (const number of frame.damageNumbers) {
-                if (!number.active) continue;
+            const slots = frame.damageNumbers;
+            if (frame.activeDamageNumbers === 1) {
+                const latest = slots[(damageCursor || slots.length) - 1];
+                if (latest.active) {
+                    ageDamageNumber(latest, frame, deltaSeconds);
+                    return;
+                }
+            }
 
-                number.age += deltaSeconds;
-                if (number.age < HUD.damageNumberSeconds) continue;
-
-                number.active = false;
-                number.onScreen = false;
-                frame.activeDamageNumbers -= 1;
+            for (const number of slots) {
+                if (number.active) ageDamageNumber(number, frame, deltaSeconds);
             }
         },
 

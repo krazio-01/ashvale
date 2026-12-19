@@ -1,12 +1,13 @@
 import { Quaternion, Vector3 } from "three";
 import type { Object3D } from "three";
 import { PHYSICS } from "@/constants/physics";
+import { WORLD } from "@/constants/world";
 import { FULL_TURN, lerp } from "@/lib/helpers";
 import { ClothSheet } from "@/systems/physics/ClothBody";
 import { ParticleSolver } from "@/systems/physics/ParticleSolver";
 import type { ICarriedMotion, ISolverEnvironment } from "@/systems/physics/ParticleSolver";
 import { SkeletonBinding } from "@/systems/physics/SkeletonBinding";
-import type { IGroundProbe } from "@/types/characters";
+import type { ISurfaceProbe } from "@/types/characters";
 import type {
     ICapsuleSource,
     IPhysicsBinding,
@@ -16,21 +17,22 @@ import type {
 import { ERRORS } from "@/constants/strings";
 
 const DEGENERATE = PHYSICS.epsilon.motion;
-const scratchStart = new Vector3();
-const scratchEnd = new Vector3();
-const scratchMove = new Vector3();
-const scratchAxis = new Vector3();
-const scratchTurn = new Quaternion();
-const scratchOrigin = new Vector3();
-const scratchPush = new Vector3();
 
 export class ClothSimulation {
+    private static readonly scratchStart = new Vector3();
+    private static readonly scratchEnd = new Vector3();
+    private static readonly scratchMove = new Vector3();
+    private static readonly scratchAxis = new Vector3();
+    private static readonly scratchTurn = new Quaternion();
+    private static readonly scratchPush = new Vector3();
+
     readonly solver: ParticleSolver;
     private readonly bodies: ClothSheet[];
     private readonly binding: IPhysicsBinding;
     private readonly character: Object3D;
-    private readonly groundProbe: IGroundProbe;
+    private readonly groundProbe: ISurfaceProbe;
     private readonly colliderCount: number;
+    private readonly stepStride: number;
     private readonly capsuleSources: (ICapsuleSource | null)[] = Object.values(
         PHYSICS.capsuleSlots
     ).map(() => null);
@@ -71,20 +73,24 @@ export class ClothSimulation {
     private hasReference = false;
     private windTime = 0;
     private restartDampingRemaining = 0;
+    private pendingSeconds = 0;
+    private pendingSimulatedSeconds = 0;
+    private pendingFrames = 0;
 
     private constructor(
         model: Object3D,
         character: Object3D,
-        probe: IGroundProbe,
-        definition: IPhysicsDefinition
+        probe: ISurfaceProbe,
+        definition: IPhysicsDefinition,
+        stepStride: number
     ) {
-        const binding = new SkeletonBinding(model, definition);
         if (definition.version !== PHYSICS.dataVersion)
             throw new Error(ERRORS.physicsDataVersion(definition.version, PHYSICS.dataVersion));
-        this.binding = binding;
+        this.binding = new SkeletonBinding(model, definition);
         this.character = character;
         this.groundProbe = probe;
         this.colliderCount = definition.colliders.length;
+        this.stepStride = stepStride;
         this.bodies = definition.bodies.map((body, index) => new ClothSheet(body, index));
         const totals = this.bodies.reduce(
             (sum, body) => ({
@@ -99,8 +105,8 @@ export class ClothSimulation {
             ...totals,
             colliders: this.colliderCount + this.capsuleSources.length,
         });
-        binding.prepareFrame();
-        for (const body of this.bodies) body.build(this.solver, binding);
+        this.binding.prepareFrame();
+        for (const body of this.bodies) body.build(this.solver, this.binding);
         this.updateColliders();
         this.solver.syncPreviousFrame();
         this.writeAnimatedPose();
@@ -109,32 +115,49 @@ export class ClothSimulation {
     static create(
         model: Object3D,
         character: Object3D,
-        probe: IGroundProbe
+        probe: ISurfaceProbe,
+        stepStride: number
     ): ClothSimulation | null {
         const definition = model.userData[PHYSICS.dataKey] as IPhysicsDefinition | undefined;
-        return definition ? new ClothSimulation(model, character, probe, definition) : null;
+        return definition
+            ? new ClothSimulation(model, character, probe, definition, stepStride)
+            : null;
     }
 
     update(deltaSeconds: number, detail: PhysicsDetail, isPoseCurrent: boolean): void {
-        const floorY = detail === "frozen" ? null : this.floorHeightBelowCharacter();
         const wasFrozen = this.previousDetail === "frozen";
         this.previousDetail = detail;
-        const isFrozen = detail === "frozen";
-        this.binding.prepareFrame(!isFrozen, isPoseCurrent);
-        if (isFrozen) {
+        if (detail === "frozen") {
+            this.binding.prepareFrame(false, isPoseCurrent);
             this.writeAnimatedPose();
             this.hasReference = false;
+            this.clearPendingTime();
             return;
         }
-        const seconds = Number.isFinite(deltaSeconds) ? Math.max(deltaSeconds, 0) : 0;
-        for (const body of this.bodies) {
-            body.reloadTuning();
-            body.updateHomeTargets(this.solver, this.binding);
+        const frameSeconds = Number.isFinite(deltaSeconds) ? Math.max(deltaSeconds, 0) : 0;
+        this.pendingSeconds += frameSeconds;
+        this.pendingSimulatedSeconds += Math.min(frameSeconds, PHYSICS.step.maxFrameSeconds);
+        this.pendingFrames += 1;
+        if (this.hasReference && this.pendingFrames < this.stepStride) {
+            this.binding.moveNodesWithAttachments(isPoseCurrent);
+            return;
         }
+        const seconds = this.pendingSeconds;
+        const simulatedSeconds = this.pendingSimulatedSeconds;
+        const frameCount = this.pendingFrames;
+        this.clearPendingTime();
+        const floorY = this.floorHeightBelowCharacter();
+        this.binding.prepareFrame(true, isPoseCurrent);
+        for (const body of this.bodies) body.updateHomeTargets(this.solver, this.binding);
         this.updateColliders();
         this.binding.referenceWorld(this.nextPosition, this.nextRotation);
-        if (!this.hasReference || this.isTeleport(seconds)) this.restart(wasFrozen);
-        else this.carryClothWithCharacter(seconds);
+        const move = ClothSimulation.scratchMove.subVectors(
+            this.nextPosition,
+            this.referencePosition
+        );
+        const distance = move.length();
+        if (!this.hasReference || this.isTeleport(seconds, distance)) this.restart(wasFrozen);
+        else this.carryClothWithCharacter(move, distance, seconds, simulatedSeconds);
         this.rememberReference();
         const { dampingSeconds, dampingScale } = PHYSICS.restart;
         this.solver.dampingScale = lerp(
@@ -146,10 +169,13 @@ export class ClothSimulation {
         this.windTime += seconds;
         this.updateWind();
         this.environment.floorY = floorY;
-        if (this.solver.step(seconds, this.environment, detail === "reduced")) {
+        if (
+            this.solver.step(simulatedSeconds, this.environment, detail === "reduced", frameCount)
+        ) {
             if (!this.solver.isFinite()) this.reset();
             for (const body of this.bodies) body.writeSimulatedPose(this.solver, this.binding);
         }
+        if (this.stepStride > 1) this.binding.pinNodesToAttachments();
     }
 
     attachCapsule(slot: number, source: ICapsuleSource): void {
@@ -160,12 +186,14 @@ export class ClothSimulation {
         this.binding.prepareFrame();
         this.binding.referenceWorld(this.nextPosition, this.nextRotation);
         this.restart(false);
+        this.clearPendingTime();
+        if (this.stepStride > 1) this.binding.pinNodesToAttachments();
     }
 
     applyHitImpulse(push: Vector3, strength: number): void {
         if (push.lengthSq() < PHYSICS.impulse.minimumPushLengthSquared) return;
         const speed = strength * PHYSICS.impulse.speedPerStrength;
-        const scaled = scratchPush.copy(push).normalize().multiplyScalar(speed);
+        const scaled = ClothSimulation.scratchPush.copy(push).normalize().multiplyScalar(speed);
         this.solver.addImpulse(scaled.x, scaled.y, scaled.z);
     }
 
@@ -179,45 +207,51 @@ export class ClothSimulation {
         this.writeAnimatedPose();
     }
 
+    private clearPendingTime(): void {
+        this.pendingSeconds = 0;
+        this.pendingSimulatedSeconds = 0;
+        this.pendingFrames = 0;
+    }
+
     private writeAnimatedPose(): void {
         for (const body of this.bodies) body.writeAnimatedPose(this.binding);
     }
 
     private updateColliders(): void {
-        for (let collider = 0; collider < this.colliderCount; collider++) {
-            const radius = this.binding.colliderWorld(collider, scratchStart, scratchEnd);
-            this.solver.setCollider(collider, scratchStart, scratchEnd, radius);
+        const start = ClothSimulation.scratchStart;
+        const end = ClothSimulation.scratchEnd;
+        for (let index = 0; index < this.colliderCount; index++) {
+            const radius = this.binding.colliderWorld(index, start, end);
+            this.solver.setCollider(index, start, end, radius);
         }
         for (let slot = 0; slot < this.capsuleSources.length; slot++) {
             const source = this.capsuleSources[slot];
-            const radius = source ? source.worldCapsule(scratchStart, scratchEnd) : null;
-            if (radius === null) this.solver.disableCollider(this.colliderCount + slot);
-            else
-                this.solver.setCollider(
-                    this.colliderCount + slot,
-                    scratchStart,
-                    scratchEnd,
-                    radius
-                );
+            const index = this.colliderCount + slot;
+            const radius = source ? source.worldCapsule(start, end) : null;
+            if (radius === null) this.solver.disableCollider(index);
+            else this.solver.setCollider(index, start, end, radius);
         }
     }
 
-    private isTeleport(seconds: number): boolean {
+    private isTeleport(seconds: number, distance: number): boolean {
         const { maxLagMoveSpeed, maxLagTurnSpeed, teleportDistance, teleportAngle } =
             PHYSICS.reference;
         return (
-            this.nextPosition.distanceTo(this.referencePosition) - maxLagMoveSpeed * seconds >
-                teleportDistance ||
+            distance - maxLagMoveSpeed * seconds > teleportDistance ||
             this.nextRotation.angleTo(this.referenceRotation) - maxLagTurnSpeed * seconds >
                 teleportAngle
         );
     }
 
-    private carryClothWithCharacter(seconds: number): void {
+    private carryClothWithCharacter(
+        move: Vector3,
+        distance: number,
+        seconds: number,
+        simulatedSeconds: number
+    ): void {
         const { moveLag, turnLag, turnFlingScale, maxLagMoveSpeed, maxLagTurnSpeed } =
             PHYSICS.reference;
-        const move = scratchMove.subVectors(this.nextPosition, this.referencePosition);
-        const turn = scratchTurn
+        const turn = ClothSimulation.scratchTurn
             .copy(this.referenceRotation)
             .invert()
             .premultiply(this.nextRotation);
@@ -226,13 +260,11 @@ export class ClothSimulation {
         const sine = Math.sqrt(Math.max(1 - turn.w * turn.w, 0));
         const axis =
             sine > DEGENERATE
-                ? scratchAxis.set(turn.x / sine, turn.y / sine, turn.z / sine)
-                : scratchAxis.set(0, 1, 0);
+                ? ClothSimulation.scratchAxis.set(turn.x / sine, turn.y / sine, turn.z / sine)
+                : ClothSimulation.scratchAxis.set(0, 1, 0);
         this.motion.referenceMoveX = move.x;
         this.motion.referenceMoveY = move.y;
         this.motion.referenceMoveZ = move.z;
-        const distance = move.length();
-        const simulatedSeconds = Math.min(seconds, PHYSICS.step.maxFrameSeconds);
         const cappedDistance = Math.min(distance, maxLagMoveSpeed * simulatedSeconds);
         const cappedAngle = Math.min(angle, maxLagTurnSpeed * simulatedSeconds);
         const carriedDistance = distance - cappedDistance + (1 - moveLag) * cappedDistance;
@@ -272,10 +304,14 @@ export class ClothSimulation {
     }
 
     private updateWind(): void {
-        const { direction, base, gustAmplitude, gustHertz } = PHYSICS.environment.wind;
+        const { direction, base, gustAmplitude, gustHertz, gustMix } = PHYSICS.environment.wind;
         const gust =
-            0.6 * Math.sin(FULL_TURN * gustHertz * this.windTime) +
-            0.4 * Math.sin(FULL_TURN * gustHertz * 2.3 * this.windTime + 1.3);
+            gustMix.primary * Math.sin(FULL_TURN * gustHertz * this.windTime) +
+            gustMix.secondary *
+                Math.sin(
+                    FULL_TURN * gustHertz * gustMix.secondaryRate * this.windTime +
+                        gustMix.secondaryPhase
+                );
         const strength = Math.max(0, base + gustAmplitude * gust);
         this.environment.windX = direction[0] * strength;
         this.environment.windY = direction[1] * strength;
@@ -283,7 +319,6 @@ export class ClothSimulation {
     }
 
     private floorHeightBelowCharacter(): number | null {
-        const origin = this.character.getWorldPosition(scratchOrigin);
-        return this.groundProbe.groundHeightAt(origin.x, origin.z, origin.y);
+        return this.groundProbe.surfaceAlong(this.character.position, WORLD.down)?.point.y ?? null;
     }
 }
