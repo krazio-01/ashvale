@@ -32,8 +32,9 @@ import {
     textureInfoFile,
     toMegabytes,
 } from "../pipeline";
-import { MODEL_LEAN } from "@/constants/placement";
+import { LOD_DISTANCES, MODEL_LEAN } from "@/constants/placement";
 import { SPAN_CLEARANCE } from "@/constants/player";
+import { LOD_REFERENCE_FOCAL_PIXELS } from "@/constants/ui";
 import {
     GROUND_SURFACE,
     GROUND_SURFACES,
@@ -41,14 +42,20 @@ import {
     SCALE,
     groundSurfaceFile,
 } from "@/constants/world";
-import { mirroredYaw, radiansToDegrees, shortestAngleBetween } from "@/lib/helpers";
+import { median, mirroredYaw, radiansToDegrees, shortestAngleBetween } from "@/lib/helpers";
 import { LeanAccumulator } from "@/lib/meshes";
 import { triangleArea } from "@/lib/lineGeometry";
 import type { ISceneRecipe, ISinglePieceSpec, SceneModel } from "@/types/scenes";
-import type { IThemeConfig } from "@/types/themes";
+import type { IThemeRecipes } from "@/types/themes";
 import type { IGroundSurfaceRow } from "@/types/world";
-import { ASSET_CATEGORIES, assetCategory, type AssetCategory } from "./AssetCategories";
-import { ASSET_KINDS, type AssetKind, type RecipeOf } from "./AssetManifest";
+import {
+    ASSET_CATEGORIES,
+    assetCategory,
+    isCookedOnlyFile,
+    type AssetCategory,
+    type ILodRule,
+} from "./AssetCategories";
+import { ASSET_KINDS, type AssetKind, type RecipeOf } from "./manifest/AssetManifest";
 import {
     Findings,
     VALIDATION_LIMITS,
@@ -67,6 +74,7 @@ import {
     TEXTURE_ROLE,
     TextureRoleMap,
     createGltfIo,
+    markClosedHulls,
     textureSlotsOf,
 } from "./AssetFormats";
 
@@ -81,12 +89,16 @@ const GEOMETRY_SOURCE_FILES = [
     "AssetCategories.ts",
 ];
 
+const LOD_TAG = ".lod";
+
+const LOD_FILE_PATTERN = new RegExp(`\\${LOD_TAG}(\\d+)\\.gltf$`);
+
+const SIMPLIFY_BY_ERROR_ONLY = 0;
+
 export class AssetCooker extends PipelineCommand {
-    static readonly FAR_TAG = ".far";
+    private static readonly LOD_ERROR_ATTEMPTS = 4;
 
-    private static readonly FAR_ERROR_ATTEMPTS = 4;
-
-    private static readonly FAR_SIMPLIFY_FLAGS: ("Permissive" | "ErrorAbsolute")[] = [
+    private static readonly LOD_SIMPLIFY_FLAGS: ("Permissive" | "ErrorAbsolute")[] = [
         "Permissive",
         "ErrorAbsolute",
     ];
@@ -105,6 +117,7 @@ export class AssetCooker extends PipelineCommand {
         console.log(`${documents.length} gltf, ${roles.size} referenced textures`);
 
         TextureEncoder.assertInstalled();
+        const cookedOnlyFiles = this.readCookedOnlyFiles(outputRoot);
         fs.rmSync(outputRoot, { recursive: true, force: true });
         fs.mkdirSync(outputRoot, { recursive: true });
 
@@ -112,9 +125,30 @@ export class AssetCooker extends PipelineCommand {
         this.rewriteDocuments(documents, roles, source);
         this.copyPassthroughFiles(source);
         await this.cookGeometry(FileTree.scan(outputRoot));
+        this.writeCookedOnlyFiles(cookedOnlyFiles, outputRoot);
         const output = FileTree.scan(outputRoot);
         await new ModelListWriter().write(output);
         this.report(source, output);
+    }
+
+    private readCookedOnlyFiles(outputRoot: string): Map<string, Buffer> {
+        const kept = new Map<string, Buffer>();
+        if (!fs.existsSync(outputRoot)) return kept;
+        const existing = FileTree.scan(outputRoot);
+        for (const file of existing.files) {
+            const relativePath = existing.relativePath(file);
+            if (isCookedOnlyFile(relativePath)) kept.set(relativePath, fs.readFileSync(file));
+        }
+        return kept;
+    }
+
+    private writeCookedOnlyFiles(kept: ReadonlyMap<string, Buffer>, outputRoot: string): void {
+        for (const [relativePath, bytes] of kept) {
+            const target = path.join(outputRoot, relativePath);
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.writeFileSync(target, bytes);
+        }
+        console.log(`kept ${kept.size} cooked-only files`);
     }
 
     private scanSource(sourceRoot: string, outputRoot: string): FileTree {
@@ -207,48 +241,63 @@ export class AssetCooker extends PipelineCommand {
         for (const sourceFile of GEOMETRY_SOURCE_FILES)
             toolHash.update(fs.readFileSync(path.join(__dirname, sourceFile)));
         const usedKeys = new Set<string>();
-        const farCounts = new Map<string, number>();
+        const lodCounts = new Map<string, number>();
         let reused = 0;
+        console.log(
+            `lod chain: ${LOD_DISTANCES.map((metres) => `from ${metres} m error ${lodErrorMetres(metres).toFixed(3)} m`).join(", ")}`
+        );
         for (const gltfPath of output.withExtensions(".gltf")) {
             const category = assetCategory(output.topFolderOf(gltfPath));
-            const { compressesGeometry, metresPerUnit } = category;
-            const farVersion = category.farVersionFor(output.relativePath(gltfPath));
-            if (!farVersion && !compressesGeometry) continue;
+            const { compressesGeometry, marksClosedHulls, metresPerUnit } = category;
+            const lodRule = category.lodRuleFor(output.relativePath(gltfPath));
+            if (!lodRule && !compressesGeometry) continue;
             const directory = path.dirname(gltfPath);
             const gltfBytes = fs.readFileSync(gltfPath);
             const json: JSONDocument["json"] = JSON.parse(gltfBytes.toString("utf8"));
             const keyHash = toolHash
                 .copy()
                 .update(gltfBytes)
-                .update(JSON.stringify({ farVersion, compressesGeometry, metresPerUnit }));
+                .update(
+                    JSON.stringify({
+                        lodRule,
+                        lodChain: PIPELINE_CONFIG.lodChain,
+                        lodErrorsMetres: LOD_DISTANCES.map(lodErrorMetres),
+                        compressesGeometry,
+                        marksClosedHulls,
+                        metresPerUnit,
+                    })
+                );
             for (const { uri } of json.buffers ?? [])
                 if (uri)
                     keyHash.update(fs.readFileSync(path.join(directory, decodeURIComponent(uri))));
             const key = keyHash.digest("hex");
             usedKeys.add(key);
             const entry = path.join(cacheDirectory, key);
-            const farStem = `${path.basename(gltfPath, ".gltf")}${AssetCooker.FAR_TAG}`;
-            const farName = `${farStem}.gltf`;
             if (fs.existsSync(entry)) {
                 const entryFiles = fs.readdirSync(entry);
                 for (const file of entryFiles)
                     fs.copyFileSync(path.join(entry, file), path.join(directory, file));
-                if (entryFiles.includes(farName))
-                    farCounts.set(category.name, (farCounts.get(category.name) ?? 0) + 1);
+                let levels = 0;
+                for (const file of entryFiles) if (LOD_FILE_PATTERN.test(file)) levels += 1;
+                if (levels > 0)
+                    lodCounts.set(category.name, (lodCounts.get(category.name) ?? 0) + levels);
                 reused += 1;
                 continue;
             }
 
             const written = new Set<string>();
             const near = await readGeometry(io, gltfPath);
-            const far = farVersion ? await this.farVersionOf(near, category, farVersion) : null;
-            if (far) {
-                farCounts.set(category.name, (farCounts.get(category.name) ?? 0) + 1);
-                for (const buffer of far.getRoot().listBuffers()) buffer.setURI(`${farStem}.bin`);
-                if (compressesGeometry) await far.transform(compress);
-                for (const file of await writeGeometry(io, path.join(directory, farName), far))
-                    written.add(file);
+            const lods = lodRule ? await this.lodChainOf(near, category, lodRule) : [];
+            if (marksClosedHulls) for (const document of [near, ...lods]) markClosedHulls(document);
+            for (const [index, lod] of lods.entries()) {
+                const lodPath = lodFileOf(gltfPath, index + 1);
+                const lodStem = path.basename(lodPath, ".gltf");
+                for (const buffer of lod.getRoot().listBuffers()) buffer.setURI(`${lodStem}.bin`);
+                if (compressesGeometry) await lod.transform(compress);
+                for (const file of await writeGeometry(io, lodPath, lod)) written.add(file);
             }
+            if (lods.length > 0)
+                lodCounts.set(category.name, (lodCounts.get(category.name) ?? 0) + lods.length);
             if (compressesGeometry) {
                 await near.transform(compress);
                 for (const file of await writeGeometry(io, gltfPath, near)) written.add(file);
@@ -263,49 +312,64 @@ export class AssetCooker extends PipelineCommand {
             for (const name of fs.readdirSync(cacheDirectory))
                 if (!usedKeys.has(name))
                     fs.rmSync(path.join(cacheDirectory, name), { recursive: true, force: true });
-        for (const [category, count] of farCounts)
-            console.log(`far versions: ${category} ${count}`);
+        for (const [category, count] of lodCounts) console.log(`lod levels: ${category} ${count}`);
         console.log("meshopt complete");
         console.log(`geometry: ${reused} reused from ${cacheDirectory}`);
     }
 
-    private async farVersionOf(
+    private async lodChainOf(
         near: Document,
         category: AssetCategory,
-        farVersion: NonNullable<AssetCategory["farVersion"]>
-    ): Promise<Document | null> {
+        lodRule: ILodRule
+    ): Promise<Document[]> {
         const nearBounds = getBounds(near.getRoot().listScenes()[0]);
-        if (extentsOf(nearBounds)[1] * category.metresPerUnit < farVersion.minimumHeightMetres)
-            return null;
+        if (extentsOf(nearBounds)[1] * category.metresPerUnit < lodRule.minimumHeightMetres)
+            return [];
 
         const welded = cloneDocument(near);
         await welded.transform(weld());
+        const nearAreas = materialAreasOf(welded);
+        const keptFloor = 1 - VALIDATION_LIMITS.lodMaterialAreaLoss;
+        const { maximumShareOfPreviousLevel } = PIPELINE_CONFIG.lodChain;
 
-        const driftLimit = farVersion.errorMetres / category.metresPerUnit;
-        const exceedsDrift = (far: Document): boolean => {
-            const farScene = far.getRoot().listScenes()[0];
-            return (
-                farScene !== undefined && boundsDrift(nearBounds, getBounds(farScene)) > driftLimit
-            );
-        };
-        let errorUnits = driftLimit;
-        let far = await this.simplifiedCopy(welded, farVersion.ratio, errorUnits);
-        for (
-            let attempt = 1;
-            attempt < AssetCooker.FAR_ERROR_ATTEMPTS && exceedsDrift(far);
-            attempt++
-        ) {
-            errorUnits /= 2;
-            far = await this.simplifiedCopy(welded, farVersion.ratio, errorUnits);
+        const chain: Document[] = [];
+        let previousTriangles = triangleCountOf(welded);
+        for (const switchMetres of LOD_DISTANCES) {
+            const driftLimit = lodErrorMetres(switchMetres) / category.metresPerUnit;
+            const holdsError = (level: Document): boolean => {
+                const levelScene = level.getRoot().listScenes()[0];
+                if (
+                    levelScene === undefined ||
+                    boundsDrift(nearBounds, getBounds(levelScene)) > driftLimit
+                )
+                    return false;
+                const levelAreas = materialAreasOf(level);
+                for (const [material, nearArea] of nearAreas)
+                    if ((levelAreas.get(material) ?? 0) / nearArea < keptFloor) return false;
+                return true;
+            };
+
+            let errorUnits = driftLimit;
+            let level = await this.simplifiedCopy(welded, errorUnits);
+            let holds = holdsError(level);
+            for (let attempt = 1; attempt < AssetCooker.LOD_ERROR_ATTEMPTS && !holds; attempt++) {
+                errorUnits /= 2;
+                level = await this.simplifiedCopy(welded, errorUnits);
+                holds = holdsError(level);
+            }
+            const triangles = triangleCountOf(level);
+            if (
+                !holds ||
+                (chain.length > 0 && triangles > previousTriangles * maximumShareOfPreviousLevel)
+            )
+                break;
+            chain.push(level);
+            previousTriangles = triangles;
         }
-        return far;
+        return chain;
     }
 
-    private async simplifiedCopy(
-        welded: Document,
-        ratio: number,
-        errorUnits: number
-    ): Promise<Document> {
+    private async simplifiedCopy(welded: Document, errorUnits: number): Promise<Document> {
         const document = cloneDocument(welded);
         for (const mesh of document.getRoot().listMeshes())
             for (const primitive of mesh.listPrimitives()) {
@@ -316,9 +380,9 @@ export class AssetCooker extends PipelineCommand {
                     indexArray instanceof Uint32Array ? indexArray : Uint32Array.from(indexArray),
                     positions instanceof Float32Array ? positions : Float32Array.from(positions),
                     3,
-                    Math.floor((indices.getCount() * ratio) / 3) * 3,
+                    SIMPLIFY_BY_ERROR_ONLY,
                     errorUnits,
-                    AssetCooker.FAR_SIMPLIFY_FLAGS
+                    AssetCooker.LOD_SIMPLIFY_FLAGS
                 );
                 indices.setArray(Uint32Array.from(simplified));
                 compactPrimitive(primitive);
@@ -360,23 +424,26 @@ export class ModelListWriter extends PipelineCommand {
     async write(output: FileTree): Promise<void> {
         const { outputRoot, modelList } = PIPELINE_CONFIG;
         const files = new Set(output.files);
+        const urlOf = (file: string): string =>
+            `/${path.relative(path.dirname(outputRoot), file).split(path.sep).join("/")}`;
         const entries = output
             .withExtensions(".gltf")
-            .filter((file) => !file.endsWith(`${AssetCooker.FAR_TAG}.gltf`))
+            .filter((file) => !LOD_FILE_PATTERN.test(file))
             .sort()
             .map((file) => {
                 const category = assetCategory(output.topFolderOf(file));
-                const url = `/${path.relative(path.dirname(outputRoot), file).split(path.sep).join("/")}`;
+                const url = urlOf(file);
                 const name = path.basename(file, ".gltf");
                 const modules = category.moduleNamesFor(name);
                 const moduleList =
                     modules.length > 0
                         ? `, modules: [${modules.map((module) => `"${module}"`).join(", ")}]`
                         : "";
-                const farEntry = files.has(file.replace(/\.gltf$/, `${AssetCooker.FAR_TAG}.gltf`))
-                    ? `, far: "${url.replace(/\.gltf$/, `${AssetCooker.FAR_TAG}.gltf`)}"`
-                    : "";
-                return `"${url}": { category: "${category.name}", name: "${name}", unitScale: ${category.unitScale}${moduleList}${farEntry} },`;
+                const lodUrls: string[] = [];
+                for (let level = 1; files.has(lodFileOf(file, level)); level++)
+                    lodUrls.push(`"${urlOf(lodFileOf(file, level))}"`);
+                const lodEntry = lodUrls.length > 0 ? `, lods: [${lodUrls.join(", ")}]` : "";
+                return `"${url}": { category: "${category.name}", name: "${name}", unitScale: ${category.unitScale}${moduleList}${lodEntry} },`;
             });
         const text = [
             'import type { IModelEntry } from "@/types/world";',
@@ -560,7 +627,7 @@ export class AssetVerifier extends PipelineCommand {
         this.checkNormalMapEncoding(output);
         await this.checkGeometryDrift(output, io, readCooked);
         await this.checkTriangleBudgets(output, readCooked);
-        await this.checkFarVersions(output, readCooked);
+        await this.checkLodChains(output, readCooked);
         await this.checkRecipeSizes(readCooked);
         await this.checkSpanClearance(readCooked);
         this.checkTranscoderFiles();
@@ -577,15 +644,19 @@ export class AssetVerifier extends PipelineCommand {
     private checkTextureBindings(output: FileTree): void {
         const gltfPaths = output.withExtensions(".gltf");
         const ktx2States = new Map<string, "missing" | "corrupt" | "valid">();
+        const bindingsByKtx2 = new Map<string, { binding: string; gltfPath: string }>();
         for (const gltfPath of gltfPaths) {
             const { json, directory } = GltfDocument.read(gltfPath);
             const images = json.images ?? [];
             const textures = json.textures ?? [];
+            const samplers = json.samplers ?? [];
+            const ktx2Paths: (string | undefined)[] = [];
 
             for (const [textureIndex, texture] of textures.entries()) {
                 const source = texture.extensions?.KHR_texture_basisu?.source;
                 const image = source === undefined ? undefined : images[source];
                 const ktx2Path = image?.uri && path.join(directory, decodeURIComponent(image.uri));
+                ktx2Paths[textureIndex] = ktx2Path;
 
                 if (source === undefined)
                     this.failures.push(
@@ -615,15 +686,32 @@ export class AssetVerifier extends PipelineCommand {
             }
 
             for (const material of json.materials ?? []) {
-                for (const { reference, role } of textureSlotsOf(material))
-                    if (
-                        reference &&
-                        role !== TEXTURE_ROLE.strip &&
-                        (reference.index < 0 || reference.index >= textures.length)
-                    )
+                for (const { reference, role } of textureSlotsOf(material)) {
+                    if (!reference || role === TEXTURE_ROLE.strip) continue;
+                    if (reference.index < 0 || reference.index >= textures.length) {
                         this.failures.push(
                             `${gltfPath}: material references out-of-range texture index ${reference.index}`
                         );
+                        continue;
+                    }
+                    if (
+                        (reference.texCoord ?? 0) > 0 ||
+                        reference.extensions?.KHR_texture_transform
+                    )
+                        this.failures.push(
+                            `${gltfPath}: ${role} texture uses texCoord or KHR_texture_transform; three clones it and the clone uploads freed mip data`
+                        );
+                    const ktx2Path = ktx2Paths[reference.index];
+                    if (!ktx2Path) continue;
+                    const sampler = samplers[textures[reference.index].sampler ?? -1] ?? {};
+                    const binding = `${role} ${JSON.stringify(sampler)}`;
+                    const first = bindingsByKtx2.get(ktx2Path);
+                    if (!first) bindingsByKtx2.set(ktx2Path, { binding, gltfPath });
+                    else if (first.binding !== binding)
+                        this.failures.push(
+                            `${output.relativePath(ktx2Path)}: bound as ${binding} in ${gltfPath} but as ${first.binding} in ${first.gltfPath}; one image needs one role and one sampler`
+                        );
+                }
             }
         }
         console.log(`texture bindings: checked ${gltfPaths.length} gltf`);
@@ -767,16 +855,11 @@ export class AssetVerifier extends PipelineCommand {
     ): Promise<void> {
         const largest = new Map<string, { triangles: number; budget: number }>();
         for (const cookedPath of output.withExtensions(".gltf")) {
-            if (cookedPath.endsWith(`${AssetCooker.FAR_TAG}.gltf`)) continue;
+            if (LOD_FILE_PATTERN.test(cookedPath)) continue;
             const label = output.relativePath(cookedPath);
             const category = assetCategory(output.topFolderOf(cookedPath));
             const budget = category.triangleBudgetFor(label);
-            let triangles = 0;
-            for (const node of (await readCooked(cookedPath)).getRoot().listNodes())
-                for (const primitive of node.getMesh()?.listPrimitives() ?? [])
-                    triangles +=
-                        (primitive.getIndices() ?? primitive.getAttribute("POSITION")!).getCount() /
-                        3;
+            const triangles = triangleCountOf(await readCooked(cookedPath));
             if (triangles > (largest.get(category.name)?.triangles ?? -1))
                 largest.set(category.name, { triangles, budget });
             this.failures.failIf(
@@ -788,38 +871,67 @@ export class AssetVerifier extends PipelineCommand {
             console.log(`  triangles ${name}: largest ${triangles} / ${budget}`);
     }
 
-    private async checkFarVersions(
+    private async checkLodChains(
         output: FileTree,
         readCooked: (file: string) => Promise<Document>
     ): Promise<void> {
-        const farPaths = output.withExtensions(`${AssetCooker.FAR_TAG}.gltf`);
-        for (const farPath of farPaths) {
-            const label = output.relativePath(farPath);
-            const category = assetCategory(output.topFolderOf(farPath));
-            const farVersion = category.farVersionFor(label);
-            if (!farVersion) {
-                this.failures.push(`${label}: ${category.name} declares no far versions`);
+        const files = new Set(output.files);
+        const lodPaths = output.files.filter((file) => LOD_FILE_PATTERN.test(file));
+        const sharesOfNear = new Map<string, number[]>();
+        const keptFloor = 1 - VALIDATION_LIMITS.lodMaterialAreaLoss;
+        const { maximumShareOfPreviousLevel } = PIPELINE_CONFIG.lodChain;
+        for (const lodPath of lodPaths) {
+            const level = Number(LOD_FILE_PATTERN.exec(lodPath)![1]);
+            const label = output.relativePath(lodPath);
+            const category = assetCategory(output.topFolderOf(lodPath));
+            const nearPath = lodPath.replace(LOD_FILE_PATTERN, ".gltf");
+            const previousPath = level === 1 ? nearPath : lodFileOf(nearPath, level - 1);
+            if (
+                level > LOD_DISTANCES.length ||
+                !files.has(previousPath) ||
+                !category.lodRuleFor(output.relativePath(nearPath))
+            ) {
+                this.failures.push(
+                    `${label}: level ${level} has no previous level, no switch distance, or ${category.name} declares no LOD chains`
+                );
                 continue;
             }
-            const nearPath = farPath.replace(`${AssetCooker.FAR_TAG}.gltf`, ".gltf");
-            const [near, far] = await Promise.all([readCooked(nearPath), readCooked(farPath)]);
-            const driftLimit = farVersion.errorMetres / category.metresPerUnit;
-            const drift = documentDrift(near, far);
+            const [near, previous, lod] = await Promise.all([
+                readCooked(nearPath),
+                readCooked(previousPath),
+                readCooked(lodPath),
+            ]);
+            const driftLimit = lodErrorMetres(LOD_DISTANCES[level - 1]) / category.metresPerUnit;
+            const drift = documentDrift(near, lod);
             this.failures.failIf(
                 drift === null || drift > driftLimit,
                 `${label}: bounds drift ${drift?.toFixed(5)} from the near model exceeds ${driftLimit}`
             );
-            const farAreas = AssetVerifier.materialAreas(far);
-            const keptFloor = 1 - VALIDATION_LIMITS.farMaterialAreaLoss;
-            for (const [material, nearArea] of AssetVerifier.materialAreas(near)) {
-                const kept = (farAreas.get(material) ?? 0) / nearArea;
+            const lodAreas = materialAreasOf(lod);
+            for (const [material, nearArea] of materialAreasOf(near)) {
+                const kept = (lodAreas.get(material) ?? 0) / nearArea;
                 this.failures.failIf(
                     kept < keptFloor,
                     `${label}: material ${material} keeps ${(kept * 100).toFixed(1)}% of its area, below ${(keptFloor * 100).toFixed(1)}%`
                 );
             }
+            const triangles = triangleCountOf(lod);
+            const shareLimit = level === 1 ? 1 : maximumShareOfPreviousLevel;
+            this.failures.failIf(
+                triangles > triangleCountOf(previous) * shareLimit,
+                `${label}: ${triangles} triangles exceed ${shareLimit} of the previous level`
+            );
+            const key = `${category.name} level ${level}`;
+            const share = triangles / triangleCountOf(near);
+            const shares = sharesOfNear.get(key);
+            if (shares) shares.push(share);
+            else sharesOfNear.set(key, [share]);
         }
-        console.log(`far versions: checked ${farPaths.length}`);
+        for (const [key, shares] of [...sharesOfNear].sort())
+            console.log(
+                `  lod ${key}: ${shares.length} models, share of near min ${Math.min(...shares).toFixed(2)} median ${median(shares).toFixed(2)} max ${Math.max(...shares).toFixed(2)}`
+            );
+        console.log(`lod chains: checked ${lodPaths.length} levels`);
     }
 
     private async checkRecipeSizes(readCooked: (file: string) => Promise<Document>): Promise<void> {
@@ -936,33 +1048,6 @@ export class AssetVerifier extends PipelineCommand {
         return ASSET_KINDS[kind].pipeline.validator.expectedSizes(recipe);
     }
 
-    private static materialAreas(document: Document): Map<string, number> {
-        const areas = new Map<string, number>();
-        for (const node of document.getRoot().listNodes()) {
-            const mesh = node.getMesh();
-            if (!mesh) continue;
-            const matrix = node.getWorldMatrix();
-            for (const primitive of mesh.listPrimitives()) {
-                const positions = primitive.getAttribute("POSITION")!;
-                const vertexCount = positions.getCount();
-                const world = worldPositionsOf(positions, matrix);
-                const indices = primitive.getIndices()?.getArray() ?? null;
-                const count = indices ? indices.length : vertexCount;
-                const material = primitive.getMaterial()?.getName() ?? "";
-                let area = areas.get(material) ?? 0;
-                for (let start = 0; start < count; start += 3)
-                    area += triangleArea(
-                        world,
-                        (indices ? indices[start] : start) * 3,
-                        (indices ? indices[start + 1] : start + 1) * 3,
-                        (indices ? indices[start + 2] : start + 2) * 3
-                    );
-                areas.set(material, area);
-            }
-        }
-        return areas;
-    }
-
     private checkTranscoderFiles(): void {
         const { outputRoot, files } = PIPELINE_CONFIG.transcoder;
         for (const file of files) {
@@ -1008,7 +1093,7 @@ export class PairChecker extends PipelineCommand {
         let pairCount = 0;
         let recipeCount = 0;
         for (const [themeId, theme] of Object.entries(BIOME_THEMES)) {
-            for (const recipe of PairChecker.recipesOf(theme)) {
+            for (const recipe of PairChecker.recipesOf(await theme.recipes())) {
                 recipeCount += 1;
                 const singles = recipe.pieces.flatMap(pieceSingles);
                 for (const [left, right] of PairChecker.pairsOf(singles)) {
@@ -1043,7 +1128,7 @@ export class PairChecker extends PipelineCommand {
         console.log("all pairs mirrored");
     }
 
-    private static recipesOf({ scenes, concepts }: IThemeConfig): ISceneRecipe[] {
+    private static recipesOf({ scenes, concepts }: IThemeRecipes): ISceneRecipe[] {
         return [scenes, ...concepts.map((concept) => concept.scenes)].flatMap((slots) =>
             Object.values(slots).flatMap((recipes) =>
                 (recipes ?? []).flatMap((recipe) =>
@@ -1112,6 +1197,50 @@ export class PairChecker extends PipelineCommand {
     }
 }
 
+const lodFileOf = (gltfPath: string, level: number): string =>
+    gltfPath.replace(/\.gltf$/, `${LOD_TAG}${level}.gltf`);
+
+const lodErrorMetres = (switchMetres: number): number => {
+    const { allowedPixelError } = PIPELINE_CONFIG.lodChain;
+    return (allowedPixelError * switchMetres) / LOD_REFERENCE_FOCAL_PIXELS;
+};
+
+const triangleCountOf = (document: Document): number => {
+    let triangles = 0;
+    for (const node of document.getRoot().listNodes())
+        for (const primitive of node.getMesh()?.listPrimitives() ?? [])
+            triangles +=
+                (primitive.getIndices() ?? primitive.getAttribute("POSITION")!).getCount() / 3;
+    return triangles;
+};
+
+const materialAreasOf = (document: Document): Map<string, number> => {
+    const areas = new Map<string, number>();
+    for (const node of document.getRoot().listNodes()) {
+        const mesh = node.getMesh();
+        if (!mesh) continue;
+        const matrix = node.getWorldMatrix();
+        for (const primitive of mesh.listPrimitives()) {
+            const positions = primitive.getAttribute("POSITION")!;
+            const vertexCount = positions.getCount();
+            const world = worldPositionsOf(positions, matrix);
+            const indices = primitive.getIndices()?.getArray() ?? null;
+            const count = indices ? indices.length : vertexCount;
+            const material = primitive.getMaterial()?.getName() ?? "";
+            let area = areas.get(material) ?? 0;
+            for (let start = 0; start < count; start += 3)
+                area += triangleArea(
+                    world,
+                    (indices ? indices[start] : start) * 3,
+                    (indices ? indices[start + 1] : start + 1) * 3,
+                    (indices ? indices[start + 2] : start + 2) * 3
+                );
+            areas.set(material, area);
+        }
+    }
+    return areas;
+};
+
 const documentDrift = (first: Document, second: Document): number | null => {
     const firstScene = first.getRoot().listScenes()[0];
     const secondScene = second.getRoot().listScenes()[0];
@@ -1135,11 +1264,17 @@ const worldPositionsOf = (positions: Accessor, matrix: readonly number[]): Float
     if (worldPositionBuffer.length < vertexCount * 3)
         worldPositionBuffer = new Float64Array(vertexCount * 3);
     const [m0, m1, m2, , m4, m5, m6, , m8, m9, m10, , m12, m13, m14] = matrix;
+    const packed =
+        !positions.getNormalized() && positions.getElementSize() === 3
+            ? positions.getArray()
+            : null;
     const element = [0, 0, 0];
     for (let vertex = 0; vertex < vertexCount; vertex += 1) {
-        positions.getElement(vertex, element);
-        const [x, y, z] = element;
         const offset = vertex * 3;
+        if (!packed) positions.getElement(vertex, element);
+        const x = packed ? packed[offset] : element[0];
+        const y = packed ? packed[offset + 1] : element[1];
+        const z = packed ? packed[offset + 2] : element[2];
         worldPositionBuffer[offset] = m0 * x + m4 * y + m8 * z + m12;
         worldPositionBuffer[offset + 1] = m1 * x + m5 * y + m9 * z + m13;
         worldPositionBuffer[offset + 2] = m2 * x + m6 * y + m10 * z + m14;

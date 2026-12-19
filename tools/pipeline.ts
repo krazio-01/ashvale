@@ -55,7 +55,12 @@ export const PIPELINE_CONFIG = {
     geometry: { cacheFolder: "geometry" },
     python: { interpreter: process.env.PYTHON_BIN ?? "python3" },
     maxTextureSize: 1024,
-    farVersion: { ratio: 0.2, errorMetres: 0.02, minimumHeightMetres: 3 },
+    lodRule: { minimumHeightMetres: 3 },
+    everyHeightLodRule: { minimumHeightMetres: 0 },
+    lodChain: {
+        allowedPixelError: 1,
+        maximumShareOfPreviousLevel: 0.6,
+    },
     geometryDriftTolerance: 1e-3,
 } as const;
 

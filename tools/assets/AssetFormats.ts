@@ -2,16 +2,26 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { type Accessor, type Material, NodeIO, type Texture } from "@gltf-transform/core";
+import {
+    type Accessor,
+    type Document,
+    type Material,
+    NodeIO,
+    Primitive,
+    type Texture,
+} from "@gltf-transform/core";
 import {
     EXTMeshoptCompression,
     KHRMeshQuantization,
     KHRTextureBasisu,
 } from "@gltf-transform/extensions";
 import { MeshoptDecoder, MeshoptEncoder } from "meshoptimizer";
+import { CLOSED_HULL_EXTRAS_KEY } from "@/constants/world";
 import { PIPELINE_CONFIG, execFileAsync, readJsonFile } from "../pipeline";
 
 export const TEXTURE_ROLE = { base: "base", normal: "normal", strip: "strip" } as const;
+
+const HULL_VERTEX_STRIDE = 2 ** 24;
 
 export const COOKED_EXTENSIONS = [KHRTextureBasisu, KHRMeshQuantization, EXTMeshoptCompression];
 
@@ -508,3 +518,74 @@ export const textureSlotsOf = (material: IGltfMaterial) =>
         const holder = (owner ? material[owner] : material) as TextureHolder | undefined;
         return { holder, key, role, reference: holder?.[key] };
     });
+
+const isClosedHull = (primitive: Primitive, windingSign: number): boolean => {
+    const positions = primitive.getAttribute("POSITION");
+    if (!positions || primitive.getMode() !== Primitive.Mode.TRIANGLES) return false;
+    const indices = primitive.getIndices();
+    const indexCount = indices ? indices.getCount() : positions.getCount();
+    const vertexIds = new Map<string, number>();
+    const corners: number[][] = [[], [], []];
+    const ids = [0, 0, 0];
+    const directedEdges = new Map<number, number>();
+    let signedVolume = 0;
+    for (let first = 0; first < indexCount; first += 3) {
+        for (let corner = 0; corner < 3; corner += 1) {
+            const vertex = indices ? indices.getScalar(first + corner) : first + corner;
+            const position = positions.getElement(vertex, corners[corner]);
+            const key = position.join(",");
+            let id = vertexIds.get(key);
+            if (id === undefined) {
+                id = vertexIds.size;
+                vertexIds.set(key, id);
+            }
+            ids[corner] = id;
+        }
+        if (ids[0] === ids[1] || ids[1] === ids[2] || ids[2] === ids[0]) continue;
+        for (let corner = 0; corner < 3; corner += 1) {
+            const edge = ids[corner] * HULL_VERTEX_STRIDE + ids[(corner + 1) % 3];
+            directedEdges.set(edge, (directedEdges.get(edge) ?? 0) + 1);
+        }
+        const [a, b, c] = corners;
+        signedVolume +=
+            a[0] * (b[1] * c[2] - b[2] * c[1]) -
+            a[1] * (b[0] * c[2] - b[2] * c[0]) +
+            a[2] * (b[0] * c[1] - b[1] * c[0]);
+    }
+    if (signedVolume * windingSign <= 0) return false;
+    for (const [edge, count] of directedEdges) {
+        const from = Math.floor(edge / HULL_VERTEX_STRIDE);
+        const to = edge - from * HULL_VERTEX_STRIDE;
+        if (count !== 1 || directedEdges.get(to * HULL_VERTEX_STRIDE + from) !== 1) return false;
+    }
+    return true;
+};
+
+const windingSignOf = (matrix: readonly number[]): number =>
+    Math.sign(
+        matrix[0] * (matrix[5] * matrix[10] - matrix[6] * matrix[9]) -
+            matrix[4] * (matrix[1] * matrix[10] - matrix[2] * matrix[9]) +
+            matrix[8] * (matrix[1] * matrix[6] - matrix[2] * matrix[5])
+    );
+
+export const markClosedHulls = (document: Document): void => {
+    const closedByMaterial = new Map<Material, boolean>();
+    for (const node of document.getRoot().listNodes()) {
+        const mesh = node.getMesh();
+        if (!mesh) continue;
+        const windingSign = windingSignOf(node.getWorldMatrix());
+        for (const primitive of mesh.listPrimitives()) {
+            const material = primitive.getMaterial();
+            if (material)
+                closedByMaterial.set(
+                    material,
+                    (closedByMaterial.get(material) ?? true) && isClosedHull(primitive, windingSign)
+                );
+        }
+    }
+    for (const [material, closed] of closedByMaterial)
+        if (closed)
+            material
+                .setDoubleSided(false)
+                .setExtras({ ...material.getExtras(), [CLOSED_HULL_EXTRAS_KEY]: true });
+};

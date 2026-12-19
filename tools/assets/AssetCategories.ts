@@ -6,11 +6,9 @@ import { prune } from "@gltf-transform/functions";
 import { SCALE } from "@/constants/world";
 import { PIPELINE_CONFIG, formatMegabytes, isWithin } from "../pipeline";
 import { TEXTURE_SLOTS, createGltfIo } from "./AssetFormats";
-import { ASSET_KINDS, type AssetKind } from "./AssetManifest";
+import { ASSET_KINDS, type AssetKind } from "./manifest/AssetManifest";
 
-export interface IFarVersion {
-    ratio: number;
-    errorMetres: number;
+export interface ILodRule {
     minimumHeightMetres: number;
 }
 
@@ -19,9 +17,11 @@ export interface IAssetCategoryOptions {
     budgetMegabytes: number;
     budgetPerTheme?: boolean;
     triangleBudget?: number;
-    farVersion?: IFarVersion;
+    lodRule?: ILodRule;
     compressesGeometry?: boolean;
+    marksClosedHulls?: boolean;
     fileBudgetsMegabytes?: Readonly<Record<string, number>>;
+    cookedOnlyTriangles?: Readonly<Record<string, number>>;
     kind?: AssetKind;
     unitScale?: number;
     keepSourceTextures?: boolean;
@@ -42,11 +42,14 @@ export class AssetCategory {
     readonly budgetMegabytes: number;
     readonly budgetPerTheme: boolean;
     readonly triangleBudget: number | null;
-    readonly farVersion: IFarVersion | null;
+    readonly lodRule: ILodRule | null;
     readonly compressesGeometry: boolean;
+    readonly marksClosedHulls: boolean;
     readonly kind: AssetKind | null;
     readonly unitScale: number;
     private readonly fileBudgetsMegabytes: Readonly<Record<string, number>>;
+    private readonly cookedOnlyTriangles: ReadonlyMap<string, number>;
+    private readonly cookedOnlyFilePattern: RegExp | null;
     private readonly keepSourceTextures: boolean;
     private readonly importsStagingFolders: boolean;
 
@@ -55,9 +58,15 @@ export class AssetCategory {
         this.budgetMegabytes = options.budgetMegabytes;
         this.budgetPerTheme = options.budgetPerTheme ?? false;
         this.triangleBudget = options.triangleBudget ?? null;
-        this.farVersion = options.farVersion ?? null;
+        this.lodRule = options.lodRule ?? null;
         this.compressesGeometry = options.compressesGeometry ?? true;
+        this.marksClosedHulls = options.marksClosedHulls ?? false;
         this.fileBudgetsMegabytes = options.fileBudgetsMegabytes ?? {};
+        this.cookedOnlyTriangles = new Map(Object.entries(options.cookedOnlyTriangles ?? {}));
+        this.cookedOnlyFilePattern =
+            this.cookedOnlyTriangles.size > 0
+                ? new RegExp(`^(?:${[...this.cookedOnlyTriangles.keys()].join("|")})(?:[._]|$)`)
+                : null;
         this.kind = options.kind ?? null;
         this.unitScale = options.unitScale ?? 1;
         this.keepSourceTextures = options.keepSourceTextures ?? false;
@@ -84,19 +93,23 @@ export class AssetCategory {
             : recipeUsage;
     }
 
-    farVersionFor(relativePath: string): IFarVersion | null {
-        const stem = path.parse(path.parse(relativePath).name).name;
-        const owner = this.kind && ASSET_KINDS[this.kind].find(stem);
-        return owner?.farVersion ?? this.farVersion;
+    lodRuleFor(relativePath: string): ILodRule | null {
+        return this.recipeOwning(relativePath)?.lodRule ?? this.lodRule;
     }
 
     budgetForFile(relativePath: string): number | undefined {
         return this.fileBudgetsMegabytes[relativePath];
     }
 
+    ownsCookedOnlyFile(relativePath: string): boolean {
+        return this.cookedOnlyFilePattern?.test(path.basename(relativePath)) ?? false;
+    }
+
     triangleBudgetFor(relativePath: string): number {
-        const owner = this.kind && ASSET_KINDS[this.kind].find(path.parse(relativePath).name);
-        const budget = owner ? owner.triangles : this.triangleBudget;
+        const budget =
+            this.recipeOwning(relativePath)?.triangles ??
+            this.cookedOnlyTriangles.get(AssetCategory.modelNameOf(relativePath)) ??
+            this.triangleBudget;
         if (budget === null)
             throw new Error(
                 `${relativePath}: no recipe owns it and ${this.name} declares no triangle budget`
@@ -166,6 +179,15 @@ export class AssetCategory {
             );
         }
         this.reportSourceSizes();
+    }
+
+    private static modelNameOf(relativePath: string): string {
+        return path.parse(path.parse(relativePath).name).name;
+    }
+
+    private recipeOwning(relativePath: string) {
+        if (!this.kind) return undefined;
+        return ASSET_KINDS[this.kind].find(AssetCategory.modelNameOf(relativePath));
     }
 
     private usageError(): Error {
@@ -246,6 +268,10 @@ export const assetCategory = (name: string): AssetCategory => {
     return category;
 };
 
+export const isCookedOnlyFile = (relativePath: string): boolean =>
+    CATEGORIES_BY_NAME.get(relativePath.split(path.sep)[0])?.ownsCookedOnlyFile(relativePath) ??
+    false;
+
 const kindCategory = (kind: AssetKind): AssetCategory =>
     new AssetCategory({ ...ASSET_KINDS[kind].category, kind });
 
@@ -256,7 +282,7 @@ export const ASSET_CATEGORIES: readonly AssetCategory[] = [
         name: "woodland",
         budgetMegabytes: 10,
         triangleBudget: 11_000,
-        farVersion: PIPELINE_CONFIG.farVersion,
+        lodRule: PIPELINE_CONFIG.everyHeightLodRule,
     }),
     new AssetCategory({
         name: "medieval-village",
@@ -268,7 +294,7 @@ export const ASSET_CATEGORIES: readonly AssetCategory[] = [
         name: "highlands",
         budgetMegabytes: 6,
         triangleBudget: 6_000,
-        farVersion: PIPELINE_CONFIG.farVersion,
+        lodRule: PIPELINE_CONFIG.lodRule,
     }),
     kindCategory("sculpt"),
     kindCategory("scan"),

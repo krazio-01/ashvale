@@ -25,6 +25,12 @@ export const UP_AXIS = new Vector3(0, 1, 0);
 
 const SPAN_SAMPLES = 13;
 
+const PRAYER_FLAG_HALF_WIDTH_METRES = 0.12;
+
+const PRAYER_FLAG_LENGTHS_METRES = [0.3, 0.36, 0.33, 0.4];
+
+const PRAYER_FLAG_TAIL_SHARE = 0.35;
+
 export const PAPER_CHARM_PROFILE: Vector2Tuple[] = [
     [-0.06, 0],
     [0.06, 0],
@@ -58,12 +64,23 @@ export const PAPER_LANTERN_PROFILE: Vector2Tuple[] = [
 
 const SPAN_CLEARANCE_MODEL_METRES = SPAN_CLEARANCE / SCALE.unitsPerMetre / PROP_SCALE;
 
+export function prayerFlagProfile(index: number): Vector2Tuple[] {
+    const length = PRAYER_FLAG_LENGTHS_METRES[index % PRAYER_FLAG_LENGTHS_METRES.length];
+    return [
+        [-PRAYER_FLAG_HALF_WIDTH_METRES, 0],
+        [-PRAYER_FLAG_HALF_WIDTH_METRES, -length],
+        [0, -length * (1 - PRAYER_FLAG_TAIL_SHARE)],
+        [PRAYER_FLAG_HALF_WIDTH_METRES, -length],
+        [PRAYER_FLAG_HALF_WIDTH_METRES, 0],
+    ];
+}
+
 export const PRAYER_FLAGS_SPAN = clearingSpan({
     halfLengthMetres: 2.4,
     sagMetres: 0.35,
     count: 9,
-    dropMetres: 0.36,
-    reachBelowMetres: 0,
+    dropMetres: 0,
+    reachBelowMetres: Math.max(...PRAYER_FLAG_LENGTHS_METRES),
 });
 
 export const SACRED_ROPE_SPAN = clearingSpan({

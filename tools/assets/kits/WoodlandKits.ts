@@ -6,6 +6,7 @@ import {
     prop,
     hungSpan,
     PRAYER_FLAGS_SPAN,
+    prayerFlagProfile,
     hangingAlongSpan,
     SACRED_ROPE_SPAN,
     PAPER_CHARM_PROFILE,
@@ -418,8 +419,9 @@ export const WOODLAND_KIT_RECIPES: readonly IKitRecipe[] = [
                     ...hangingAlongSpan({
                         ...PRAYER_FLAGS_SPAN,
                         piece: (index) => ({
-                            shape: "box",
-                            size: [0.24, 0.34, 0.012],
+                            shape: "extrude",
+                            profile: prayerFlagProfile(index),
+                            depth: 0.012,
                             material: (["flagRed", "flagGold", "flagGreen"] as const)[index % 3],
                             bevelMetres: 0,
                         }),

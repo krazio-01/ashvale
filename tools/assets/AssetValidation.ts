@@ -11,7 +11,7 @@ import type {
     IResolvedKitRecipe,
     IResolvedScanRecipe,
     IResolvedSculptRecipe,
-} from "./AssetManifest";
+} from "./manifest/AssetManifest";
 import { MILLIMETRES_PER_METRE } from "../pipeline";
 
 export const VALIDATION_LIMITS = {
@@ -33,7 +33,7 @@ export const VALIDATION_LIMITS = {
     embedFacingDegrees: 30,
     openEdgeFraction: 0.02,
     alphaCutoffTolerance: 1e-4,
-    farMaterialAreaLoss: 0.1,
+    lodMaterialAreaLoss: 0.1,
     wallRunFaceAreaSquareMetres: 1,
     wallRunNormalSpreadDegrees: 5,
     wallRunCreaseDegrees: 30,
@@ -359,7 +359,7 @@ export class KitValidator extends StaticValidator<IResolvedKitRecipe, IKitMeasur
             MathUtils.degToRad(VALIDATION_LIMITS.wallRunNormalSpreadDegrees)
         );
         const crease = Math.cos(MathUtils.degToRad(VALIDATION_LIMITS.wallRunCreaseDegrees));
-        let remaining: { normal: Vector3; area: number }[] = [];
+        const remaining: { normal: Vector3; area: number }[] = [];
         for (const [x, y, z, area] of faces ?? [])
             if (Math.abs(y) <= maximumTilt)
                 remaining.push({ normal: new Vector3(x, y, z), area: area * areaScale });
@@ -370,24 +370,27 @@ export class KitValidator extends StaticValidator<IResolvedKitRecipe, IKitMeasur
                 face.area > largest.area ? face : largest
             );
             const side: typeof remaining = [];
-            const rest: typeof remaining = [];
-            for (const face of remaining)
-                (face.normal.dot(seed.normal) >= crease ? side : rest).push(face);
-            remaining = rest;
             mean.set(0, 0, 0);
             let area = 0;
-            for (const face of side) {
-                mean.addScaledVector(face.normal, face.area);
-                area += face.area;
+            let restCount = 0;
+            for (const face of remaining) {
+                if (face.normal.dot(seed.normal) >= crease) {
+                    side.push(face);
+                    mean.addScaledVector(face.normal, face.area);
+                    area += face.area;
+                } else remaining[restCount++] = face;
             }
+            remaining.length = restCount;
             mean.normalize();
+            const angles = side.map((face) => ({
+                angle: face.normal.angleTo(mean),
+                area: face.area,
+            }));
+            angles.sort((first, second) => first.angle - second.angle);
             let covered = 0;
-            const quantileAngle = side
-                .map((face) => ({ angle: face.normal.angleTo(mean), area: face.area }))
-                .sort((first, second) => first.angle - second.angle)
-                .find(
-                    (face) => (covered += face.area) >= area * VALIDATION_LIMITS.wallRunAreaQuantile
-                )!.angle;
+            const quantileAngle = angles.find(
+                (face) => (covered += face.area) >= area * VALIDATION_LIMITS.wallRunAreaQuantile
+            )!.angle;
             sides.push({
                 areaSquareMetres: area,
                 spreadDegrees: 2 * MathUtils.radToDeg(quantileAngle),
@@ -398,18 +401,49 @@ export class KitValidator extends StaticValidator<IResolvedKitRecipe, IKitMeasur
 
     static unsupportedParts(parts: readonly IKitPartBounds[]): IKitPartBounds[] {
         const gap = VALIDATION_LIMITS.supportGapMetres;
-        const boxes = parts.map(({ min, max }) =>
-            new Box3(new Vector3(...min), new Vector3(...max)).expandByScalar(gap / 2)
-        );
-        const supported = parts.map(({ min }) => min[1] <= gap);
-        const reached = supported.flatMap((isGrounded, index) => (isGrounded ? [index] : []));
-        while (reached.length > 0) {
-            const box = boxes[reached.pop() ?? 0];
-            boxes.forEach((other, index) => {
-                if (supported[index] || !other.intersectsBox(box)) return;
-                supported[index] = true;
+        const supported = new Uint8Array(parts.length);
+        const reached: number[] = [];
+        const pending: number[] = [];
+        for (let index = 0; index < parts.length; index += 1) {
+            if (parts[index].min[1] <= gap) {
+                supported[index] = 1;
                 reached.push(index);
-            });
+            } else pending.push(index);
+        }
+        if (pending.length === 0) return [];
+        if (reached.length === 0) return parts.slice();
+
+        const padding = gap / 2;
+        const bounds = new Float64Array(parts.length * 6);
+        for (let index = 0; index < parts.length; index++) {
+            const { min, max } = parts[index];
+            const offset = index * 6;
+            for (let axis = 0; axis < 3; axis++) {
+                bounds[offset + axis] = min[axis] - padding;
+                bounds[offset + axis + 3] = max[axis] + padding;
+            }
+        }
+        while (reached.length > 0 && pending.length > 0) {
+            const box = reached.pop()! * 6;
+            for (let index = 0; index < pending.length;) {
+                const partIndex = pending[index];
+                const other = partIndex * 6;
+                const overlaps =
+                    bounds[box + 3] >= bounds[other] &&
+                    bounds[other + 3] >= bounds[box] &&
+                    bounds[box + 4] >= bounds[other + 1] &&
+                    bounds[other + 4] >= bounds[box + 1] &&
+                    bounds[box + 5] >= bounds[other + 2] &&
+                    bounds[other + 5] >= bounds[box + 2];
+                if (!overlaps) {
+                    index += 1;
+                    continue;
+                }
+                supported[partIndex] = 1;
+                reached.push(partIndex);
+                pending[index] = pending[pending.length - 1];
+                pending.pop();
+            }
         }
         return parts.filter((_, index) => !supported[index]);
     }
@@ -453,9 +487,10 @@ export class KitValidator extends StaticValidator<IResolvedKitRecipe, IKitMeasur
             BuildValidator.checkTriangles(budget, measured.triangles, "atMost", failures);
             KitValidator.checkCut(kitModule, measured, budget, failures);
             const bounds = new Box3(new Vector3(...min), new Vector3(...max));
+            const socketPoint = new Vector3();
             for (const socket of measured.sockets)
                 failures.failIf(
-                    !bounds.containsPoint(new Vector3(...socket.at)),
+                    !bounds.containsPoint(socketPoint.fromArray(socket.at)),
                     `module ${kitModule.name}: socket ${socket.name} at ${socket.at.join(", ")} sits outside the module`
                 );
             if (!kitModule.extras.wallRunnable) continue;
@@ -554,11 +589,11 @@ export class CharacterValidator extends BuildValidator<
         const built = build.readJson<{ final: Record<string, readonly number[]> }>(
             "joints.json"
         ).final;
-        const stale = Object.entries(confirmed.positions)
-            .filter(([name, position]) =>
-                position.some((value, axis) => built[name]?.[axis] !== value)
-            )
-            .map(([name]) => name);
+        const stale: string[] = [];
+        for (const [name, position] of Object.entries(confirmed.positions)) {
+            const measured = built[name];
+            if (position.some((value, axis) => measured?.[axis] !== value)) stale.push(name);
+        }
         failures.failIf(
             stale.length > 0,
             `the build used joints other than the confirmed ones (${stale.join(", ")}): re-run from the joints stage`
