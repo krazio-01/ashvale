@@ -58,10 +58,16 @@ import {
     SETTLEMENT_EDGE_PIECES,
 } from "@/themes/scenes/SceneRecipeBuilders";
 
+const BARREL = "/models/architecture/Barrel.gltf";
+
+const CART = "/models/architecture/Cart.gltf";
+
+const WOODEN_FENCE = "/models/medieval-village/Prop_WoodenFence_Single.gltf";
+
 export const FENCE_GUARD = scene(
     "fence-guard",
     [
-        structureProp("/models/medieval-village/Prop_WoodenFence_Single.gltf", [-1, 0]),
+        structureProp(WOODEN_FENCE, [-1, 0]),
         structureProp("/models/medieval-village/Prop_WoodenFence_Extension1.gltf", [1, 0]),
     ],
     EDGE_FOOTING
@@ -81,7 +87,7 @@ const TOWN_GROUND_GOODS: readonly SceneModel[] = [
     `${HOUSES_KIT}#crateStack`,
     `${HOUSES_KIT}#waterBarrel`,
     `${HOUSES_KIT}#basket`,
-    "/models/architecture/Barrel.gltf",
+    BARREL,
 ];
 
 const TOWN_FRONTAGE: readonly SceneModel[] = [
@@ -117,7 +123,7 @@ const TOWN_STREET_PLACE: IPlaceStyle = {
         ...TOWN_FRONTAGE,
     ],
     oppositeFrontage: null,
-    stalls: ["/models/architecture/Cart.gltf", `${HOUSES_KIT}#workbench`],
+    stalls: [CART, `${HOUSES_KIT}#workbench`],
     counterGoods: [`${HOUSES_KIT}#jug`, `${HOUSES_KIT}#basket`, CERAMIC_JARS],
     groundGoods: TOWN_GROUND_GOODS,
     overhead: [],
@@ -139,7 +145,7 @@ const SMITHY_PLACE: IPlaceStyle = {
         `${HOUSES_KIT}#crateStack`,
         `${HOUSES_KIT}#waterBarrel`,
         `${HOUSES_KIT}#chopBlock`,
-        "/models/architecture/Barrel.gltf",
+        BARREL,
     ],
     overhead: [],
 };
@@ -150,11 +156,7 @@ const GUARD_POST_PLACE: IPlaceStyle = {
     oppositeFrontage: [TOWN_WALL],
     stalls: [`${HOUSES_KIT}#weaponRack`, `${HOUSES_KIT}#brazier`],
     counterGoods: [],
-    groundGoods: [
-        `${HOUSES_KIT}#crateStack`,
-        `${HOUSES_KIT}#hayBale`,
-        "/models/architecture/Barrel.gltf",
-    ],
+    groundGoods: [`${HOUSES_KIT}#crateStack`, `${HOUSES_KIT}#hayBale`, BARREL],
     overhead: [],
 };
 
@@ -162,7 +164,7 @@ const MILL_PLACE: IPlaceStyle = {
     floor: null,
     frontage: [`${HOUSES_KIT}#millHouse`],
     oppositeFrontage: [`${HOUSES_KIT}#barn`],
-    stalls: ["/models/architecture/Cart.gltf", `${HOUSES_KIT}#workbench`, MILLSTONE],
+    stalls: [CART, `${HOUSES_KIT}#workbench`, MILLSTONE],
     counterGoods: [GRAIN_SACKS, `${HOUSES_KIT}#basket`],
     groundGoods: [
         GRAIN_SACKS,
@@ -245,7 +247,7 @@ export const MARKET_NOTICE = scene(
     [
         structureProp(`${MARKET_KIT}#noticeBoard`, [0, 0]),
         structureProp(`${HOUSES_KIT}#crateStack`, [1.5, -0.4], 0.3),
-        structureProp("/models/architecture/Barrel.gltf", [-1.4, -0.3]),
+        structureProp(BARREL, [-1.4, -0.3]),
         marker("loreStone", [0, 1.4]),
     ],
     { wornGroundMargin: metresToUnits(0.8), seeksBackdrop: true }
@@ -300,8 +302,8 @@ export const MARKET_BOUNDARY: readonly ISceneRecipe[] = [
     scene(
         "market-cart-block",
         [
-            structureProp("/models/architecture/Cart.gltf", [0, 0], 0.4),
-            structureProp("/models/medieval-village/Prop_WoodenFence_Single.gltf", [-2, 0.6]),
+            structureProp(CART, [0, 0], 0.4),
+            structureProp(WOODEN_FENCE, [-2, 0.6]),
             structureProp("/models/medieval-village/Prop_WoodenFence_Extension1.gltf", [2.2, 0.2]),
             structureProp(`${HOUSES_KIT}#hayBale`, [0.4, -1.4], 0.3),
             clutter(STAND_IN_FOLIAGE, 3, [2.5, 5]),
@@ -328,7 +330,7 @@ export const MILL_BOUNDARY: readonly ISceneRecipe[] = [
     scene(
         "mill-fence-line",
         [
-            structureProp("/models/medieval-village/Prop_WoodenFence_Single.gltf", [-1, 0]),
+            structureProp(WOODEN_FENCE, [-1, 0]),
             structureProp("/models/medieval-village/Prop_WoodenFence_Extension2.gltf", [1, 0]),
             structureProp(`${HOUSES_KIT}#hayBale`, [0.2, -1.6], 0.2),
             clutter(STAND_IN_FOLIAGE, 5, [2, 5]),

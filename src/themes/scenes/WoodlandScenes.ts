@@ -6,6 +6,7 @@ import type {
     IPlaceShape,
     ISceneRecipe,
     IThemeScenes,
+    IFlightPieceSpec,
 } from "@/types/scenes";
 import { range, QUARTER_TURN } from "@/lib/helpers";
 import { SCENE_LAYOUT } from "@/constants/placement";
@@ -26,6 +27,7 @@ import {
     CAMP_FIRE_PIT,
     enemySpots,
     ROUTE_PLACE_FOOTING,
+    routeYard,
     structure,
     MASONRY_KIT,
     marker,
@@ -101,7 +103,6 @@ const FARMSTEAD_PLACE: IPlaceStyle = {
         `${BUILDINGS_KIT}#logCabin`,
         `${BUILDINGS_KIT}#palisade`,
     ],
-    oppositeFrontage: null,
 };
 
 const HUNTERS_PLACE: IPlaceStyle = {
@@ -122,7 +123,6 @@ const HUNTERS_PLACE: IPlaceStyle = {
 const TENT_CAMP_PLACE: IPlaceStyle = {
     ...HUNTERS_PLACE,
     frontage: [CAMP_TENT, CAMP_TENT, `${BUILDINGS_KIT}#palisade`],
-    oppositeFrontage: null,
     stalls: [
         `${CAMP_KIT}#rack`,
         `${BUILDINGS_KIT}#toolRack`,
@@ -147,6 +147,20 @@ const WOODLAND_YARD: IPlaceShape = { width: 14, length: 16 };
 const WOODLAND_CAMP: IPlaceShape = { width: 12, length: 12 };
 
 const FOX_TEMPLE_COURT: IPlaceShape = { width: 11, length: 12 };
+
+const DEAD_TREE_MODELS = modelsOf(DEAD_TREES);
+
+const PALISADE_ROW = row(
+    [`${BUILDINGS_KIT}#palisade`],
+    [
+        [-4, 0],
+        [4, 0],
+    ],
+    [0, 0.05]
+);
+
+const edgeOutcrop = (model: SceneModel, at: [number, number]) =>
+    single(model, at, { sink: 0.8, collides: true, layer: PropLayer.Rock });
 
 const OFFERINGS: readonly SceneModel[] = [
     `${BUILDINGS_KIT}#jug`,
@@ -276,7 +290,7 @@ const woodlandBossArena = (factor: number) =>
             ...GIANT_CANOPY_CLUSTERS.map(([x, z, heightRatio, scale]) =>
                 canopyCluster(x * factor, z * factor, heightRatio, scale * factor, factor)
             ),
-            clutter(modelsOf(DEAD_TREES), 3, [9 * factor, 14 * factor], {
+            clutter(DEAD_TREE_MODELS, 3, [9 * factor, 14 * factor], {
                 layer: PropLayer.Canopy,
             }),
             clutter(FERNS, 16, [5 * factor, 10 * factor]),
@@ -296,7 +310,7 @@ const WOODLAND_EDGE_SCREE: readonly ISceneRecipe[] = EDGE_OUTCROPS.map((model) =
     scene(
         `edge-scree-${model}`,
         [
-            single(model, [0, 0], { sink: 0.8, collides: true, layer: PropLayer.Rock }),
+            edgeOutcrop(model, [0, 0]),
             clutter(STAND_IN_ROCKS, 3, [2, 4.5], { layer: PropLayer.Rock }),
             clutter(STAND_IN_FOLIAGE, 5, [2.5, 5.5]),
         ],
@@ -328,11 +342,7 @@ export const FOX_TEMPLE_BOUNDARY: readonly ISceneRecipe[] = [
         "fox-temple-boundary-ruin",
         [
             structureProp(`${TEMPLE_KIT}#wall`, [0, 0], -0.2),
-            single(EDGE_OUTCROPS[1], [2.8, -1], {
-                sink: 0.8,
-                collides: true,
-                layer: PropLayer.Rock,
-            }),
+            edgeOutcrop(EDGE_OUTCROPS[1], [2.8, -1]),
             clutter(FERNS, 5, [1.5, 4]),
         ],
         EDGE_FOOTING
@@ -343,7 +353,7 @@ export const HUNTERS_BOUNDARY: readonly ISceneRecipe[] = [
     scene(
         "hunters-thicket",
         [
-            clutter(modelsOf(DEAD_TREES), 2, [0.5, 3], { layer: PropLayer.Canopy }),
+            clutter(DEAD_TREE_MODELS, 2, [0.5, 3], { layer: PropLayer.Canopy }),
             clutter(STAND_IN_FOLIAGE, 7, [1, 5]),
         ],
         EDGE_FOOTING
@@ -351,14 +361,7 @@ export const HUNTERS_BOUNDARY: readonly ISceneRecipe[] = [
     scene(
         "hunters-palisade",
         [
-            row(
-                [`${BUILDINGS_KIT}#palisade`],
-                [
-                    [-4, 0],
-                    [4, 0],
-                ],
-                [0, 0.05]
-            ),
+            PALISADE_ROW,
             structureProp(`${CAMP_KIT}#rack`, [0, -1.6]),
             clutter(STAND_IN_FOLIAGE, 6, [1.5, 5]),
             clutter(STAND_IN_ROCKS, 2, [2, 4], { layer: PropLayer.Rock }),
@@ -371,14 +374,7 @@ export const WOODCUTTER_BOUNDARY: readonly ISceneRecipe[] = [
     scene(
         "woodcutter-palisade",
         [
-            row(
-                [`${BUILDINGS_KIT}#palisade`],
-                [
-                    [-4, 0],
-                    [4, 0],
-                ],
-                [0, 0.05]
-            ),
+            PALISADE_ROW,
             structureProp(`${CAMP_KIT}#firewoodPile`, [0, -1.8], 0.3),
             clutter(STAND_IN_FOLIAGE, 4, [2.5, 5]),
         ],
@@ -399,12 +395,8 @@ export const GREAT_ROOT_BOUNDARY: readonly ISceneRecipe[] = [
     scene(
         "great-root-tangle",
         [
-            clutter(modelsOf(DEAD_TREES), 3, [0.5, 3.5], { layer: PropLayer.Canopy }),
-            single(EDGE_OUTCROPS[0], [0, -1.5], {
-                sink: 0.8,
-                collides: true,
-                layer: PropLayer.Rock,
-            }),
+            clutter(DEAD_TREE_MODELS, 3, [0.5, 3.5], { layer: PropLayer.Canopy }),
+            edgeOutcrop(EDGE_OUTCROPS[0], [0, -1.5]),
             clutter(FERNS, 8, [1.5, 5]),
         ],
         EDGE_FOOTING
@@ -480,32 +472,26 @@ export const FOX_TEMPLE_WAYSIDE = scene(
     TEMPLE_FOOTING
 );
 
-const watchPlatform = (x: number) => [
-    single(`${OUTPOST_KIT}#watchPlatform`, [x, -1.6], {
-        collides: true,
-        colliderShape: "trimesh",
-        layer: PropLayer.Structure,
-    }),
+const WOODLAND_YARD_ENEMY_SPOTS: readonly [number, number][] = [
+    [-1.5, 2],
+    [1.5, 2.5],
+    [0, 5],
 ];
 
-export const HUNTERS_WATCH_CAMP = scene(
+export const HUNTERS_WATCH_CAMP = routeYard(
     "hunters-watch-camp",
+    HUNTERS_PLACE,
+    WOODLAND_YARD,
+    WOODLAND_YARD_ENEMY_SPOTS,
     [
-        ...place(HUNTERS_PLACE, WOODLAND_YARD),
-        ...watchPlatform(4.5).map((piece) => ({
-            ...piece,
-            at: [piece.at[0], piece.at[1] - metresToUnits(8.5)] satisfies [number, number],
-        })),
+        single(`${OUTPOST_KIT}#watchPlatform`, [4.5, -10.1], {
+            collides: true,
+            colliderShape: "trimesh",
+            layer: PropLayer.Structure,
+        }),
         structureProp(CAMP_FIRE_PIT, [-2.5, 9.5], 0, false),
         structureProp(ARCHERY_TARGET, [-4.5, -9.5], 0.3),
-        ...enemySpots([
-            [-1.5, 2],
-            [1.5, 2.5],
-            [0, 5],
-        ]),
-        marker("landmark"),
-    ],
-    ROUTE_PLACE_FOOTING
+    ]
 );
 
 export const HUNTERS_DRYING_YARD = scene(
@@ -551,44 +537,38 @@ export const WOODCUTTER_LOG_YARD = scene("woodcutter-log-yard", LOG_YARD_PROPS, 
     wornGroundMargin: metresToUnits(1),
 });
 
-export const WOODCUTTER_RAIDED_YARD = scene(
+export const WOODCUTTER_RAIDED_YARD = routeYard(
     "woodcutter-raided-yard",
-    [
-        ...place(WOODCUTTER_PLACE, WOODLAND_YARD),
-        structureProp(LOG_CART, [3, 9.6], 0.3),
-        ...enemySpots([
-            [-1.5, 2],
-            [1.5, 2.5],
-            [0, 5],
-        ]),
-        marker("landmark"),
-    ],
-    ROUTE_PLACE_FOOTING
+    WOODCUTTER_PLACE,
+    WOODLAND_YARD,
+    WOODLAND_YARD_ENEMY_SPOTS,
+    [structureProp(LOG_CART, [3, 9.6], 0.3)]
 );
 
-export const BANDIT_FARMSTEAD = scene(
+export const BANDIT_FARMSTEAD = routeYard(
     "bandit-farmstead",
+    FARMSTEAD_PLACE,
+    WOODLAND_YARD,
     [
-        ...place(FARMSTEAD_PLACE, WOODLAND_YARD),
-        structureProp(CAMP_FIRE_PIT, [3, 9.6], 0, false),
-        ...enemySpots([
-            [-1.7, 1.4],
-            [1.7, 1.4],
-            [0, 4],
-        ]),
-        marker("landmark"),
+        [-1.7, 1.4],
+        [1.7, 1.4],
+        [0, 4],
     ],
-    ROUTE_PLACE_FOOTING
+    [structureProp(CAMP_FIRE_PIT, [3, 9.6], 0, false)]
 );
+
+const WOODLAND_FLIGHT_PARTS = {
+    treads: stepSlabs(BUILDINGS_KIT),
+    sideLayer: PropLayer.Rock,
+    edging: STAIR_EDGING,
+} satisfies Partial<IFlightPieceSpec>;
 
 const WOODLAND_STAIRS = stairScenes(
     "woodland",
     flight(
         {
-            treads: stepSlabs(BUILDINGS_KIT),
+            ...WOODLAND_FLIGHT_PARTS,
             sides: EDGE_OUTCROPS,
-            sideLayer: PropLayer.Rock,
-            edging: STAIR_EDGING,
             guards: `${SHRINE_KIT}#lantern`,
             crown: null,
         },
@@ -596,10 +576,8 @@ const WOODLAND_STAIRS = stairScenes(
     ),
     flight(
         {
-            treads: stepSlabs(BUILDINGS_KIT),
+            ...WOODLAND_FLIGHT_PARTS,
             sides: modelsOf(SCAN_BOULDERS),
-            sideLayer: PropLayer.Rock,
-            edging: STAIR_EDGING,
             guards: FOX_GUARDIAN,
             crown: `${TEMPLE_KIT}#gate`,
         },
@@ -616,7 +594,7 @@ export const WOODLAND_BAND_FILL: readonly ISceneRecipe[] = [
 
 export const WOODLAND_SCENES: IThemeScenes = {
     ...NO_SCENES,
-    ...waterEdgeScenes(STAND_IN_ROCKS, STAND_IN_FOLIAGE, modelsOf(DEAD_TREES)),
+    ...waterEdgeScenes(STAND_IN_ROCKS, STAND_IN_FOLIAGE, DEAD_TREE_MODELS),
     shrine: [WOODLAND_SHRINE],
     camp: [WOODLAND_TENT_CAMP, WOODLAND_WATCHTOWER],
     cover: [OUTCROP_COVER],

@@ -33,7 +33,6 @@ import { PLAYER } from "@/constants/player";
 import {
     singleSpec,
     layerCollides,
-    SURFACE_KINDS,
     PLACE_LAYOUT,
     FLIGHT_LAYOUT,
     BLOCKER_BAND,
@@ -61,7 +60,6 @@ export const NO_SCENES: IThemeScenes = {
     bossArena: [],
     arenaBand: [],
     settled: [],
-    massifFace: [],
     spring: [],
     outflow: [],
     pool: [],
@@ -342,231 +340,65 @@ export const waterEdgeScenes = (
     rocks: readonly SceneModel[],
     foliage: readonly SceneModel[],
     trees: readonly SceneModel[]
-): Pick<IThemeScenes, "spring" | "outflow" | "pool"> => ({
-    spring: [
-        scene(
-            "spring",
-            [
-                ...SPRING_STONES.flatMap(([cross, back, scale], index) => {
-                    const model = rocks[index % rocks.length];
-                    return model
-                        ? [
-                              single(
-                                  model,
-                                  [cross * SPRING_REACH_METRES, -back * SPRING_REACH_METRES],
-                                  {
-                                      scale,
-                                      sink: STONE_SINK,
-                                  }
-                              ),
-                          ]
-                        : [];
-                }),
-                clutter(foliage, 10, [0.2, 2.2], {
-                    around: [0, -metresToUnits(SPRING_REACH_METRES) * 0.6],
-                }),
-            ],
-            { zone: "keepOut" }
-        ),
-    ],
-    outflow: [
-        scene(
-            "outflow",
-            [-1, 1].flatMap((side) =>
-                rocks.slice(0, 1).map((model) =>
-                    single(model, [side * OUTFLOW_STONE_OFFSET_METRES, 0], {
-                        scale: 1.55,
-                        sink: STONE_SINK,
-                    })
-                )
+): Pick<IThemeScenes, "spring" | "outflow" | "pool"> => {
+    const springPieces: ScenePieceSpec[] = [];
+    for (let index = 0; index < SPRING_STONES.length && rocks.length > 0; index += 1) {
+        const model = rocks[index % rocks.length];
+        if (!model) continue;
+        const [cross, back, scale] = SPRING_STONES[index];
+        springPieces.push(
+            single(model, [cross * SPRING_REACH_METRES, -back * SPRING_REACH_METRES], {
+                scale,
+                sink: STONE_SINK,
+            })
+        );
+    }
+    springPieces.push(
+        clutter(foliage, 10, [0.2, 2.2], {
+            around: [0, -metresToUnits(SPRING_REACH_METRES) * 0.6],
+        })
+    );
+
+    const outletRock = rocks[0];
+    const outflowPieces = outletRock
+        ? [
+              single(outletRock, [-OUTFLOW_STONE_OFFSET_METRES, 0], {
+                  scale: 1.55,
+                  sink: STONE_SINK,
+              }),
+              single(outletRock, [OUTFLOW_STONE_OFFSET_METRES, 0], {
+                  scale: 1.55,
+                  sink: STONE_SINK,
+              }),
+          ]
+        : [];
+
+    return {
+        spring: [scene("spring", springPieces, { zone: "keepOut" })],
+        outflow: [scene("outflow", outflowPieces, { zone: "keepOut" })],
+        pool: [
+            scene(
+                "pool",
+                [
+                    clutter(rocks, 6, [0.15, 0.85], {
+                        outsideSite: true,
+                        scaleRange: range(0.8, 1.3),
+                        sink: 0.2,
+                        layer: PropLayer.Rock,
+                    }),
+                    clutter(foliage, 14, [0.1, 1]),
+                    clutter(trees, 1, [1.5, 2.5], { outsideSite: true, layer: PropLayer.Canopy }),
+                ],
+                { zone: "keepOut" }
             ),
-            { zone: "keepOut" }
-        ),
-    ],
-    pool: [
-        scene(
-            "pool",
-            [
-                clutter(rocks, 6, [0.15, 0.85], {
-                    outsideSite: true,
-                    scaleRange: range(0.8, 1.3),
-                    sink: 0.2,
-                    layer: PropLayer.Rock,
-                }),
-                clutter(foliage, 14, [0.1, 1]),
-                clutter(trees, 1, [1.5, 2.5], { outsideSite: true, layer: PropLayer.Canopy }),
-            ],
-            { zone: "keepOut" }
-        ),
-    ],
-});
-
-const massifFaceScene = (models: readonly SceneModel[]): ISceneRecipe =>
-    scene("massif-face", [{ piece: "boulderFace", models, crestShare: null }], {
-        zone: "keepOut",
-    });
-
-export const MASSIF_FACES = [massifFaceScene(SURFACE_KINDS.rock.models)];
+        ],
+    };
+};
 
 export const HOUSE_FOOTING: Partial<ISceneRecipe> = {
     maxSteepness: 0.12,
     maxElevationSpread: 0.35,
     wornGroundMargin: metresToUnits(1.5),
-};
-
-const pavedFloor = (
-    [widthMetres, lengthMetres]: [number, number],
-    tileScale: number,
-    floor: SceneModel
-) => {
-    const tileMetres = PAVING_TILE_METRES * tileScale;
-    const across = Math.round(widthMetres / tileMetres);
-    const along = Math.round(lengthMetres / tileMetres);
-    return Array.from({ length: across * along }, (_, index) =>
-        single(
-            floor,
-            [
-                ((index % across) - (across - 1) / 2) * tileMetres,
-                (Math.floor(index / across) - (along - 1) / 2) * tileMetres,
-            ],
-            { scale: tileScale, sink: PAVING_SINK, layer: PropLayer.Structure }
-        )
-    );
-};
-
-export const row = (
-    models: readonly SceneModel[],
-    [[fromX, fromZ], [toX, toZ]]: [[number, number], [number, number]],
-    [nearestGap, widestGap]: readonly [number, number],
-    options: Partial<Omit<IRowPieceSpec, "piece" | "models" | "from" | "to" | "gap">> = {}
-): IRowPieceSpec => ({
-    piece: "row",
-    models,
-    from: [metresToUnits(fromX), metresToUnits(fromZ)],
-    to: [metresToUnits(toX), metresToUnits(toZ)],
-    gap: [metresToUnits(nearestGap), metresToUnits(widestGap)],
-    yaw: 0,
-    yawJitter: 0,
-    alignsFront: false,
-    fitsWidth: null,
-    scale: 1,
-    sink: 0,
-    collides: true,
-    dress: [],
-    layer: PropLayer.Structure,
-    ...options,
-});
-
-export const place = (style: IPlaceStyle, { width, length }: IPlaceShape, includePaving = true) => {
-    const layout = PLACE_LAYOUT;
-    const halfWidth = width / 2;
-    const halfLength = length / 2;
-    const sideReach = halfLength - layout.endMarginMetres;
-    const edges: {
-        line: [[number, number], [number, number]];
-        yaw: number;
-        frontage: readonly SceneModel[];
-    }[] = [
-        {
-            line: [
-                [-halfWidth, -sideReach],
-                [-halfWidth, sideReach],
-            ],
-            yaw: QUARTER_TURN,
-            frontage: style.frontage,
-        },
-        {
-            line: [
-                [halfWidth, sideReach],
-                [halfWidth, -sideReach],
-            ],
-            yaw: -QUARTER_TURN,
-            frontage: style.oppositeFrontage ?? style.frontage,
-        },
-    ];
-    const inset = (
-        { line: [[fromX, fromZ], [toX, toZ]], yaw }: (typeof edges)[number],
-        metres: number
-    ): [[number, number], [number, number]] => {
-        const [inwardX, inwardZ] = [Math.sin(yaw) * metres, Math.cos(yaw) * metres];
-        return [
-            [fromX + inwardX, fromZ + inwardZ],
-            [toX + inwardX, toZ + inwardZ],
-        ];
-    };
-    const goods = { yawJitter: FULL_TURN, sink: 0.02 };
-    return [
-        ...(style.floor && (includePaving || layerCollides(PropLayer.Structure, undefined))
-            ? pavedFloor([width, length], layout.floorTileScale, style.floor)
-            : []),
-        ...edges.flatMap((edge) => [
-            row(edge.frontage, edge.line, layout.frontageGapMetres, {
-                yaw: edge.yaw,
-                alignsFront: true,
-            }),
-            row(style.groundGoods, inset(edge, layout.goodsInsetMetres), layout.goodsGapMetres, {
-                ...goods,
-                yaw: edge.yaw,
-            }),
-            row(style.stalls, inset(edge, layout.stallInsetMetres), layout.stallGapMetres, {
-                yaw: edge.yaw,
-                alignsFront: true,
-                dress: style.counterGoods,
-            }),
-            row(
-                style.groundGoods,
-                inset(edge, layout.stallInsetMetres + layout.frontGoodsMetres),
-                layout.frontGoodsGapMetres,
-                { ...goods, yaw: edge.yaw }
-            ),
-        ]),
-        row(
-            style.overhead,
-            [
-                [0, -sideReach],
-                [0, sideReach],
-            ],
-            layout.overheadGapMetres,
-            {
-                fitsWidth: metresToUnits(width - layout.overheadInsetMetres * 2),
-                collides: false,
-            }
-        ),
-    ];
-};
-
-export const structureProp = (model: SceneModel, at: [number, number], yaw = 0, collides = true) =>
-    single(model, at, { yaw, collides, layer: PropLayer.Structure });
-
-export const pavedPath = (model: SceneModel, [fromZ, toZ]: [number, number]) =>
-    row(
-        [model],
-        [
-            [0, fromZ],
-            [0, toZ],
-        ],
-        [0.05, 0.1],
-        { scale: 0.4, sink: PAVING_SINK, collides: false }
-    );
-
-export const flight = (
-    pieces: Omit<IFlightPieceSpec, "piece" | "pathWidth" | "treadDepth" | "sideLip" | "sideReach">,
-    { pathMetres, treadMetres, sideLipMetres, sideReachMetres }: IFlightShape
-): IFlightPieceSpec => {
-    const pathWidth = metresToUnits(pathMetres);
-    requireAbove(
-        "stairs tread width",
-        pathWidth * FLIGHT_LAYOUT.treadWidthShare[0],
-        4 * PLAYER.radius
-    );
-    return {
-        piece: "flight",
-        ...pieces,
-        pathWidth,
-        treadDepth: metresToUnits(treadMetres),
-        sideLip: metresToUnits(sideLipMetres),
-        sideReach: metresToUnits(sideReachMetres),
-    };
 };
 
 const STAIRS_SCENE_OPTIONS: Partial<Omit<ISceneRecipe, "id" | "pieces">> = {
@@ -592,7 +424,6 @@ export const STAND_IN_FOLIAGE = modelsOf(UNDERGROWTH, BUSHES);
 export const standInScenes = (trees: readonly SceneModel[]): IThemeScenes => ({
     ...NO_SCENES,
     ...waterEdgeScenes(STAND_IN_ROCKS, STAND_IN_FOLIAGE, trees),
-    massifFace: MASSIF_FACES,
 });
 
 export const FERNS = modelsOf(UNDERGROWTH);
@@ -893,56 +724,6 @@ const PUZZLE_LANTERN_SPOTS: readonly [number, number][] = [
     [-2.2, 11],
 ];
 
-export const puzzleGateScenes = (
-    theme: string,
-    gate: SceneModel
-): Pick<IThemeScenes, "puzzleGate"> => ({
-    puzzleGate: [
-        scene(
-            `${theme}-puzzle-gate`,
-            [
-                single(gate, [0, 0], {
-                    stretchToSite: { uniform: "width", fillsDepth: false, tiled: false },
-                    layer: PropLayer.Structure,
-                }),
-                single(SEALED_DOOR, [0, 0], {
-                    stretchToSite: { uniform: null, fillsDepth: false, tiled: true },
-                    detached: true,
-                    layer: PropLayer.Structure,
-                }),
-                ...PUZZLE_LANTERN_SPOTS.map((spot) =>
-                    single(`${SHRINE_KIT}#lantern`, spot, {
-                        scale: SHRINE_LANTERN_SCALE,
-                        collides: true,
-                        socketMarker: "puzzleSwitch",
-                        layer: PropLayer.Structure,
-                    })
-                ),
-                marker("puzzleGate"),
-            ],
-            { zone: "keepOut" }
-        ),
-    ],
-});
-
-export const perchScene = (id: string, model: SceneModel) =>
-    scene(
-        `perch-${id}`,
-        [
-            single(model, [0, 0], {
-                collides: true,
-                colliderShape: "trimesh",
-                layer: PropLayer.Structure,
-                frontMarkers: {
-                    kind: "guardPost",
-                    laneHalfWidth: PERCH_STAND.stairHalfWidth,
-                    runMetres: PERCH_STAND.runMetres,
-                },
-            }),
-        ],
-        { wornGroundMargin: metresToUnits(0.5), facesApproach: true }
-    );
-
 export const SECRET_WALL_SCENES: Pick<IThemeScenes, "secretWall"> = {
     secretWall: [
         scene(
@@ -955,12 +736,7 @@ export const SECRET_WALL_SCENES: Pick<IThemeScenes, "secretWall"> = {
                     colliderShape: "trimesh",
                     layer: PropLayer.Structure,
                 }),
-                single(SEALED_DOOR, [0, 0], {
-                    stretchToSite: { uniform: null, fillsDepth: false, tiled: true },
-                    sink: metresToUnits(SECRET_ARCH_SINK_METRES),
-                    detached: true,
-                    layer: PropLayer.Structure,
-                }),
+                sealedDoor(metresToUnits(SECRET_ARCH_SINK_METRES)),
                 clutter(modelsOf(SCAN_BOULDERS), SECRET_WALL_RUBBLE_COUNT, [1, 3.5], {
                     scaleRange: SECRET_WALL_RUBBLE_SCALE,
                     layer: PropLayer.Debris,
@@ -1017,9 +793,235 @@ export const BROKEN_WALL_COVER = coverScene(
     PropLayer.Structure
 );
 
+export const HIGHLAND_BOULDER_MODELS = modelsOf(HIGHLANDS_BOULDERS);
+
 export const HIGHLAND_ROCK_COVER = coverScene(
     "highland-rocks",
-    [modelsOf(HIGHLANDS_BOULDERS)[0], modelsOf(HIGHLANDS_BOULDERS)[1]],
+    [HIGHLAND_BOULDER_MODELS[0], HIGHLAND_BOULDER_MODELS[1]],
     PropLayer.Rock,
     HIGHLANDS_BOULDER_SCALE[1]
 );
+
+function paveFloor(
+    pieces: (ISinglePieceSpec | IRowPieceSpec)[],
+    width: number,
+    length: number,
+    floor: SceneModel
+): void {
+    const tileScale = PLACE_LAYOUT.floorTileScale;
+    const tileMetres = PAVING_TILE_METRES * tileScale;
+    const columns = Math.round(width / tileMetres);
+    const rows = Math.round(length / tileMetres);
+    const options = { scale: tileScale, sink: PAVING_SINK, layer: PropLayer.Structure };
+    for (let row = 0; row < rows; row += 1)
+        for (let column = 0; column < columns; column += 1)
+            pieces.push(
+                single(
+                    floor,
+                    [
+                        (column - (columns - 1) / 2) * tileMetres,
+                        (row - (rows - 1) / 2) * tileMetres,
+                    ],
+                    options
+                )
+            );
+}
+
+export const row = (
+    models: readonly SceneModel[],
+    [[fromX, fromZ], [toX, toZ]]: [[number, number], [number, number]],
+    [nearestGap, widestGap]: readonly [number, number],
+    options: Partial<Omit<IRowPieceSpec, "piece" | "models" | "from" | "to" | "gap">> = {}
+): IRowPieceSpec => ({
+    piece: "row",
+    models,
+    from: [metresToUnits(fromX), metresToUnits(fromZ)],
+    to: [metresToUnits(toX), metresToUnits(toZ)],
+    gap: [metresToUnits(nearestGap), metresToUnits(widestGap)],
+    yaw: 0,
+    yawJitter: 0,
+    alignsFront: false,
+    fitsWidth: null,
+    scale: 1,
+    sink: 0,
+    collides: true,
+    dress: [],
+    layer: PropLayer.Structure,
+    ...options,
+});
+
+function addPlaceFrontage(
+    pieces: (ISinglePieceSpec | IRowPieceSpec)[],
+    style: IPlaceStyle,
+    frontage: readonly SceneModel[],
+    line: [[number, number], [number, number]],
+    yaw: number
+): void {
+    const layout = PLACE_LAYOUT;
+    const [[fromX, fromZ], [toX, toZ]] = line;
+    const inwardX = Math.sin(yaw);
+    const inwardZ = Math.cos(yaw);
+    const inset = (metres: number): [[number, number], [number, number]] => {
+        const deltaX = inwardX * metres;
+        const deltaZ = inwardZ * metres;
+        return [
+            [fromX + deltaX, fromZ + deltaZ],
+            [toX + deltaX, toZ + deltaZ],
+        ];
+    };
+    const goods = { yawJitter: FULL_TURN, sink: 0.02, yaw };
+    pieces.push(
+        row(frontage, line, layout.frontageGapMetres, { yaw, alignsFront: true }),
+        row(style.groundGoods, inset(layout.goodsInsetMetres), layout.goodsGapMetres, goods),
+        row(style.stalls, inset(layout.stallInsetMetres), layout.stallGapMetres, {
+            yaw,
+            alignsFront: true,
+            dress: style.counterGoods,
+        }),
+        row(
+            style.groundGoods,
+            inset(layout.stallInsetMetres + layout.frontGoodsMetres),
+            layout.frontGoodsGapMetres,
+            goods
+        )
+    );
+}
+
+export const place = (
+    style: IPlaceStyle,
+    { width, length }: IPlaceShape,
+    includePaving = true
+): (ISinglePieceSpec | IRowPieceSpec)[] => {
+    const layout = PLACE_LAYOUT;
+    const halfWidth = width / 2;
+    const sideReach = length / 2 - layout.endMarginMetres;
+    const pieces: (ISinglePieceSpec | IRowPieceSpec)[] = [];
+    if (style.floor && (includePaving || layerCollides(PropLayer.Structure, undefined))) {
+        paveFloor(pieces, width, length, style.floor);
+    }
+
+    addPlaceFrontage(
+        pieces,
+        style,
+        style.frontage,
+        [
+            [-halfWidth, -sideReach],
+            [-halfWidth, sideReach],
+        ],
+        QUARTER_TURN
+    );
+    addPlaceFrontage(
+        pieces,
+        style,
+        style.oppositeFrontage ?? style.frontage,
+        [
+            [halfWidth, sideReach],
+            [halfWidth, -sideReach],
+        ],
+        -QUARTER_TURN
+    );
+    pieces.push(
+        row(
+            style.overhead,
+            [
+                [0, -sideReach],
+                [0, sideReach],
+            ],
+            layout.overheadGapMetres,
+            {
+                fitsWidth: metresToUnits(width - layout.overheadInsetMetres * 2),
+                collides: false,
+            }
+        )
+    );
+    return pieces;
+};
+
+export const structureProp = (model: SceneModel, at: [number, number], yaw = 0, collides = true) =>
+    single(model, at, { yaw, collides, layer: PropLayer.Structure });
+
+export const pavedPath = (model: SceneModel, [fromZ, toZ]: [number, number]) =>
+    row(
+        [model],
+        [
+            [0, fromZ],
+            [0, toZ],
+        ],
+        [0.05, 0.1],
+        { scale: 0.4, sink: PAVING_SINK, collides: false }
+    );
+
+export const flight = (
+    pieces: Omit<IFlightPieceSpec, "piece" | "pathWidth" | "treadDepth" | "sideLip" | "sideReach">,
+    { pathMetres, treadMetres, sideLipMetres, sideReachMetres }: IFlightShape
+): IFlightPieceSpec => {
+    const pathWidth = metresToUnits(pathMetres);
+    requireAbove(
+        "stairs tread width",
+        pathWidth * FLIGHT_LAYOUT.treadWidthShare[0],
+        4 * PLAYER.radius
+    );
+    return {
+        piece: "flight",
+        ...pieces,
+        pathWidth,
+        treadDepth: metresToUnits(treadMetres),
+        sideLip: metresToUnits(sideLipMetres),
+        sideReach: metresToUnits(sideReachMetres),
+    };
+};
+
+function sealedDoor(sink = 0): ISinglePieceSpec {
+    return single(SEALED_DOOR, [0, 0], {
+        stretchToSite: { uniform: null, fillsDepth: false, tiled: true },
+        sink,
+        detached: true,
+        layer: PropLayer.Structure,
+    });
+}
+
+export const puzzleGateScenes = (
+    theme: string,
+    gate: SceneModel
+): Pick<IThemeScenes, "puzzleGate"> => ({
+    puzzleGate: [
+        scene(
+            `${theme}-puzzle-gate`,
+            [
+                single(gate, [0, 0], {
+                    stretchToSite: { uniform: "width", fillsDepth: false, tiled: false },
+                    layer: PropLayer.Structure,
+                }),
+                sealedDoor(),
+                ...PUZZLE_LANTERN_SPOTS.map((spot) =>
+                    single(`${SHRINE_KIT}#lantern`, spot, {
+                        scale: SHRINE_LANTERN_SCALE,
+                        collides: true,
+                        socketMarker: "puzzleSwitch",
+                        layer: PropLayer.Structure,
+                    })
+                ),
+                marker("puzzleGate"),
+            ],
+            { zone: "keepOut" }
+        ),
+    ],
+});
+
+export const perchScene = (id: string, model: SceneModel) =>
+    scene(
+        `perch-${id}`,
+        [
+            single(model, [0, 0], {
+                collides: true,
+                colliderShape: "trimesh",
+                layer: PropLayer.Structure,
+                frontMarkers: {
+                    kind: "guardPost",
+                    laneHalfWidth: PERCH_STAND.stairHalfWidth,
+                    runMetres: PERCH_STAND.runMetres,
+                },
+            }),
+        ],
+        { wornGroundMargin: metresToUnits(0.5), facesApproach: true }
+    );

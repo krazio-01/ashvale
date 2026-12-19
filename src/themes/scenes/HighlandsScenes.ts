@@ -6,10 +6,11 @@ import type {
     IPlaceShape,
     ISceneRecipe,
     IThemeScenes,
+    IFlightPieceSpec,
 } from "@/types/scenes";
 import { QUARTER_TURN } from "@/lib/helpers";
 import { SCENE_LAYOUT } from "@/constants/placement";
-import { HIGHLANDS_BOULDERS, HIGHLANDS_GRASS, DEAD_TREES } from "@/themes/PropCatalogue";
+import { HIGHLANDS_GRASS, DEAD_TREES } from "@/themes/PropCatalogue";
 import {
     HIGHLANDS_KIT,
     SHRINE_KIT,
@@ -44,6 +45,7 @@ import {
     flight,
     stepSlabs,
     modelsOf,
+    HIGHLAND_BOULDER_MODELS,
     NARROW_PASSAGE,
     GRAND_STAIR,
     HIGHLAND_ROCK_COVER,
@@ -153,13 +155,15 @@ const SUMMIT_SHAPE: IPlaceShape = { width: 22, length: 24 };
 
 const HIGHLAND_YARD_ENDS = HIGHLAND_YARD_SHAPE.length / 2 + 1;
 
+const SHRINE_PRAYER_FLAGS = structureProp(PRAYER_FLAGS, [0, 2.6], 0, false);
+
 export const MONASTERY_SHRINE = scene(
     "monastery-shrine",
     [
         ...STONE_SHRINE_PARTS,
         structureProp(STUPA, [0, -4.6]),
         ...pair(PRAYER_WHEELS, [4.4, -0.8], { yaw: QUARTER_TURN }),
-        structureProp(PRAYER_FLAGS, [0, 2.6], 0, false),
+        SHRINE_PRAYER_FLAGS,
     ],
     STONE_SHRINE_FOOTING
 );
@@ -317,7 +321,7 @@ export const WAYSIDE_CAIRNS = scene(
         structureProp(CAIRN, [-3, -1.6]),
         structureProp(CAIRN, [3.2, -1.2]),
         structureProp(WAYSTONE, [0, -3.4]),
-        structureProp(PRAYER_FLAGS, [0, 2.6], 0, false),
+        SHRINE_PRAYER_FLAGS,
     ],
     STONE_SHRINE_FOOTING
 );
@@ -360,30 +364,18 @@ export const WAYSTATION_BOUNDARY: readonly ISceneRecipe[] = [
     ),
 ];
 
+const HIGHLANDS_FLIGHT_PARTS = {
+    treads: stepSlabs(HIGHLANDS_KIT),
+    sides: HIGHLAND_BOULDER_MODELS,
+    sideLayer: PropLayer.Rock,
+    edging: modelsOf(HIGHLANDS_GRASS),
+    crown: PRAYER_FLAGS,
+} satisfies Partial<IFlightPieceSpec>;
+
 const HIGHLANDS_STAIRS = stairScenes(
     "highlands",
-    flight(
-        {
-            treads: stepSlabs(HIGHLANDS_KIT),
-            sides: modelsOf(HIGHLANDS_BOULDERS),
-            sideLayer: PropLayer.Rock,
-            edging: modelsOf(HIGHLANDS_GRASS),
-            guards: CAIRN,
-            crown: PRAYER_FLAGS,
-        },
-        NARROW_PASSAGE
-    ),
-    flight(
-        {
-            treads: stepSlabs(HIGHLANDS_KIT),
-            sides: modelsOf(HIGHLANDS_BOULDERS),
-            sideLayer: PropLayer.Rock,
-            edging: modelsOf(HIGHLANDS_GRASS),
-            guards: STUPA,
-            crown: PRAYER_FLAGS,
-        },
-        GRAND_STAIR
-    )
+    flight({ ...HIGHLANDS_FLIGHT_PARTS, guards: CAIRN }, NARROW_PASSAGE),
+    flight({ ...HIGHLANDS_FLIGHT_PARTS, guards: STUPA }, GRAND_STAIR)
 );
 
 export const MONASTERY_BAND_FILL: readonly ISceneRecipe[] = [
@@ -403,7 +395,7 @@ export const HIGHLANDS_SCENES: IThemeScenes = {
     bossArena: [SPIRE_MONASTERY],
     edgeBlocker: WAYSTATION_BOUNDARY,
     edgeGuard: [CAIRN_GUARD],
-    blockerBand: [blockerBandScene(modelsOf(HIGHLANDS_BOULDERS), STAND_IN_FOLIAGE)],
+    blockerBand: [blockerBandScene(HIGHLAND_BOULDER_MODELS, STAND_IN_FOLIAGE)],
     gapRim: gapRimScenes(HIGHLANDS_EDGE_KIT),
     ...puzzleGateScenes("highlands", `${HIGHLANDS_KIT}#fortGate`),
     perch: [perchScene("stone-stand", `${HIGHLANDS_KIT}#perchStand`)],

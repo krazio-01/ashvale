@@ -19,7 +19,10 @@ const propVariants = <TCategory extends ModelCategory>(
     options: IPropVariantOptions = {}
 ): IThemeProp[] =>
     variants.map((variant) => {
-        const name = typeof variant === "string" ? variant : variant.name;
+        const { name, groundOffset } =
+            typeof variant === "string"
+                ? { name: variant, groundOffset: options.groundOffset }
+                : variant;
         const modelPath = modelPathFor(category, name);
         const { unitScale } = MODELS[modelPath];
 
@@ -28,7 +31,7 @@ const propVariants = <TCategory extends ModelCategory>(
             layer,
             footprintRadius,
             scaleRange: [minimumScale * unitScale, maximumScale * unitScale],
-            groundOffset: typeof variant === "string" ? options.groundOffset : variant.groundOffset,
+            groundOffset,
             rotationSteps: options.rotationSteps,
             collides: options.collides,
             colliderShape: options.colliderShape,
@@ -209,11 +212,19 @@ export const HIGHLANDS_DEAD_TREES = propVariants(
     [0.8, 1.4]
 );
 
+const HIGHLANDS_ROCKS: ModelName<"highlands">[] = [
+    "Rock_1",
+    "Rock_2",
+    "Rock_3",
+    "Rock_4",
+    "Rock_5",
+];
+
 export const HIGHLANDS_BOULDER_SCALE: [number, number] = [2.2, 4.2];
 
 export const HIGHLANDS_BOULDERS = propVariants(
     "highlands",
-    ["Rock_1", "Rock_2", "Rock_3", "Rock_4", "Rock_5"],
+    HIGHLANDS_ROCKS,
     PropLayer.Rock,
     0.22,
     HIGHLANDS_BOULDER_SCALE
@@ -221,7 +232,7 @@ export const HIGHLANDS_BOULDERS = propVariants(
 
 export const HIGHLANDS_LOOSE_ROCKS = propVariants(
     "highlands",
-    ["Rock_1", "Rock_2", "Rock_3", "Rock_4", "Rock_5"],
+    HIGHLANDS_ROCKS,
     PropLayer.Debris,
     0.22,
     [0.6, 1.6]

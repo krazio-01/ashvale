@@ -6,6 +6,7 @@ import type {
     IPlaceShape,
     ISceneRecipe,
     IThemeScenes,
+    IFlightPieceSpec,
 } from "@/types/scenes";
 import { QUARTER_TURN } from "@/lib/helpers";
 import { SCENE_LAYOUT } from "@/constants/placement";
@@ -59,6 +60,8 @@ import {
 } from "@/themes/scenes/SceneRecipeBuilders";
 
 const TORN_BANNER = `${RUINS_KIT}#tornBanner`;
+
+const BROKEN_ARCH = "/models/architecture/Wall_ArchRound_Broken.gltf";
 
 const RUBBLE_PILE = `${RUINS_KIT}#rubblePile`;
 
@@ -213,7 +216,7 @@ export const KEEP_BOUNDARY: readonly ISceneRecipe[] = [
     scene(
         "keep-broken-gate",
         [
-            structureProp("/models/architecture/Wall_ArchRound_Broken.gltf", [0, 0]),
+            structureProp(BROKEN_ARCH, [0, 0]),
             structureProp(BROKEN_WALL, [-4.2, 0.3], 0.1),
             structureProp(TORN_BANNER, [2.6, -1], 0, false),
             clutter(RUIN_GROUND_GOODS, 3, [1.5, 3.5], { layer: PropLayer.Debris }),
@@ -323,30 +326,18 @@ export const BATTLEFIELD_BOUNDARY: readonly ISceneRecipe[] = [
     ),
 ];
 
+const RUINS_FLIGHT_PARTS = {
+    treads: stepSlabs(RUINS_KIT),
+    sides: [BROKEN_WALL],
+    sideLayer: PropLayer.Structure,
+    edging: STAIR_EDGING,
+    guards: TORN_BANNER,
+} satisfies Partial<IFlightPieceSpec>;
+
 const RUINS_STAIRS = stairScenes(
     "ruins",
-    flight(
-        {
-            treads: stepSlabs(RUINS_KIT),
-            sides: [BROKEN_WALL],
-            sideLayer: PropLayer.Structure,
-            edging: STAIR_EDGING,
-            guards: TORN_BANNER,
-            crown: null,
-        },
-        NARROW_PASSAGE
-    ),
-    flight(
-        {
-            treads: stepSlabs(RUINS_KIT),
-            sides: [BROKEN_WALL],
-            sideLayer: PropLayer.Structure,
-            edging: STAIR_EDGING,
-            guards: TORN_BANNER,
-            crown: "/models/architecture/Wall_ArchRound_Broken.gltf",
-        },
-        GRAND_STAIR
-    )
+    flight({ ...RUINS_FLIGHT_PARTS, crown: null }, NARROW_PASSAGE),
+    flight({ ...RUINS_FLIGHT_PARTS, crown: BROKEN_ARCH }, GRAND_STAIR)
 );
 
 export const KEEP_BAND_FILL: readonly ISceneRecipe[] = [
@@ -368,7 +359,7 @@ export const RUINS_SCENES: IThemeScenes = {
     edgeGuard: [RUBBLE_GUARD],
     blockerBand: [blockerBandScene(modelsOf(SCAN_BOULDERS), FERNS)],
     gapRim: gapRimScenes(RUINS_EDGE_KIT),
-    ...puzzleGateScenes("ruins", "/models/architecture/Wall_ArchRound_Broken.gltf"),
+    ...puzzleGateScenes("ruins", BROKEN_ARCH),
     perch: [perchScene("broken-stand", `${RUINS_KIT}#perchStand`)],
     ...SECRET_WALL_SCENES,
     ...crossingScenes(`${RUINS_EDGE_PIECES}#slab`),

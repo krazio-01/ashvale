@@ -1,3 +1,4 @@
+import type { EffectScales } from "@/types/effects";
 import { Color, Vector3 } from "three";
 import { ATMOSPHERE, LIGHT, SCALE, metresToUnits } from "@/constants/world";
 import type {
@@ -10,6 +11,7 @@ import type {
     IThemeAtmosphere,
     IThemeEnvironment,
     IThemeLighting,
+    ITerrainProfile,
     SeasonId,
     SeasonTarget,
 } from "@/types/themes";
@@ -112,7 +114,7 @@ export const BIOME_ENVIRONMENTS = {
             ...NATURAL_LIGHT,
         },
         atmosphere: atmosphereOf(0.0031, 0.014, -12, "#ffdcae", 0.9),
-        farHills: { sharpness: 0.25, heightScale: 1 },
+        skyline: { sharpness: 0.25, heightScale: 1 },
         terrain: {
             grassColor: "#4f7230",
             rockColor: "#8c8786",
@@ -151,7 +153,7 @@ export const BIOME_ENVIRONMENTS = {
             ...NATURAL_LIGHT,
         },
         atmosphere: atmosphereOf(0.0026, 0.012, -12, "#ffd9a6", 1),
-        farHills: { sharpness: 0.2, heightScale: 0.85 },
+        skyline: { sharpness: 0.2, heightScale: 0.85 },
         terrain: {
             grassColor: "#5f7a34",
             rockColor: "#9b979b",
@@ -192,7 +194,7 @@ export const BIOME_ENVIRONMENTS = {
             ...NATURAL_LIGHT,
         },
         atmosphere: atmosphereOf(0.0042, 0.02, -10, "#f4e4cc", 0.6),
-        farHills: { sharpness: 0.5, heightScale: 1 },
+        skyline: { sharpness: 0.5, heightScale: 1 },
         terrain: {
             grassColor: "#587a35",
             rockColor: "#a09ca0",
@@ -240,7 +242,7 @@ export const BIOME_ENVIRONMENTS = {
             ...NATURAL_LIGHT,
         },
         atmosphere: atmosphereOf(0.0034, 0.016, -12, "#ffdcae", 0.9),
-        farHills: { sharpness: 0.9, heightScale: 1.5 },
+        skyline: { sharpness: 0.9, heightScale: 1.5 },
         terrain: {
             grassColor: "#4f7230",
             rockColor: "#8d898d",
@@ -260,14 +262,16 @@ export const BIOME_ENVIRONMENTS = {
 } satisfies Record<string, IThemeEnvironment>;
 
 function seasonalSky(sky: ISkyGradient, season: ISeasonProfile): ISkyGradient {
-    return {
-        ...mapFields(sky, SKY_TINTED_KEYS, applyTint(season.skyTint)),
-        cloudCover: clamp(sky.cloudCover * season.cloudCoverScale, ...ATMOSPHERE.clouds.coverRange),
-        sunElevation: clamp(
-            sky.sunElevation + season.sunElevationDelta,
-            ...ATMOSPHERE.seasonalSunElevationRange
-        ),
-    };
+    const tinted = mapFields(sky, SKY_TINTED_KEYS, applyTint(season.skyTint));
+    tinted.cloudCover = clamp(
+        sky.cloudCover * season.cloudCoverScale,
+        ...ATMOSPHERE.clouds.coverRange
+    );
+    tinted.sunElevation = clamp(
+        sky.sunElevation + season.sunElevationDelta,
+        ...ATMOSPHERE.seasonalSunElevationRange
+    );
+    return tinted;
 }
 
 function seasonalLighting(lighting: IThemeLighting, season: ISeasonProfile): IThemeLighting {
@@ -282,12 +286,33 @@ function seasonalLighting(lighting: IThemeLighting, season: ISeasonProfile): ITh
     };
 }
 
+function seasonalTerrain(terrain: ITerrainProfile, season: ISeasonProfile): ITerrainProfile {
+    const { groundColorShift, soilTint } = season;
+    const tinted = mapFields(terrain, GROUND_SHIFTED_KEYS, (hex) =>
+        shiftColorPerceptual(hex, groundColorShift)
+    );
+    tinted.soilColor = tintKeepingLightness(
+        terrain.soilColor,
+        soilTint.color,
+        soilTint.strength,
+        soilTint.lightnessShift
+    );
+    return tinted;
+}
+
+function combineLifeScales(base: EffectScales, seasonal: EffectScales): EffectScales {
+    const combined = { ...base, ...seasonal };
+    for (const id of keysOf(combined)) {
+        combined[id] = (base[id] ?? 1) * (seasonal[id] ?? 1);
+    }
+    return combined;
+}
+
 export function seasonalEnvironment(
     environment: IThemeEnvironment,
     season: ISeasonProfile
 ): IThemeEnvironment {
     const { seasonTargets, atmosphere, terrain } = environment;
-    const soilTint = season.soilTint;
     const tintsAir = seasonTargets.includes("air");
     const tintsGround = seasonTargets.includes("ground");
 
@@ -301,25 +326,9 @@ export function seasonalEnvironment(
                   density: atmosphere.density * season.fogDensityScale,
               }
             : atmosphere,
-        terrain: tintsGround
-            ? {
-                  ...mapFields(terrain, GROUND_SHIFTED_KEYS, (hex) =>
-                      shiftColorPerceptual(hex, season.groundColorShift)
-                  ),
-                  soilColor: tintKeepingLightness(
-                      terrain.soilColor,
-                      soilTint.color,
-                      soilTint.strength,
-                      soilTint.lightnessShift
-                  ),
-              }
-            : terrain,
+        terrain: tintsGround ? seasonalTerrain(terrain, season) : terrain,
         canopyTints: seasonTargets.includes("canopy") ? season.canopyTints : NO_CANOPY_TINTS,
-        lifeScale: Object.fromEntries(
-            [...new Set([...keysOf(environment.lifeScale), ...keysOf(season.lifeScale)])].map(
-                (id) => [id, (environment.lifeScale[id] ?? 1) * (season.lifeScale[id] ?? 1)]
-            )
-        ),
+        lifeScale: combineLifeScales(environment.lifeScale, season.lifeScale),
         rockSurface: {
             ...environment.rockSurface,
             snowAmount: tintsGround ? season.snowCover : 0,
