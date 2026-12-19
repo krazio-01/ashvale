@@ -52,7 +52,7 @@
     {
       "type": "SCALAR",
       "componentType": 5123,
-      "count": 1176,
+      "count": 1284,
       "bufferView": 1,
       "byteOffset": 12144
     },
@@ -61,7 +61,7 @@
       "componentType": 5123,
       "count": 1572,
       "bufferView": 1,
-      "byteOffset": 14496
+      "byteOffset": 14712
     },
     {
       "type": "VEC3",
@@ -97,17 +97,17 @@
     {
       "type": "SCALAR",
       "componentType": 5126,
-      "count": 462,
+      "count": 516,
       "bufferView": 3,
       "byteOffset": 0
     },
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 462,
+      "count": 516,
       "max": [
         2.902247190475464,
-        4.3267974853515625,
+        4.373988628387451,
         0.06732197105884552
       ],
       "min": [
@@ -121,14 +121,14 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 462,
+      "count": 516,
       "bufferView": 3,
       "byteOffset": 16
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 462,
+      "count": 516,
       "bufferView": 3,
       "byteOffset": 28
     },
@@ -175,26 +175,26 @@
     {
       "buffer": 0,
       "byteOffset": 21664,
-      "byteLength": 17640,
+      "byteLength": 17856,
       "target": 34963
     },
     {
       "buffer": 0,
-      "byteOffset": 39304,
+      "byteOffset": 39520,
       "byteLength": 48128,
       "byteStride": 32,
       "target": 34962
     },
     {
       "buffer": 0,
-      "byteOffset": 87432,
-      "byteLength": 16632,
+      "byteOffset": 87648,
+      "byteLength": 18576,
       "byteStride": 36,
       "target": 34962
     },
     {
       "buffer": 0,
-      "byteOffset": 104064,
+      "byteOffset": 106224,
       "byteLength": 20768,
       "byteStride": 32,
       "target": 34962
@@ -233,7 +233,7 @@
   "buffers": [
     {
       "uri": "WoodlandShrine.bin",
-      "byteLength": 124832
+      "byteLength": 126992
     }
   ],
   "materials": [
@@ -375,7 +375,7 @@
         "role": "prop",
         "wallRunnable": false,
         "sockets": [],
-        "spanLowestShare": 0.8031343729306517
+        "spanLowestShare": 0.7982455013678925
       },
       "mesh": 2
     },
