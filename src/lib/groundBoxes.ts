@@ -1,6 +1,7 @@
 import type { Vector2Tuple } from "three";
 import type {
     IRegionBox,
+    IEdgeLane,
     IEdgeStrip,
     IOrientedBox,
     IBoxFrame,
@@ -39,6 +40,9 @@ export class CutOutline {
     private readonly cornerRadius: number;
     private readonly bulge: number;
     readonly outerReach: number;
+    private readonly outerGrowth: number;
+    private readonly outerNoiseScale: number;
+    private readonly faceSide: number;
     private readonly laneEdge: number;
     private readonly laneBlend: number;
 
@@ -56,7 +60,10 @@ export class CutOutline {
         this.halfDepth = spec.halfDepth;
         this.cornerRadius = spec.cornerRadius;
         this.bulge = roundedBoxBulge(spec.cornerRadius);
-        this.outerReach = cutOuterReach(spec.growth, spec.cornerRadius);
+        this.outerReach = cutOuterReach(spec.growth, spec.outerGrowth, spec.cornerRadius);
+        this.outerGrowth = spec.outerGrowth;
+        this.outerNoiseScale = spec.outerNoiseScale;
+        this.faceSide = spec.faceSide;
         this.laneEdge = spec.laneEdge;
         this.laneBlend = spec.laneBlend;
         this.reach = {
@@ -79,10 +86,12 @@ export class CutOutline {
         const alongSteps = Math.max(1, Math.ceil((box.halfDepth * 2) / spacing));
         for (let acrossStep = 0; acrossStep <= acrossSteps; acrossStep += 1) {
             const across = box.halfWidth * ((acrossStep / acrossSteps) * 2 - 1);
+            const rowX = box.centerX + across * box.cosine;
+            const rowZ = box.centerZ - across * box.sine;
             for (let alongStep = 0; alongStep <= alongSteps; alongStep += 1) {
                 const along = box.halfDepth * ((alongStep / alongSteps) * 2 - 1);
-                const x = box.centerX + across * box.cosine + along * box.sine;
-                const z = box.centerZ - across * box.sine + along * box.cosine;
+                const x = rowX + along * box.sine;
+                const z = rowZ + along * box.cosine;
                 if (this.distanceAt(x, z) < 0) return true;
             }
         }
@@ -139,7 +148,23 @@ export class CutOutline {
                 : this.growth *
                   edgeNoiseShare(noise) *
                   smoothstep(this.laneEdge, this.laneEdge + this.laneBlend, Math.abs(across));
-        const margin = growth + this.bulge;
+        let outerGrowth = 0;
+        if (this.outerGrowth !== 0) {
+            const outerShare =
+                this.faceSide === 0 ? 1 : smoothstep(0, this.halfWidth, -this.faceSide * across);
+            if (outerShare > 0)
+                outerGrowth =
+                    this.outerGrowth *
+                    outerShare *
+                    edgeNoiseShare(
+                        this.noise.sampleEdge(
+                            this.centerX + offsetX,
+                            this.centerZ + offsetZ,
+                            this.outerNoiseScale
+                        )
+                    );
+        }
+        const margin = growth + outerGrowth + this.bulge;
         return signedDistanceToRoundedBox(
             across,
             along,
@@ -155,27 +180,22 @@ export function edgeStripOf(
     [outwardX, outwardZ]: readonly [number, number],
     lipReach: number,
     widthShare: number,
-    isGuarded: boolean
+    isGuarded: boolean,
+    lane: IEdgeLane | null
 ): IEdgeStrip {
     const spreadX = Math.abs(outwardX);
     const spreadZ = Math.abs(outwardZ);
     const reach = spreadX * box.halfWidth + spreadZ * box.halfDepth + lipReach;
+    const lateral = lane?.lateral ?? 0;
     return {
-        lipX: box.centerX + outwardX * reach,
-        lipZ: box.centerZ + outwardZ * reach,
+        lipX: box.centerX + outwardX * reach - outwardZ * lateral,
+        lipZ: box.centerZ + outwardZ * reach + outwardX * lateral,
         outwardX,
         outwardZ,
-        halfWidth: (spreadZ * box.halfWidth + spreadX * box.halfDepth) * widthShare,
+        halfWidth:
+            lane?.halfWidth ?? (spreadZ * box.halfWidth + spreadX * box.halfDepth) * widthShare,
         isGuarded,
     };
-}
-
-export function stripAlongAt(strip: IEdgeStrip, x: number, z: number): number {
-    return (x - strip.lipX) * strip.outwardX + (z - strip.lipZ) * strip.outwardZ;
-}
-
-export function stripAcrossAt(strip: IEdgeStrip, x: number, z: number): number {
-    return Math.abs((z - strip.lipZ) * strip.outwardX - (x - strip.lipX) * strip.outwardZ);
 }
 
 export function boxFromCentreAndSize(centre: Vector2Tuple, size: Vector2Tuple): IRegionBox {
@@ -188,6 +208,8 @@ export function boxFromCentreAndSize(centre: Vector2Tuple, size: Vector2Tuple): 
 }
 
 export function boxReach(halfWidth: number, halfDepth: number): number {
+    if (halfWidth === 0) return Math.abs(halfDepth);
+    if (halfDepth === 0) return Math.abs(halfWidth);
     return Math.hypot(halfWidth, halfDepth);
 }
 
@@ -197,6 +219,26 @@ export function boxEdgeTravel(
     directionZ: number
 ): number {
     return Math.min(width / 2 / Math.abs(directionX), depth / 2 / Math.abs(directionZ));
+}
+
+export function yawedPointX(
+    originX: number,
+    offsetX: number,
+    offsetZ: number,
+    cosine: number,
+    sine: number
+): number {
+    return originX + offsetX * cosine + offsetZ * sine;
+}
+
+export function yawedPointZ(
+    originZ: number,
+    offsetX: number,
+    offsetZ: number,
+    cosine: number,
+    sine: number
+): number {
+    return originZ - offsetX * sine + offsetZ * cosine;
 }
 
 export function boxCorners(
@@ -209,36 +251,45 @@ export function boxCorners(
         const offsetX = sideX * halfWidth;
         const offsetZ = sideZ * halfDepth;
         return [
-            centerX + offsetX * cosine + offsetZ * sine,
-            centerZ - offsetX * sine + offsetZ * cosine,
+            yawedPointX(centerX, offsetX, offsetZ, cosine, sine),
+            yawedPointZ(centerZ, offsetX, offsetZ, cosine, sine),
         ];
     });
 }
 
 export function orientedBoundsOf(boxes: readonly IOrientedBox[], yaw: number): IOrientedBox {
+    if (boxes.length === 0)
+        return { box: { centerX: 0, centerZ: 0, halfWidth: 0, halfDepth: 0 }, yaw };
+
     const cosine = Math.cos(yaw);
     const sine = Math.sin(yaw);
-    let minRotatedX = Infinity,
-        maxRotatedX = -Infinity,
-        minRotatedZ = Infinity,
-        maxRotatedZ = -Infinity;
-    for (const { box, yaw: boxYaw } of boxes)
-        for (const [x, z] of boxCorners(box, boxYaw)) {
-            const rotatedX = x * cosine - z * sine,
-                rotatedZ = x * sine + z * cosine;
-            minRotatedX = Math.min(minRotatedX, rotatedX);
-            maxRotatedX = Math.max(maxRotatedX, rotatedX);
-            minRotatedZ = Math.min(minRotatedZ, rotatedZ);
-            maxRotatedZ = Math.max(maxRotatedZ, rotatedZ);
-        }
-    const centreRotatedX = (minRotatedX + maxRotatedX) / 2;
-    const centreRotatedZ = (minRotatedZ + maxRotatedZ) / 2;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+
+    for (const { box, yaw: boxYaw } of boxes) {
+        const centerX = box.centerX * cosine - box.centerZ * sine;
+        const centerZ = box.centerX * sine + box.centerZ * cosine;
+        const relativeYaw = boxYaw - yaw;
+        const across = Math.abs(Math.cos(relativeYaw));
+        const along = Math.abs(Math.sin(relativeYaw));
+        const reachX = box.halfWidth * across + box.halfDepth * along;
+        const reachZ = box.halfWidth * along + box.halfDepth * across;
+        minX = Math.min(minX, centerX - reachX);
+        maxX = Math.max(maxX, centerX + reachX);
+        minZ = Math.min(minZ, centerZ - reachZ);
+        maxZ = Math.max(maxZ, centerZ + reachZ);
+    }
+
+    const centerX = (minX + maxX) / 2;
+    const centerZ = (minZ + maxZ) / 2;
     return {
         box: {
-            centerX: centreRotatedX * cosine + centreRotatedZ * sine,
-            centerZ: -centreRotatedX * sine + centreRotatedZ * cosine,
-            halfWidth: (maxRotatedX - minRotatedX) / 2,
-            halfDepth: (maxRotatedZ - minRotatedZ) / 2,
+            centerX: centerX * cosine + centerZ * sine,
+            centerZ: -centerX * sine + centerZ * cosine,
+            halfWidth: (maxX - minX) / 2,
+            halfDepth: (maxZ - minZ) / 2,
         },
         yaw,
     };
@@ -253,13 +304,15 @@ export function boxFrameOf(box: IRegionBox, yaw: number): IBoxFrame {
 }
 
 export function boxFrameGap(first: IBoxFrame, second: IBoxFrame): number {
-    const separation = Math.max(
-        axisSeparation(first, second, first.cosine, -first.sine),
-        axisSeparation(first, second, first.sine, first.cosine),
-        axisSeparation(first, second, second.cosine, -second.sine),
-        axisSeparation(first, second, second.sine, second.cosine)
-    );
-    if (separation <= 0) return 0;
+    const dx = second.centerX - first.centerX;
+    const dz = second.centerZ - first.centerZ;
+    if (
+        axisSeparation(first, second, dx, dz, first.cosine, -first.sine) <= 0 &&
+        axisSeparation(first, second, dx, dz, first.sine, first.cosine) <= 0 &&
+        axisSeparation(first, second, dx, dz, second.cosine, -second.sine) <= 0 &&
+        axisSeparation(first, second, dx, dz, second.sine, second.cosine) <= 0
+    )
+        return 0;
     return Math.min(nearestCornerGap(first, second), nearestCornerGap(second, first));
 }
 
@@ -290,11 +343,16 @@ function projectedReach(box: IBoxFrame, axisX: number, axisZ: number): number {
     );
 }
 
-function axisSeparation(first: IBoxFrame, second: IBoxFrame, axisX: number, axisZ: number): number {
+function axisSeparation(
+    first: IBoxFrame,
+    second: IBoxFrame,
+    dx: number,
+    dz: number,
+    axisX: number,
+    axisZ: number
+): number {
     return (
-        Math.abs(
-            (second.centerX - first.centerX) * axisX + (second.centerZ - first.centerZ) * axisZ
-        ) -
+        Math.abs(dx * axisX + dz * axisZ) -
         projectedReach(first, axisX, axisZ) -
         projectedReach(second, axisX, axisZ)
     );
@@ -320,15 +378,6 @@ function nearestCornerGap(from: IBoxFrame, to: IBoxFrame): number {
     return nearest;
 }
 
-export function scaledBox(box: IRegionBox, ratio: number): IRegionBox {
-    return {
-        centerX: box.centerX,
-        centerZ: box.centerZ,
-        halfWidth: box.halfWidth * ratio,
-        halfDepth: box.halfDepth * ratio,
-    };
-}
-
 export function distanceOutsideBox(
     x: number,
     z: number,
@@ -340,6 +389,8 @@ export function distanceOutsideBox(
     const outsideX = Math.max(Math.abs(x - centerX) - halfWidth, 0);
     const outsideZ = Math.max(Math.abs(z - centerZ) - halfDepth, 0);
 
+    if (outsideX === 0) return outsideZ;
+    if (outsideZ === 0) return outsideX;
     return Math.hypot(outsideX, outsideZ);
 }
 
@@ -365,20 +416,41 @@ export function roundedBoxBulge(radius: number): number {
     return radius * (1 - Math.SQRT1_2);
 }
 
-function cutOuterReach(growth: number, cornerRadius: number): number {
-    return Math.max(growth, 0) + roundedBoxBulge(cornerRadius);
+function cutOuterReach(growth: number, outerGrowth: number, cornerRadius: number): number {
+    return Math.max(growth, 0) + outerGrowth + roundedBoxBulge(cornerRadius);
+}
+
+export function distanceOutsideBoxFrame(x: number, z: number, frame: IBoxFrame): number {
+    return distanceOutsideOrientedBox(
+        x - frame.centerX,
+        z - frame.centerZ,
+        frame.cosine,
+        frame.sine,
+        frame.halfWidth,
+        frame.halfDepth
+    );
+}
+
+export function isInsideBoxFrame(x: number, z: number, frame: IBoxFrame): boolean {
+    return containsPoint(x, z, frame, frame.cosine, frame.sine);
 }
 
 export function isInsideOrientedBox(x: number, z: number, box: IRegionBox, yaw: number): boolean {
+    return containsPoint(x, z, box, Math.cos(yaw), Math.sin(yaw));
+}
+
+function containsPoint(
+    x: number,
+    z: number,
+    { centerX, centerZ, halfWidth, halfDepth }: IRegionBox,
+    cosine: number,
+    sine: number
+): boolean {
+    const dx = x - centerX;
+    const dz = z - centerZ;
     return (
-        distanceOutsideOrientedBox(
-            x - box.centerX,
-            z - box.centerZ,
-            Math.cos(yaw),
-            Math.sin(yaw),
-            box.halfWidth,
-            box.halfDepth
-        ) <= 0
+        Math.abs(dx * cosine - dz * sine) <= halfWidth &&
+        Math.abs(dx * sine + dz * cosine) <= halfDepth
     );
 }
 
@@ -386,16 +458,35 @@ export function cutShapeOf(
     role: StampRole,
     halfWidth: number,
     halfDepth: number
-): { growth: number; cornerRadius: number; bulge: number; outerReach: number } {
+): {
+    growth: number;
+    outerGrowth: number;
+    outerNoiseScale: number;
+    cornerRadius: number;
+    bulge: number;
+    outerReach: number;
+} {
     const style = STAMP_STYLE[role];
     const growth = metresToUnits(style.growthMetres);
+    const outerGrowth = style.outerGrowthShare * halfWidth;
     const cornerRadius = Math.min(metresToUnits(style.cornerMetres), halfWidth, halfDepth);
     return {
         growth,
+        outerGrowth,
+        outerNoiseScale:
+            style.outerWavelengthShare > 0 ? 1 / (style.outerWavelengthShare * halfDepth) : 0,
         cornerRadius,
         bulge: roundedBoxBulge(cornerRadius),
-        outerReach: cutOuterReach(growth, cornerRadius),
+        outerReach: cutOuterReach(growth, outerGrowth, cornerRadius),
     };
+}
+
+function roundedOutsideDistance(acrossGap: number, alongGap: number): number {
+    const across = Math.max(acrossGap, 0);
+    const along = Math.max(alongGap, 0);
+    if (across === 0) return along;
+    if (along === 0) return across;
+    return Math.hypot(across, along);
 }
 
 function signedDistanceToRoundedBox(
@@ -408,7 +499,7 @@ function signedDistanceToRoundedBox(
     const acrossGap = Math.abs(across) - (halfWidth - radius);
     const alongGap = Math.abs(along) - (halfDepth - radius);
     return (
-        Math.hypot(Math.max(acrossGap, 0), Math.max(alongGap, 0)) +
+        roundedOutsideDistance(acrossGap, alongGap) +
         Math.min(Math.max(acrossGap, alongGap), 0) -
         radius
     );
@@ -423,17 +514,23 @@ export function segmentInsideBoxRange(
 ): [number, number] | null {
     let enter = 0;
     let exit = 1;
-    const axes: [number, number, number, number][] = [
-        [fromX, toX - fromX, box.centerX, box.halfWidth],
-        [fromZ, toZ - fromZ, box.centerZ, box.halfDepth],
-    ];
-    for (const [start, span, centre, half] of axes) {
-        if (span === 0) {
-            if (Math.abs(start - centre) > half) return null;
-            continue;
-        }
-        const first = (centre - half - start) / span;
-        const second = (centre + half - start) / span;
+    const spanX = toX - fromX;
+    if (spanX === 0) {
+        if (Math.abs(fromX - box.centerX) > box.halfWidth) return null;
+    } else {
+        const first = (box.centerX - box.halfWidth - fromX) / spanX;
+        const second = (box.centerX + box.halfWidth - fromX) / spanX;
+        enter = Math.max(enter, Math.min(first, second));
+        exit = Math.min(exit, Math.max(first, second));
+        if (enter >= exit) return null;
+    }
+
+    const spanZ = toZ - fromZ;
+    if (spanZ === 0) {
+        if (Math.abs(fromZ - box.centerZ) > box.halfDepth) return null;
+    } else {
+        const first = (box.centerZ - box.halfDepth - fromZ) / spanZ;
+        const second = (box.centerZ + box.halfDepth - fromZ) / spanZ;
         enter = Math.max(enter, Math.min(first, second));
         exit = Math.min(exit, Math.max(first, second));
     }

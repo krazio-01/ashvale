@@ -14,12 +14,17 @@ import { clamp } from "@/lib/helpers";
 import { buildTileableNoiseTexture } from "@/lib/noise";
 import type { ISurfaceSample, SurfaceKind } from "@/types/effects";
 import type { IThemeEnvironment, ITerrainProfile } from "@/types/themes";
-import type { IGridSample, LandMap } from "@/world/terrain/LandMap";
+import type { IGridSample } from "@/world/terrain/landMap/TerrainGrid";
+import type { LandMap } from "@/world/terrain/landMap/LandMap";
 
 const TRAIL_WEAR_BAND: [number, number] = [
     TRAIL.halfWidth,
     TRAIL.halfWidth + TRAIL.wearFalloffWidth,
 ];
+
+const LOG_PIT_FLOOR_TRANSMISSION = Math.log(TERRAIN_DETAIL.pitLight.floorTransmission);
+const SPLAT_NOISE = { ...GROUND_MATERIAL.maskNoise, tileCounts: GROUND_MATERIAL.maskTileCounts };
+const DETAIL_NOISE = { ...GROUND_MATERIAL.maskNoise, tileCounts: GROUND_MATERIAL.detailTileCounts };
 
 export interface IGroundMaterials {
     loam: Color;
@@ -38,7 +43,7 @@ export class GroundSurfaces {
         waterDepth: 0,
     };
     private readonly ground: Record<SurfaceKind, Color>;
-    private readonly cover: Record<SurfaceKind, Color>;
+    private readonly meadowCover: Color;
     private readonly waterDepth = metresToUnits(EFFECT_SURFACE.waterDepthMetres);
 
     constructor(
@@ -46,8 +51,8 @@ export class GroundSurfaces {
         private readonly center: Vector3Tuple,
         environment: IThemeEnvironment
     ) {
-        const materials = deriveGroundMaterials(environment.terrain);
-        const { snowColor, snowAmount } = environment.rockSurface;
+        const { terrain, rockSurface } = environment;
+        const { snowColor, snowAmount } = rockSurface;
         const snow = new Color(snowColor);
         const settle = (color: Color) => color.lerp(snow, snowAmount);
         const water = new Color(environment.water.shallowColor).lerp(
@@ -55,30 +60,32 @@ export class GroundSurfaces {
             EFFECT_SURFACE.waterFoamShare
         );
         this.ground = {
-            meadow: settle(materials.loam),
-            path: settle(materials.dust),
-            stone: settle(materials.grit),
+            meadow: settle(groundColor(terrain, "loam")),
+            path: settle(groundColor(terrain, "dust")),
+            stone: settle(groundColor(terrain, "grit")),
             water,
         };
-        this.cover = {
-            ...this.ground,
-            meadow: settle(shiftedColor(environment.terrain.grassColor, GRASS.tone.base)),
-        };
+        this.meadowCover = settle(shiftedColor(terrain.grassColor, GRASS.tone.base));
     }
 
     sampleAt(x: number, z: number, out: ISurfaceSample): ISurfaceSample {
         const grid = this.landMap.sampleAt(x - this.center[0], z - this.center[2], this.grid);
-        out.kind =
-            grid.waterDepth > this.waterDepth
-                ? "water"
-                : grid.steepness > GROUND_COVER.steepGroundBand[1]
-                  ? "stone"
-                  : grid.trailDistance < GROUND_COVER.coverTrailBand[1]
-                    ? "path"
-                    : "meadow";
-        out.lift = out.kind === "water" ? grid.waterDepth : 0;
-        out.ground.copy(this.ground[out.kind]);
-        out.cover.copy(this.cover[out.kind]);
+        let kind: SurfaceKind;
+        if (grid.waterDepth > this.waterDepth) {
+            kind = "water";
+        } else if (grid.steepness > GROUND_COVER.steepGroundBand[1]) {
+            kind = "stone";
+        } else if (grid.trailDistance < GROUND_COVER.coverTrailBand[1]) {
+            kind = "path";
+        } else {
+            kind = "meadow";
+        }
+
+        out.kind = kind;
+        out.lift = kind === "water" ? grid.waterDepth : 0;
+        const ground = this.ground[kind];
+        out.ground.copy(ground);
+        out.cover.copy(kind === "meadow" ? this.meadowCover : ground);
         return out;
     }
 }
@@ -106,21 +113,17 @@ export function createPitTexture(landMap: LandMap): DataTexture {
     const { texelsPerPit } = TERRAIN_DETAIL.pitLight;
     const texels = Math.max(pits.length, 1) * texelsPerPit;
     const channels = new Float32Array(texels * 4);
-    for (const [index, pit] of pits.entries()) {
-        const rim = pit.lookBand.outward;
-        channels.set(
-            [
-                pit.centerX,
-                pit.centerZ,
-                pit.halfWidth + rim,
-                pit.halfDepth + rim,
-                Math.cos(pit.yaw),
-                Math.sin(pit.yaw),
-                landMap.pitDepthAt(pit.centerX, pit.centerZ),
-                0,
-            ],
-            index * texelsPerPit * 4
-        );
+    const channelsPerPit = texelsPerPit * 4;
+    for (let index = 0; index < pits.length; index += 1) {
+        const { centerX, centerZ, halfWidth, halfDepth, yaw, lookBand } = pits[index];
+        const offset = index * channelsPerPit;
+        channels[offset] = centerX;
+        channels[offset + 1] = centerZ;
+        channels[offset + 2] = halfWidth + lookBand.outward;
+        channels[offset + 3] = halfDepth + lookBand.outward;
+        channels[offset + 4] = Math.cos(yaw);
+        channels[offset + 5] = Math.sin(yaw);
+        channels[offset + 6] = landMap.pitDepthAt(centerX, centerZ);
     }
     const texture = new DataTexture(channels, texels, 1, RGBAFormat, FloatType);
     texture.needsUpdate = true;
@@ -128,8 +131,8 @@ export function createPitTexture(landMap: LandMap): DataTexture {
 }
 
 export function pitTransmissionAt(depthShare: number): number {
-    const { floorTransmission, transmissionCurve } = TERRAIN_DETAIL.pitLight;
-    return Math.exp(Math.log(floorTransmission) * clamp(depthShare, 0, 1) ** transmissionCurve);
+    const { transmissionCurve } = TERRAIN_DETAIL.pitLight;
+    return Math.exp(LOG_PIT_FLOOR_TRANSMISSION * clamp(depthShare, 0, 1) ** transmissionCurve);
 }
 
 export function pitLightUniforms(
@@ -169,26 +172,26 @@ export function groundMaterialUniforms(
     };
 }
 
+function groundColor(profile: ITerrainProfile, material: keyof IGroundMaterials): Color {
+    return material === "grit"
+        ? shiftedColor(profile.rockColor, SOIL_COLOUR_SHIFTS.gritFromRock)
+        : shiftedColor(profile.soilColor, SOIL_COLOUR_SHIFTS[material]);
+}
+
 export function deriveGroundMaterials(profile: ITerrainProfile): IGroundMaterials {
     return {
-        loam: shiftedColor(profile.soilColor, SOIL_COLOUR_SHIFTS.loam),
-        driedEarth: shiftedColor(profile.soilColor, SOIL_COLOUR_SHIFTS.driedEarth),
-        dust: shiftedColor(profile.soilColor, SOIL_COLOUR_SHIFTS.dust),
-        mud: shiftedColor(profile.soilColor, SOIL_COLOUR_SHIFTS.mud),
-        grit: shiftedColor(profile.rockColor, SOIL_COLOUR_SHIFTS.gritFromRock),
+        loam: groundColor(profile, "loam"),
+        driedEarth: groundColor(profile, "driedEarth"),
+        dust: groundColor(profile, "dust"),
+        mud: groundColor(profile, "mud"),
+        grit: groundColor(profile, "grit"),
     };
 }
 
 export function buildGroundSplatTexture(seed: number): CanvasTexture {
-    return buildTileableNoiseTexture(
-        { ...GROUND_MATERIAL.maskNoise, tileCounts: GROUND_MATERIAL.maskTileCounts },
-        seed
-    );
+    return buildTileableNoiseTexture(SPLAT_NOISE, seed);
 }
 
 export function buildGroundDetailTexture(seed: number): CanvasTexture {
-    return buildTileableNoiseTexture(
-        { ...GROUND_MATERIAL.maskNoise, tileCounts: GROUND_MATERIAL.detailTileCounts },
-        seed + GROUND_MATERIAL.maskTileCounts.length
-    );
+    return buildTileableNoiseTexture(DETAIL_NOISE, seed + SPLAT_NOISE.tileCounts.length);
 }

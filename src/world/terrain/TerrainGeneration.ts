@@ -31,7 +31,7 @@ import {
     stairsRiseShareAt,
     stairsSpan,
 } from "@/constants/realm";
-import { distanceOutsideBox, CutOutline, cutShapeOf } from "@/lib/groundBoxes";
+import { CutOutline, cutShapeOf, yawedPointX, yawedPointZ } from "@/lib/groundBoxes";
 import {
     clamp,
     createSeededRandom,
@@ -75,7 +75,6 @@ interface ITerrainSample {
 }
 
 interface IReliefLedge {
-    start: number;
     end: number;
     riserEnd: number;
     top: number;
@@ -88,7 +87,6 @@ interface IReliefProfile {
     treadRun: number;
     stepDrop: number;
     riseDrop: number;
-    dropMax: number;
     shelfTangent: number;
     firstTop: number;
     ledges: IReliefLedge[];
@@ -125,7 +123,6 @@ export interface IPreparedStamp {
     elevation: number;
     cosine: number;
     sine: number;
-    onlyRaises: boolean;
     isPit: boolean;
     faceSide: number;
     crown: number;
@@ -258,6 +255,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
                 const gapSquared = edgeGapX * edgeGapX + edgeGapZ * edgeGapZ;
 
                 if (gapSquared < nearestGapSquared) nearestGapSquared = gapSquared;
+                if (nearestGapSquared === 0) break;
             }
 
             if (Number.isFinite(nearestGapSquared))
@@ -346,6 +344,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
     readonly profileWidth: number;
     readonly crestWidth: number;
     readonly outerReach: number;
+    readonly openingFaceRun: number;
     readonly edgeOpenings: readonly EdgeOpening[];
     private readonly landform: IThemeLandform;
     private readonly floorReliefHeight: number;
@@ -379,6 +378,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
         this.profileWidth = terrainBorder.profileWidth;
         this.crestWidth = terrainBorder.crestWidth;
         this.outerReach = terrainBorder.outerReach;
+        this.openingFaceRun = terrainBorder.openingFaceRun;
         this.edgeOpenings = terrainBorder.openings;
         this.regionFloors = regionFloors;
         this.preparedLinks = linkPaths.map(TerrainHeightField.prepareLink);
@@ -391,7 +391,6 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
             const reliefRules = rules[reliefIndex];
             const { stamp: relief, shapes } = reliefRules;
             const style = STAMP_STYLE[relief.role];
-            if (style.isShapeless) continue;
 
             const cosine = Math.cos(relief.yaw);
             const sine = Math.sin(relief.yaw);
@@ -404,7 +403,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
                 kill = shape;
             }
             const reliefStyle = style.relief;
-            const { growth, cornerRadius, outerReach } = cutShapeOf(
+            const { growth, outerGrowth, outerNoiseScale, cornerRadius, outerReach } = cutShapeOf(
                 relief.role,
                 relief.halfWidth,
                 relief.halfDepth
@@ -420,6 +419,9 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
                     halfDepth: relief.halfDepth,
                     cornerRadius,
                     growth,
+                    outerGrowth,
+                    outerNoiseScale,
+                    faceSide: relief.faceSide,
                     laneEdge: laneHalfWidth,
                     laneBlend:
                         laneHalfWidth > 0 ? growth * TERRAIN.stampNoise.laneBlendPerGrowth : 0,
@@ -460,7 +462,6 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
                 elevation: relief.elevation,
                 cosine,
                 sine,
-                onlyRaises: style.onlyRaises,
                 isPit: kill !== null,
                 faceSide: relief.faceSide,
                 outline,
@@ -512,6 +513,16 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
         return this.scratchSample.footprintDistance;
     }
 
+    private hillWidthMultiplierAt(localX: number, localZ: number): number {
+        return (
+            1 +
+            TERRAIN.reliefWidthSpread *
+                edgeNoiseShare(
+                    this.trailEdgeNoise.sampleEdge(localX, localZ, TRAIL.edgeWobbleScale)
+                )
+        );
+    }
+
     private accumulateFeatures(localX: number, localZ: number, sample: ITerrainSample): number {
         const ground = TerrainHeightField.resetGroundAccumulator(this.scratchGround);
         const floorBlendRadius = this.landform.floorBlendRadius;
@@ -521,6 +532,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
         sample.isCorridor = false;
 
         let nearestTrailCentreDistance = Infinity;
+        let hillWidthMultiplier: number | undefined;
 
         const regions = this.regionFloors;
         for (let regionIndex = 0; regionIndex < regions.length; regionIndex += 1) {
@@ -536,14 +548,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
             )
                 continue;
 
-            const edgeDistance = distanceOutsideBox(
-                localX,
-                localZ,
-                region.centerX,
-                region.centerZ,
-                region.halfWidth,
-                region.halfDepth
-            );
+            const edgeDistance = Math.hypot(gapX, gapZ);
             const carveWeight = TerrainHeightField.accumulateFeature(
                 ground,
                 region.floorElevation,
@@ -594,6 +599,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
 
             if (centreDistance < nearestTrailCentreDistance)
                 nearestTrailCentreDistance = centreDistance;
+            if (!canAffectGround) continue;
 
             const plainElevation = TerrainHeightField.linkElevationAt(corridor, travelRatio);
             let linkElevation = plainElevation;
@@ -604,20 +610,8 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
                 const share = Math.min((hillElevation - plainElevation) / hill.rise, 1);
                 if (share > 0) {
                     linkElevation = hillElevation;
-                    halfWidth = Math.max(
-                        halfWidth,
-                        hill.halfWidth *
-                            share *
-                            (1 +
-                                TERRAIN.reliefWidthSpread *
-                                    edgeNoiseShare(
-                                        this.trailEdgeNoise.sampleEdge(
-                                            localX,
-                                            localZ,
-                                            TRAIL.edgeWobbleScale
-                                        )
-                                    ))
-                    );
+                    hillWidthMultiplier ??= this.hillWidthMultiplierAt(localX, localZ);
+                    halfWidth = Math.max(halfWidth, hill.halfWidth * share * hillWidthMultiplier);
                 }
             }
 
@@ -642,22 +636,19 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
 
     private applyGroundElevationTo(sample: ITerrainSample, localX: number, localZ: number): void {
         const ground = this.scratchGround;
-        this.applyWaterChannelTo(
-            sample,
+        const baseElevation = this.resolveElevationAt(localX, localZ, ground);
+        const borderOffset = this.terrainBorder.elevationOffsetAt(
             localX,
             localZ,
-            this.applyStampsTo(
-                localX,
-                localZ,
-                this.resolveElevationAt(localX, localZ, ground) +
-                    this.terrainBorder.elevationOffsetAt(
-                        localX,
-                        localZ,
-                        ground.nearestEdgeDistance
-                    ),
-                sample
-            )
+            ground.nearestEdgeDistance
         );
+        const stampedElevation = this.applyStampsTo(
+            localX,
+            localZ,
+            baseElevation + borderOffset,
+            sample
+        );
+        this.applyWaterChannelTo(sample, localX, localZ, stampedElevation);
     }
 
     private applyWaterChannelTo(
@@ -792,9 +783,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
                           elevation,
                           shaped
                       )
-                    : relief.onlyRaises
-                      ? Math.max(elevation, shaped)
-                      : shaped;
+                    : shaped;
             if (relief.isPit) pitDepth = Math.max(pitDepth, groundElevation - reshaped);
             elevation = reshaped;
         }
@@ -809,14 +798,14 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
         offsetZ: number,
         signedDistance: number,
         ground: number,
-        today: number
+        unshapedElevation: number
     ): number {
         const { cosine, sine, halfWidth, halfDepth } = stamp;
         const across = offsetX * cosine - offsetZ * sine;
         const along = offsetX * sine + offsetZ * cosine;
         const laneEdge = shaping.laneHalfWidth + shaping.laneKeep;
         const laneFree = smoothstep(laneEdge, laneEdge + shaping.laneBlend, Math.abs(across));
-        if (laneFree === 0) return today;
+        if (laneFree === 0) return unshapedElevation;
 
         let edgeAcross = clamp(across, -halfWidth, halfWidth);
         let edgeAlong = clamp(along, -halfDepth, halfDepth);
@@ -826,18 +815,18 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
             else edgeAlong = Math.sign(along) * halfDepth;
         }
         const noise = this.trailEdgeNoise.sampleEdge(
-            stamp.centerX + edgeAcross * cosine + edgeAlong * sine,
-            stamp.centerZ - edgeAcross * sine + edgeAlong * cosine,
+            yawedPointX(stamp.centerX, edgeAcross, edgeAlong, cosine, sine),
+            yawedPointZ(stamp.centerZ, edgeAcross, edgeAlong, cosine, sine),
             shaping.outlineScale
         );
         const outlineInset = shaping.outlineIn * edgeNoiseShare(noise);
         const inward =
             (stamp.faceWidth - signedDistance - outlineInset) /
             (1 + TERRAIN.reliefWidthSpread * noise);
-        shaping.profile ??= TerrainHeightField.buildReliefProfile(stamp, shaping);
-        const bank = ground - (stamp.faceWidth - signedDistance) * shaping.profile.shelfTangent;
+        const profile = (shaping.profile ??= TerrainHeightField.buildReliefProfile(stamp, shaping));
+        const bank = ground - (stamp.faceWidth - signedDistance) * profile.shelfTangent;
         const shaped = Math.min(
-            TerrainHeightField.reliefElevationAt(shaping.profile, inward, ground),
+            TerrainHeightField.reliefElevationAt(profile, inward, ground),
             bank
         );
         const rounded = lerp(
@@ -845,7 +834,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
             Math.min(shaped, ground),
             smoothstep(0, shaping.lipRun, inward)
         );
-        return lerp(today, rounded, laneFree);
+        return lerp(unshapedElevation, rounded, laneFree);
     }
 
     private static buildReliefProfile(
@@ -862,17 +851,14 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
         const topLedge = killElevation - JUMP_CLIMB.stepRise;
         const riseRange = style.ledgeRiseMetres.map(metresToUnits);
         const treadRange = tier.ledgeTreadMetres.map(metresToUnits);
-        const room = topLedge - floor - metresToUnits(style.floorKeepMetres);
+        const floorKeep = metresToUnits(style.floorKeepMetres);
+        const room = topLedge - floor - floorKeep;
         const ledgeTops: number[] = [];
         const treads: number[] = [];
         let block = 0;
         let top = topLedge;
         const fitLimit = shaping.reliefWidth - riserWidth * RELIEF_MINIMUM_UPPER_RISERS;
-        while (
-            ledgeTops.length < tier.ledgesMost &&
-            top - floor >= metresToUnits(style.floorKeepMetres) &&
-            room >= 0
-        ) {
+        while (ledgeTops.length < tier.ledgesMost && top - floor >= floorKeep && room >= 0) {
             const tread = lerp(treadRange[0], treadRange[1], nextRandom());
             if (block + tread + riserWidth > fitLimit) break;
             ledgeTops.push(top);
@@ -910,7 +896,6 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
         for (let index = 0; index < ledgeTops.length; index += 1) {
             const end = start + treads[index];
             ledges.push({
-                start,
                 end,
                 riserEnd: end + riserWidth,
                 top: ledgeTops[index],
@@ -924,7 +909,6 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
             treadRun,
             stepDrop,
             riseDrop: Math.max(stepDrop - treadRun * shelfTangent, 0),
-            dropMax,
             shelfTangent,
             firstTop,
             ledges,
@@ -951,7 +935,9 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
                           profile.riseDrop);
             return Math.max(floor, ground - Math.min(drop, Math.max(ground - firstTop, 0)));
         }
-        for (const ledge of profile.ledges) {
+        const { ledges } = profile;
+        for (let index = 0; index < ledges.length; index += 1) {
+            const ledge = ledges[index];
             if (inward < ledge.end) return Math.min(ground, ledge.top);
             if (inward < ledge.riserEnd)
                 return Math.min(
@@ -977,8 +963,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
         const undulationSample = this.undulationNoise.sampleSigned(
             localX * this.landform.floorReliefScale,
             localZ * this.landform.floorReliefScale,
-            2,
-            0.5
+            2
         );
 
         return undulationSample * this.floorReliefHeight;
@@ -1004,8 +989,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
         const gentleRollSample = this.undulationNoise.sampleSigned(
             localX * this.landform.openGroundReliefScale,
             localZ * this.landform.openGroundReliefScale,
-            3,
-            0.5
+            3
         );
         const gentleRoll = gentleRollSample * this.landform.openGroundReliefHeight;
 
@@ -1013,8 +997,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
             (this.undulationNoise.sample(
                 localX * TERRAIN_DETAIL.grainNoiseScale,
                 localZ * TERRAIN_DETAIL.grainNoiseScale,
-                2,
-                0.5
+                2
             ) -
                 0.5) *
             TERRAIN_DETAIL.grainNoiseHeight;
@@ -1052,15 +1035,4 @@ export function arenaGateAt(
 ): Vector2Tuple {
     const reach = arenaRadius * CHAPTER_FLOW.gateEdgeRatio;
     return [centreX - towardEntranceX * reach, centreZ - towardEntranceZ * reach];
-}
-
-export function passagePathWidth(corridor: ILinkPath, bossRegionId: string): number {
-    return Math.min(
-        corridor.halfWidth * 2,
-        metresToUnits(
-            upperRegionIdOf(corridor) === bossRegionId
-                ? TERRAIN.grandPassagePathMetres
-                : TERRAIN.passagePathMetres
-        )
-    );
 }

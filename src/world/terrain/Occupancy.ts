@@ -46,6 +46,7 @@ export class Occupancy {
 
     private readonly grid: UniformGrid;
     private readonly cellHead: Int32Array;
+    private readonly cellKindMask: Uint8Array;
     private readonly queryBox: ICellBox = { minX: 0, minZ: 0, maxX: 0, maxZ: 0 };
 
     private itemCenterX = new Float32Array(Occupancy.INITIAL_CAPACITY);
@@ -81,10 +82,9 @@ export class Occupancy {
     };
 
     private readonly cellBlocksQuery = (cell: number): boolean => {
-        const firstLink = this.cellHead[cell];
-        if (firstLink === Occupancy.EMPTY_CELL) return false;
-
         const query = this.query;
+        if ((this.cellKindMask[cell] & query.blockingMask) === 0) return false;
+        const firstLink = this.cellHead[cell];
         const centerX = query.centerX;
         const centerZ = query.centerZ;
         const radius = query.radius;
@@ -94,12 +94,15 @@ export class Occupancy {
         const itemReach = this.itemReach;
         const itemRadius = this.itemRadius;
         const itemKindBit = this.itemKindBit;
+        const linkItem = this.linkItem;
+        const linkNextInCell = this.linkNextInCell;
+        const queryFrame = query.box;
         const visited = this.itemVisitedInQuery;
         const stamp = this.queryStamp;
 
         for (let link = firstLink; link !== Occupancy.EMPTY_CELL;) {
-            const item = this.linkItem[link];
-            link = this.linkNextInCell[link];
+            const item = linkItem[link];
+            link = linkNextInCell[link];
 
             if (visited[item] === stamp) continue;
             visited[item] = stamp;
@@ -111,10 +114,9 @@ export class Occupancy {
 
             if (dx * dx + dz * dz >= combinedReach * combinedReach) continue;
 
-            if (query.box === null) {
-                if (this.distanceOutsideItem(item, centerX, centerZ) < radius + itemRadius[item])
-                    return true;
-            } else if (this.boxTouchesItem(query.box, item)) return true;
+            if (queryFrame === null) {
+                if (this.distanceOutsideItem(item, dx, dz) < radius + itemRadius[item]) return true;
+            } else if (this.boxTouchesItem(queryFrame, item)) return true;
         }
 
         return false;
@@ -126,6 +128,7 @@ export class Occupancy {
             cellSize
         );
         this.cellHead = new Int32Array(this.grid.cellCount).fill(Occupancy.EMPTY_CELL);
+        this.cellKindMask = new Uint8Array(this.grid.cellCount);
     }
 
     reserve(kind: OccupancyKind, centerX: number, centerZ: number, radius: number): void {
@@ -158,7 +161,11 @@ export class Occupancy {
         const spanX = toX - fromX;
         const spanZ = toZ - fromZ;
         const spanLength = Math.hypot(spanX, spanZ);
-        const discCount = Math.max(1, Math.ceil(spanLength / radius));
+        if (spanLength === 0) {
+            this.reserve(kind, fromX, fromZ, radius);
+            return;
+        }
+        const discCount = Math.ceil(spanLength / radius);
         for (let step = 0; step <= discCount; step += 1) {
             const alongRatio = step / discCount;
             this.reserve(kind, fromX + spanX * alongRatio, fromZ + spanZ * alongRatio, radius);
@@ -183,10 +190,12 @@ export class Occupancy {
         const spacingAlong = stepsAlong > 0 ? spanAlong / stepsAlong : 0;
         for (let acrossIndex = 0; acrossIndex <= 2 * stepsAcross; acrossIndex += 1) {
             const across = Occupancy.outwardOffset(acrossIndex, spacingAcross);
+            const rowX = centerX + across * cosine;
+            const rowZ = centerZ - across * sine;
             for (let alongIndex = 0; alongIndex <= 2 * stepsAlong; alongIndex += 1) {
                 const along = Occupancy.outwardOffset(alongIndex, spacingAlong);
-                const x = centerX + across * cosine + along * sine;
-                const z = centerZ - across * sine + along * cosine;
+                const x = rowX + along * sine;
+                const z = rowZ + along * cosine;
                 if (this.isClear(x, z, radius, occupant)) return [x, z];
             }
         }
@@ -201,7 +210,7 @@ export class Occupancy {
         query.blockingMask = Occupancy.blockingMaskOf(occupant);
         query.box = null;
 
-        if (query.blockingMask === 0) return true;
+        if (query.blockingMask === 0 || this.itemCount === 0) return true;
 
         this.advanceQueryStamp();
 
@@ -230,11 +239,14 @@ export class Occupancy {
     }
 
     isBoxClear(box: IRegionBox, yaw: number, occupant: OccupantKind): boolean {
+        const blockingMask = Occupancy.blockingMaskOf(occupant);
+        if (blockingMask === 0 || this.itemCount === 0) return true;
+
         const query = this.query;
         query.centerX = box.centerX;
         query.centerZ = box.centerZ;
         query.radius = boxReach(box.halfWidth, box.halfDepth);
-        query.blockingMask = Occupancy.blockingMaskOf(occupant);
+        query.blockingMask = blockingMask;
         const frame = this.boxQueryFrame;
         frame.centerX = box.centerX;
         frame.centerZ = box.centerZ;
@@ -243,8 +255,6 @@ export class Occupancy {
         frame.cosine = Math.cos(yaw);
         frame.sine = Math.sin(yaw);
         query.box = frame;
-
-        if (query.blockingMask === 0) return true;
 
         this.advanceQueryStamp();
 
@@ -263,8 +273,11 @@ export class Occupancy {
     ): Uint8Array {
         const blockingMask = Occupancy.blockingMaskOf(occupant);
         const coverage = new Uint8Array(pointsPerSide * pointsPerSide);
-        if (blockingMask === 0) return coverage;
+        if (blockingMask === 0 || pointsPerSide === 0 || this.itemCount === 0) return coverage;
 
+        const columns = new Float64Array(pointsPerSide);
+        for (let column = 0; column < pointsPerSide; column += 1)
+            columns[column] = originX + column * step;
         const lastPoint = pointsPerSide - 1;
         const itemCount = this.itemCount;
         const itemKindBit = this.itemKindBit;
@@ -286,12 +299,28 @@ export class Occupancy {
             const halfWidth = itemHalfWidth[item];
             const halfDepth = itemHalfDepth[item];
             const radius = itemRadius[item];
-            const reach = boxReach(halfWidth, halfDepth) + radius + step;
-
-            const rawFirstColumn = Math.floor((centerX - reach - originX) / step);
-            const rawLastColumn = Math.ceil((centerX + reach - originX) / step);
-            const rawFirstRow = Math.floor((centerZ - reach - originZ) / step);
-            const rawLastRow = Math.ceil((centerZ + reach - originZ) / step);
+            const zeroCoverageReach = radius + step;
+            let reachX = zeroCoverageReach;
+            let reachZ = zeroCoverageReach;
+            if (halfWidth !== 0 || halfDepth !== 0) {
+                const cosineSize = Math.abs(cosine);
+                const sineSize = Math.abs(sine);
+                const inverseLengthSquared = 1 / (cosineSize * cosineSize + sineSize * sineSize);
+                const margin = zeroCoverageReach * Math.sqrt(inverseLengthSquared);
+                const cap = boxReach(halfWidth, halfDepth) + zeroCoverageReach;
+                reachX = Math.min(
+                    cap,
+                    (halfWidth * cosineSize + halfDepth * sineSize) * inverseLengthSquared + margin
+                );
+                reachZ = Math.min(
+                    cap,
+                    (halfWidth * sineSize + halfDepth * cosineSize) * inverseLengthSquared + margin
+                );
+            }
+            const rawFirstColumn = Math.floor((centerX - reachX - originX) / step);
+            const rawLastColumn = Math.ceil((centerX + reachX - originX) / step);
+            const rawFirstRow = Math.floor((centerZ - reachZ - originZ) / step);
+            const rawLastRow = Math.ceil((centerZ + reachZ - originZ) / step);
 
             if (
                 rawLastColumn < 0 ||
@@ -315,15 +344,14 @@ export class Occupancy {
                     if (coverage[index] === 255) continue;
 
                     const outside = distanceOutsideOrientedBox(
-                        originX + column * step - centerX,
+                        columns[column] - centerX,
                         gapZ,
                         cosine,
                         sine,
                         halfWidth,
                         halfDepth
                     );
-                    const covered = clamp((radius - outside) / step + 0.5, 0, 1);
-                    const value = Math.round(covered * 255);
+                    const value = Math.round(clamp((radius - outside) / step + 0.5, 0, 1) * 255);
                     if (value > coverage[index]) coverage[index] = value;
                 }
             }
@@ -365,10 +393,10 @@ export class Occupancy {
         this.grid.someCell(this.reachBox(centerX, centerZ, reach), this.linkPendingItemToCell);
     }
 
-    private distanceOutsideItem(item: number, x: number, z: number): number {
+    private distanceOutsideItem(item: number, gapX: number, gapZ: number): number {
         return distanceOutsideOrientedBox(
-            x - this.itemCenterX[item],
-            z - this.itemCenterZ[item],
+            gapX,
+            gapZ,
             this.itemYawCosine[item],
             this.itemYawSine[item],
             this.itemHalfWidth[item],
@@ -392,6 +420,7 @@ export class Occupancy {
         this.linkItem[link] = item;
         this.linkNextInCell[link] = this.cellHead[cell];
         this.cellHead[cell] = link;
+        this.cellKindMask[cell] |= this.itemKindBit[item];
         this.linkCount = link + 1;
     }
 

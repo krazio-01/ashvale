@@ -1,6 +1,6 @@
 import { store } from "@/store/store";
 import { worldTierOf } from "@/store/settingsSlice";
-import { createStaticColliders } from "@/systems/physics/RapierWorld";
+import { addStaticColliderSteps, createStaticBody } from "@/systems/physics/RapierWorld";
 import type { RigidBody } from "@dimforge/rapier3d-compat";
 import {
     BufferAttribute,
@@ -27,9 +27,9 @@ import type { ITerrainProfile, IThemeGroundCover } from "@/types/themes";
 import type {
     IRefinement,
     IWallRunEdge,
-    LandMap,
     SmoothTerrainField,
-} from "@/world/terrain/LandMap";
+} from "@/world/terrain/landMap/TerrainGrid";
+import type { LandMap } from "@/world/terrain/landMap/LandMap";
 import type { AssetLibrary } from "@/world/assets/AssetLibrary";
 import type { ITriangleMesh, StaticCollider } from "@/types/physics";
 import {
@@ -96,9 +96,7 @@ export class TerrainSurface implements IWorldEntity {
         pointIndex: number,
         carveStrength: number
     ): number {
-        if (landMap.valueAtPoint("corridorFlag", pointIndex) === 1) return 1;
-
-        if (carveStrength <= 0) return 1;
+        if (carveStrength <= 0 || landMap.valueAtPoint("corridorFlag", pointIndex) === 1) return 1;
 
         const depthShade = Math.max(
             1 -
@@ -462,27 +460,36 @@ export class TerrainSurface implements IWorldEntity {
         };
     }
 
-    private static cavityAtPoint(landMap: LandMap, pointIndex: number): number {
-        const { pointsPerSide } = landMap;
-        const last = pointsPerSide - 1;
-        const column = pointIndex % pointsPerSide;
-        const row = (pointIndex - column) / pointsPerSide;
-        const rowStart = row * pointsPerSide;
-        const centre = landMap.valueAtPoint("elevation", pointIndex);
-        const neighbourMean =
-            (landMap.valueAtPoint("elevation", rowStart + clamp(column - 1, 0, last)) +
-                landMap.valueAtPoint("elevation", rowStart + clamp(column + 1, 0, last)) +
-                landMap.valueAtPoint(
-                    "elevation",
-                    clamp(row - 1, 0, last) * pointsPerSide + column
-                ) +
-                landMap.valueAtPoint(
-                    "elevation",
-                    clamp(row + 1, 0, last) * pointsPerSide + column
-                )) *
-            0.25;
-        const cavity = (neighbourMean - centre) / landMap.cellSize;
-        return Number.isFinite(cavity) ? cavity : 0;
+    private static buildCavities(landMap: LandMap): Float32Array {
+        const { pointsPerSide: width, cellSize } = landMap;
+        const cavities = new Float32Array(width * width);
+        let above = new Float32Array(width);
+        let current = new Float32Array(width);
+        let below = new Float32Array(width);
+        const readRow = (row: number, target: Float32Array): void => {
+            const start = row * width;
+            for (let x = 0; x < width; x += 1)
+                target[x] = landMap.valueAtPoint("elevation", start + x);
+        };
+        readRow(0, current);
+        above.set(current);
+        for (let row = 0; row < width; row += 1) {
+            if (row + 1 < width) readRow(row + 1, below);
+            else below.set(current);
+            const start = row * width;
+            for (let x = 0; x < width; x += 1) {
+                const left = current[x === 0 ? x : x - 1];
+                const right = current[x + 1 === width ? x : x + 1];
+                const mean = (left + right + above[x] + below[x]) * 0.25;
+                const cavity = (mean - current[x]) / cellSize;
+                cavities[start + x] = Number.isFinite(cavity) ? cavity : 0;
+            }
+            const spare = above;
+            above = current;
+            current = below;
+            below = spare;
+        }
+        return cavities;
     }
 
     private static strataShiftAt(
@@ -532,9 +539,7 @@ export class TerrainSurface implements IWorldEntity {
             spread: strataRow.lightnessSpread,
         };
         const override: ITintOverride = { red: 0, green: 0, blue: 0, strength: 0 };
-        const pointCavities = new Float32Array(landMap.pointsPerSide * landMap.pointsPerSide);
-        for (let pointIndex = 0; pointIndex < pointCavities.length; pointIndex += 1)
-            pointCavities[pointIndex] = TerrainSurface.cavityAtPoint(landMap, pointIndex);
+        const pointCavities = TerrainSurface.buildCavities(landMap);
 
         for (let index = 0; index < vertexCount; index += 1) {
             const offset = index * 3;
@@ -573,13 +578,17 @@ export class TerrainSurface implements IWorldEntity {
                 )
             );
 
-            const strataShift = TerrainSurface.strataShiftAt(
-                strata,
-                positionArray[offset + 1],
-                localX,
-                localZ
-            );
-            const strataGain = 1 + strataShift * override.strength;
+            const strataGain =
+                override.strength === 0
+                    ? 1
+                    : 1 +
+                      TerrainSurface.strataShiftAt(
+                          strata,
+                          positionArray[offset + 1],
+                          localX,
+                          localZ
+                      ) *
+                          override.strength;
             colors[offset] = override.red * strataGain;
             colors[offset + 1] = override.green * strataGain;
             colors[offset + 2] = override.blue * strataGain;
@@ -676,6 +685,7 @@ export class TerrainSurface implements IWorldEntity {
     private readonly terrainFieldTexture: DataTexture;
     private readonly pitTexture: DataTexture;
     private readonly rigidBody: RigidBody;
+    private pendingColliders: StaticCollider[];
 
     constructor(
         context: IWorldContext,
@@ -774,7 +784,14 @@ export class TerrainSurface implements IWorldEntity {
                 ...TerrainSurface.wallRunCurtain(landMap, edges),
                 wallRunnable: true,
             });
-        this.rigidBody = createStaticColliders(context.physicsWorld, colliders, center);
+        this.rigidBody = createStaticBody(context.physicsWorld, center);
+        this.pendingColliders = colliders;
+    }
+
+    *attachColliders(): Generator<void> {
+        const colliders = this.pendingColliders;
+        this.pendingColliders = [];
+        yield* addStaticColliderSteps(this.context.physicsWorld, this.rigidBody, colliders);
     }
 
     dispose(): void {

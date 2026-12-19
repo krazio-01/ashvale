@@ -4,10 +4,10 @@ import type { IFeatureRules, IOpening, IRegionBox } from "@/types/world";
 import type { StaticCollider } from "@/types/physics";
 import type { IPlanEntrance } from "@/types/realm";
 import { boxCorners } from "@/lib/groundBoxes";
-import type { LandMap } from "@/world/terrain/LandMap";
+import type { LandMap } from "@/world/terrain/landMap/LandMap";
 import type { ISceneLayout } from "@/world/composition/SceneLayout";
 
-const REACHED = 1;
+const LAST_VISIT_STAMP = 255;
 
 const WALKABLE_NORMAL_Y = 1 / Math.hypot(1, PLAYER_REACH.slope);
 const LANE = 2;
@@ -44,12 +44,18 @@ interface INeighbourOffsets {
 }
 
 class NeighbourOffsets {
+    readonly deltas: Int32Array;
     readonly columns: Int32Array;
     readonly rows: Int32Array;
     readonly arcStarts: Int32Array;
     readonly arcDeltas: Int32Array;
 
-    constructor(radiusCells: number, maximumDistance: number, cellSize: number, side: number) {
+    constructor(
+        readonly radiusCells: number,
+        maximumDistance: number,
+        cellSize: number,
+        side: number
+    ) {
         const columns: number[] = [];
         const rows: number[] = [];
         for (let row = -radiusCells; row <= radiusCells; row += 1)
@@ -75,10 +81,16 @@ class NeighbourOffsets {
         }
         arcStarts[columns.length] = arcDeltas.length;
 
+        this.deltas = Int32Array.from(columns, (column, step) => rows[step] * side + column);
         this.columns = Int32Array.from(columns);
         this.rows = Int32Array.from(rows);
         this.arcStarts = arcStarts;
         this.arcDeltas = Int32Array.from(arcDeltas);
+    }
+
+    fits(column: number, row: number, side: number): boolean {
+        const radius = this.radiusCells;
+        return column >= radius && row >= radius && column < side - radius && row < side - radius;
     }
 
     get count(): number {
@@ -86,13 +98,14 @@ class NeighbourOffsets {
     }
 }
 
-export class ReachabilityChecker {
+class ReachabilityChecker {
     private readonly side: number;
     private readonly heights: Float32Array;
     private readonly walkSteps: NeighbourOffsets;
     private readonly walkRises: Float32Array;
     private readonly leapSteps: NeighbourOffsets;
     private readonly seen: Uint8Array;
+    private visitStamp = 0;
     private readonly blocked: Uint8Array;
     private readonly solid: Uint8Array;
     private readonly solidOwners: (StaticCollider | null)[];
@@ -183,14 +196,14 @@ export class ReachabilityChecker {
                     LANE
                 );
                 yield* this.flood(nearSeed, farSeed);
-                hasBypass = this.seen[farSeed] === REACHED;
+                hasBypass = this.seen[farSeed] === this.visitStamp;
                 route = hasBypass ? this.pathTo(farSeed) : [];
                 crossedSolids = hasBypass ? this.solidsAlong(farSeed) : NO_SOLIDS;
                 isReachable = hasBypass;
                 if (!hasBypass) {
                     this.blocked.fill(0);
                     yield* this.flood(nearSeed, farSeed);
-                    isReachable = this.seen[farSeed] === REACHED;
+                    isReachable = this.seen[farSeed] === this.visitStamp;
                 }
             }
             reachabilities.set(featureId, {
@@ -206,8 +219,12 @@ export class ReachabilityChecker {
 
     private *flood(start: number, target = -1): Generator<void> {
         const { heights, seen, parent, queue, side, walkSteps, leapSteps, solid } = this;
-        seen.set(this.blocked);
-        seen[start] = REACHED;
+        if (this.visitStamp === LAST_VISIT_STAMP) {
+            seen.fill(0);
+            this.visitStamp = 0;
+        }
+        const stamp = ++this.visitStamp;
+        seen[start] = stamp;
         parent[start] = -1;
         queue[0] = start;
         let tail = 1;
@@ -216,38 +233,42 @@ export class ReachabilityChecker {
             const height = heights[index];
             const column = index % side;
             const row = (index - column) / side;
+            const interior = walkSteps.fits(column, row, side);
+            const onGround = solid[index] === 0;
             let isFrontier = false;
 
             for (let step = 0; step < walkSteps.count; step += 1) {
-                const nextColumn = column + walkSteps.columns[step];
-                const nextRow = row + walkSteps.rows[step];
-                if (nextColumn < 0 || nextRow < 0 || nextColumn >= side || nextRow >= side)
-                    continue;
-                const next = nextRow * side + nextColumn;
+                if (!interior) {
+                    const x = column + walkSteps.columns[step];
+                    const z = row + walkSteps.rows[step];
+                    if (x < 0 || x >= side || z < 0 || z >= side) continue;
+                }
+                const next = index + walkSteps.deltas[step];
                 const rise = heights[next] - height;
                 const riseLimit =
-                    solid[next] === 0 && solid[index] === 0
-                        ? this.walkRises[step]
-                        : PLAYER_REACH.leapRise;
+                    onGround && solid[next] === 0 ? this.walkRises[step] : PLAYER_REACH.leapRise;
                 if (solid[next] === WALL || !(Math.abs(rise) <= riseLimit)) {
                     isFrontier = true;
                     continue;
                 }
-                if (seen[next] !== 0) continue;
-                seen[next] = REACHED;
+                if (seen[next] === stamp || this.blocked[next] !== 0) continue;
+                seen[next] = stamp;
                 parent[next] = index;
                 queue[tail] = next;
                 tail += 1;
             }
 
-            if (isFrontier)
+            if (isFrontier) {
+                const canLeapInBounds = leapSteps.fits(column, row, side);
                 for (let step = 0; step < leapSteps.count; step += 1) {
-                    const nextColumn = column + leapSteps.columns[step];
-                    const nextRow = row + leapSteps.rows[step];
-                    if (nextColumn < 0 || nextRow < 0 || nextColumn >= side || nextRow >= side)
+                    if (!canLeapInBounds) {
+                        const x = column + leapSteps.columns[step];
+                        const z = row + leapSteps.rows[step];
+                        if (x < 0 || x >= side || z < 0 || z >= side) continue;
+                    }
+                    const next = index + leapSteps.deltas[step];
+                    if (seen[next] === stamp || this.blocked[next] !== 0 || solid[next] === WALL)
                         continue;
-                    const next = nextRow * side + nextColumn;
-                    if (seen[next] !== 0 || solid[next] === WALL) continue;
                     const rise = heights[next] - height;
                     if (
                         Number.isNaN(rise) ||
@@ -256,13 +277,13 @@ export class ReachabilityChecker {
                         !this.isArcClear(index, step, height + PLAYER_REACH.leapRise)
                     )
                         continue;
-                    seen[next] = REACHED;
+                    seen[next] = stamp;
                     parent[next] = index;
                     queue[tail] = next;
                     tail += 1;
                 }
-
-            if (target >= 0 && seen[target] === REACHED) return;
+            }
+            if (target >= 0 && seen[target] === stamp) return;
             if (head % side === 0) yield;
         }
     }
@@ -314,15 +335,17 @@ export class ReachabilityChecker {
         const cells: number[] = [];
         for (let at = index; at >= 0; at = this.parent[at]) cells.push(at);
         const stride = Math.ceil(Math.sqrt(cells.length));
-        return cells
-            .filter((_, position) => position % stride === 0)
-            .map((cell): Vector2Tuple => {
-                const column = cell % this.side;
-                return [
-                    this.landMap.originX + column * this.landMap.cellSize,
-                    this.landMap.originZ + ((cell - column) / this.side) * this.landMap.cellSize,
-                ];
-            });
+        const route: Vector2Tuple[] = [];
+        const { originX, originZ, cellSize } = this.landMap;
+        for (let i = 0; i < cells.length; i += stride) {
+            const cell = cells[i];
+            const column = cell % this.side;
+            route.push([
+                originX + column * cellSize,
+                originZ + ((cell - column) / this.side) * cellSize,
+            ]);
+        }
+        return route;
     }
 }
 
@@ -342,21 +365,25 @@ export function* proveLanesSettlingRocks(
     if (dressingRocks.length === 0) return yield* reachabilityOf(colliders);
 
     const rockColliders = new Set(dressingRocks.map(({ collider }) => collider));
-    const baseline = yield* reachabilityOf(
-        colliders.filter((collider) => !rockColliders.has(collider))
-    );
-    let result = yield* reachabilityOf(colliders);
+    let baseline: Map<string, ILaneReachability> | undefined;
     for (;;) {
+        const result = yield* reachabilityOf(colliders);
         const leaking = new Set<StaticCollider>();
-        for (const [featureId, lane] of result)
-            if (lane.hasBypass && !baseline.get(featureId)?.hasBypass)
-                for (const solid of lane.crossedSolids)
-                    if (rockColliders.has(solid)) leaking.add(solid);
+        for (const [featureId, lane] of result) {
+            if (!lane.hasBypass) continue;
+            for (const solid of lane.crossedSolids) {
+                if (!rockColliders.has(solid)) continue;
+                baseline ??= yield* reachabilityOf(
+                    colliders.filter((item) => !rockColliders.has(item))
+                );
+                if (baseline.get(featureId)?.hasBypass) break;
+                leaking.add(solid);
+            }
+        }
         if (leaking.size === 0) return result;
-
         removeDressingRocks(layout, leaking);
         for (const solid of leaking) rockColliders.delete(solid);
-        result = yield* reachabilityOf(colliders);
+        if (rockColliders.size === 0 && baseline) return baseline;
     }
 }
 
@@ -364,14 +391,16 @@ function removeDressingRocks(layout: ISceneLayout, doomed: ReadonlySet<StaticCol
     const doomedMeshes = new Set(
         layout.dressingRocks.filter(({ collider }) => doomed.has(collider)).map(({ mesh }) => mesh)
     );
-    const keptRocks = layout.dressingRocks.filter(({ collider }) => !doomed.has(collider));
-    layout.dressingRocks.splice(0, layout.dressingRocks.length, ...keptRocks);
-    const keptColliders = layout.colliders.filter((collider) => !doomed.has(collider));
-    layout.colliders.splice(0, layout.colliders.length, ...keptColliders);
-    for (const meshes of layout.meshesBySite) {
-        const keptMeshes = meshes.filter((mesh) => !doomedMeshes.has(mesh));
-        meshes.splice(0, meshes.length, ...keptMeshes);
-    }
+    retainItems(layout.dressingRocks, ({ collider }) => !doomed.has(collider));
+    retainItems(layout.colliders, (collider) => !doomed.has(collider));
+    for (const meshes of layout.meshesBySite)
+        retainItems(meshes, (mesh) => !doomedMeshes.has(mesh));
+}
+
+function retainItems<T>(items: T[], keep: (item: T) => boolean): void {
+    let write = 0;
+    for (const item of items) if (keep(item)) items[write++] = item;
+    items.length = write;
 }
 
 export function walkRiseLimit(distance: number): number {
@@ -425,13 +454,17 @@ function forEachSolidCell(
             const { positions, indices } = solid;
             const steepOutlines: { outline: number[]; top: number }[] = [];
             for (let corner = 0; corner < indices.length; corner += 3) {
-                const [first, second, third] = [corner, corner + 1, corner + 2].map(
-                    (vertex) => indices[vertex] * 3
-                );
-                const outline = [first, second, third].flatMap((vertex) => [
-                    positions[vertex],
-                    positions[vertex + 2],
-                ]);
+                const first = indices[corner] * 3;
+                const second = indices[corner + 1] * 3;
+                const third = indices[corner + 2] * 3;
+                const outline = [
+                    positions[first],
+                    positions[first + 2],
+                    positions[second],
+                    positions[second + 2],
+                    positions[third],
+                    positions[third + 2],
+                ];
                 const edgeX = positions[second] - positions[first];
                 const edgeY = positions[second + 1] - positions[first + 1];
                 const edgeZ = positions[second + 2] - positions[first + 2];
@@ -547,9 +580,14 @@ function convexOutlineOf(points: Float32Array): number[] {
         (points[first] - points[origin]) * (points[second + 2] - points[origin + 2]) -
         (points[first + 2] - points[origin + 2]) * (points[second] - points[origin]);
     const hull: number[] = [];
-    for (const pass of [order, order.slice().reverse()]) {
+    for (const direction of [1, -1]) {
         const start = hull.length;
-        for (const point of pass) {
+        for (
+            let index = direction === 1 ? 0 : order.length - 1;
+            index >= 0 && index < order.length;
+            index += direction
+        ) {
+            const point = order[index];
             while (
                 hull.length - start >= 2 &&
                 turn(hull[hull.length - 2], hull[hull.length - 1], point) <= 0
@@ -559,5 +597,7 @@ function convexOutlineOf(points: Float32Array): number[] {
         }
         hull.pop();
     }
-    return hull.flatMap((point) => [points[point], points[point + 2]]);
+    const outline: number[] = [];
+    for (const point of hull) outline.push(points[point], points[point + 2]);
+    return outline;
 }

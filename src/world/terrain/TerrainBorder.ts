@@ -1,7 +1,7 @@
 import { closedRidgeLimit, PLAYER_MOTOR_TUNING, STEEPEST_WALKABLE_ANGLE } from "@/constants/player";
-import { edgeClaimOf, EDGE_RULES, RING_RULES } from "@/constants/realm";
-import { metresToUnits, TERRAIN } from "@/constants/world";
-import { CutOutline, distanceOutsideOrientedBox, roundedBoxBulge } from "@/lib/groundBoxes";
+import { edgeClaimOf, EDGE_LIP_REACH, RING_RULES } from "@/constants/realm";
+import { TERRAIN } from "@/constants/world";
+import { CutOutline, distanceOutsideBoxFrame, roundedBoxBulge } from "@/lib/groundBoxes";
 import {
     clamp,
     FULL_TURN,
@@ -54,6 +54,7 @@ export class TerrainBorder {
     readonly profileWidth: number;
     readonly crestWidth: number;
     readonly outerReach: number;
+    readonly openingFaceRun: number;
     readonly openings: readonly EdgeOpening[];
     private readonly stretches: readonly IStretchShape[];
     private readonly fenceReaches: Float64Array;
@@ -83,7 +84,8 @@ export class TerrainBorder {
             crestEnd: flatReach + riseRuns[index] + profiles[kind].crestWidth,
             walkHeights: walkHeightsOf(profiles[kind], riseRuns[index], walkStep),
         }));
-        this.dropOffRun = dropHeight / Math.tan(dropSlopeAngle);
+        const dropTangent = Math.tan(dropSlopeAngle);
+        this.dropOffRun = dropHeight / dropTangent;
         this.outerReach =
             Math.max(...this.stretches.map(({ crestEnd }) => crestEnd)) + this.dropOffRun;
 
@@ -99,17 +101,17 @@ export class TerrainBorder {
         requireClosedSeams(walkHeights, this.fenceReaches, walkStep, flatReach);
 
         const vista = profiles.vista;
-        const faceRun =
-            (vista.profileHeight + vista.ridgeNoiseHeight + dropHeight) / Math.tan(dropSlopeAngle);
+        const faceRun = (vista.profileHeight + vista.ridgeNoiseHeight + dropHeight) / dropTangent;
         requireAbove(
             "opening face angle",
             Math.atan(dropHeight / faceRun),
             STEEPEST_WALKABLE_ANGLE
         );
+        this.openingFaceRun = faceRun;
         const face: IOpeningFace = {
             dropHeight,
             faceRun,
-            solidReach: flatReach - metresToUnits(EDGE_RULES.lipMetres),
+            solidReach: flatReach - EDGE_LIP_REACH,
         };
         this.openings = strips.map((strip) => new EdgeOpening(strip, face, openingNoise));
 
@@ -119,7 +121,7 @@ export class TerrainBorder {
             RING_RULES.blendRange[1]
         );
         this.blend = new StretchBlend(
-            boundary?.ring ?? FALLBACK_STRETCHES,
+            boundary?.ring.length ? boundary.ring : FALLBACK_STRETCHES,
             blendLength / 2 / (boundary?.radius ?? 1)
         );
         this.ridgeNoise = new FractalNoise(seed + RIDGE_NOISE_SEED_OFFSET);
@@ -175,7 +177,6 @@ export class TerrainBorder {
         const { flatReach, dropHeight } = this.themeBorder;
         const { profile, riseRun, crestEnd } = this.stretches[kind];
         const riseShare = smoothstep(flatReach, flatReach + riseRun, footprintDistance);
-        if (riseShare <= 0) return 0;
 
         const ridge =
             profile.ridgeNoiseHeight > 0
@@ -200,13 +201,26 @@ class StretchBlend {
     readonly shares = new Float32Array(RING_KINDS.length);
     private readonly shareRows: Float32Array;
     private readonly soleKinds: Int8Array;
+    private readonly uniformKind: number;
 
     constructor(stretches: readonly IRingStretch[], halfBlend: number) {
+        const kind = stretches[0]?.kind;
+        if (kind && stretches.every((stretch) => stretch.kind === kind)) {
+            this.uniformKind = RING_KINDS.indexOf(kind);
+            this.shareRows = new Float32Array(0);
+            this.soleKinds = new Int8Array(0);
+            return;
+        }
         this.shareRows = StretchBlend.buildShareRows(stretches, halfBlend);
         this.soleKinds = StretchBlend.findSoleKinds(this.shareRows);
+        const firstKind = this.soleKinds[0];
+        this.uniformKind = this.soleKinds.every((kind) => kind === firstKind)
+            ? firstKind
+            : MIXED_KINDS;
     }
 
     resolveAt(localX: number, localZ: number): number {
+        if (this.uniformKind !== MIXED_KINDS) return this.uniformKind;
         const position = (Math.atan2(localZ, localX) + Math.PI) / HEADING_STEP;
         const lowerRow = Math.floor(position);
         const soleKind = this.soleKinds[lowerRow];
@@ -245,28 +259,31 @@ class StretchBlend {
         const kinds = RING_KINDS.length;
         const ordered = [...stretches].sort((first, second) => first.heading - second.heading);
         const count = ordered.length;
+        const kindIndices = ordered.map(({ kind }) => RING_KINDS.indexOf(kind));
         const shareRows = new Float32Array((HEADING_STEPS + 2) * kinds);
+        let nextStart = 0;
+        let previousHeading = -Infinity;
         for (let row = 0; row < HEADING_STEPS + 2; row += 1) {
             const heading = wrapTurn(row * HEADING_STEP - Math.PI);
-            let current = count - 1;
-            for (let index = 0; index < count; index += 1)
-                if (ordered[index].heading <= heading) current = index;
+            if (heading < previousHeading) nextStart = 0;
+            previousHeading = heading;
+            while (nextStart < count && ordered[nextStart].heading <= heading) nextStart += 1;
+            const current = nextStart === 0 ? count - 1 : nextStart - 1;
 
             const next = (current + 1) % count;
             const sinceStart = wrapTurn(heading - ordered[current].heading);
             const untilNext = wrapTurn(ordered[next].heading - heading);
             const rowStart = row * kinds;
-            const currentKind = RING_KINDS.indexOf(ordered[current].kind);
+            const currentKind = kindIndices[current];
             if (count > 1 && sinceStart < halfBlend) {
                 const currentShare = smoothstep(-halfBlend, halfBlend, sinceStart);
                 shareRows[rowStart + currentKind] += currentShare;
-                shareRows[
-                    rowStart + RING_KINDS.indexOf(ordered[(current + count - 1) % count].kind)
-                ] += 1 - currentShare;
+                shareRows[rowStart + kindIndices[(current + count - 1) % count]] +=
+                    1 - currentShare;
             } else if (count > 1 && untilNext < halfBlend) {
                 const currentShare = smoothstep(-halfBlend, halfBlend, untilNext);
                 shareRows[rowStart + currentKind] += currentShare;
-                shareRows[rowStart + RING_KINDS.indexOf(ordered[next].kind)] += 1 - currentShare;
+                shareRows[rowStart + kindIndices[next]] += 1 - currentShare;
             } else shareRows[rowStart + currentKind] = 1;
         }
         return shareRows;
@@ -320,6 +337,9 @@ export class EdgeOpening {
                 halfDepth: frame.halfDepth - bulge,
                 cornerRadius,
                 growth: -fade,
+                outerGrowth: 0,
+                outerNoiseScale: 0,
+                faceSide: 0,
                 laneEdge: 0,
                 laneBlend: 0,
             },
@@ -355,15 +375,7 @@ export class EdgeOpening {
     }
 
     distanceOutsideFrame(x: number, z: number): number {
-        const { frame } = this;
-        return distanceOutsideOrientedBox(
-            x - frame.centerX,
-            z - frame.centerZ,
-            frame.cosine,
-            frame.sine,
-            frame.halfWidth,
-            frame.halfDepth
-        );
+        return distanceOutsideBoxFrame(x, z, this.frame);
     }
 
     sideAcrossAt(along: number, side: number, inset: number): number | null {
@@ -394,10 +406,12 @@ export class EdgeOpening {
         let rim = Infinity;
         for (let alongStep = 0; alongStep <= alongSteps; alongStep += 1) {
             const along = (solidReach * alongStep) / alongSteps;
+            const rowX = strip.lipX + strip.outwardX * along;
+            const rowZ = strip.lipZ + strip.outwardZ * along;
             for (let acrossStep = 0; acrossStep <= acrossSteps; acrossStep += 1) {
                 const across = frame.halfWidth * ((acrossStep / acrossSteps) * 2 - 1);
-                const x = strip.lipX + strip.outwardX * along + strip.outwardZ * across;
-                const z = strip.lipZ + strip.outwardZ * along - strip.outwardX * across;
+                const x = rowX + strip.outwardZ * across;
+                const z = rowZ - strip.outwardX * across;
                 if (this.outline.distanceAt(x, z) >= 0 && footprintDistanceAt(x, z) <= solidReach)
                     rim = Math.min(rim, elevationAt(x, z));
             }
