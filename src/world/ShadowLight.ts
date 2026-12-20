@@ -64,6 +64,55 @@ class TexelReach {
     }
 }
 
+export class ShadowGeometrySwaps {
+    private static readonly byRenderer = new WeakMap<WebGLRenderer, ShadowGeometrySwaps>();
+
+    static of(renderer: WebGLRenderer): ShadowGeometrySwaps {
+        let swaps = ShadowGeometrySwaps.byRenderer.get(renderer);
+        if (!swaps) {
+            swaps = new ShadowGeometrySwaps();
+            ShadowGeometrySwaps.byRenderer.set(renderer, swaps);
+        }
+        return swaps;
+    }
+
+    private readonly meshes: Mesh[] = [];
+    private readonly shadowGeometries: BufferGeometry[] = [];
+    private readonly drawnGeometries: BufferGeometry[] = [];
+
+    add(mesh: Mesh, shadowGeometry: BufferGeometry): void {
+        this.meshes.push(mesh);
+        this.shadowGeometries.push(shadowGeometry);
+        this.drawnGeometries.push(mesh.geometry);
+    }
+
+    remove(mesh: Mesh): void {
+        const index = this.meshes.indexOf(mesh);
+        if (index < 0) return;
+        const last = this.meshes.length - 1;
+        this.meshes[index] = this.meshes[last];
+        this.shadowGeometries[index] = this.shadowGeometries[last];
+        this.drawnGeometries[index] = this.drawnGeometries[last];
+        this.meshes.length = last;
+        this.shadowGeometries.length = last;
+        this.drawnGeometries.length = last;
+    }
+
+    apply(): void {
+        const { meshes, shadowGeometries, drawnGeometries } = this;
+        for (let index = 0; index < meshes.length; index += 1) {
+            drawnGeometries[index] = meshes[index].geometry;
+            meshes[index].geometry = shadowGeometries[index];
+        }
+    }
+
+    restore(): void {
+        const { meshes, drawnGeometries } = this;
+        for (let index = 0; index < meshes.length; index += 1)
+            meshes[index].geometry = drawnGeometries[index];
+    }
+}
+
 export class ShadowLight extends DirectionalLight {
     private static readonly scratchPoint = new Vector3();
     private static readonly scratchLocal = new Vector3();
@@ -175,27 +224,33 @@ export class ShadowLight extends DirectionalLight {
 
     private renderWithCache(nativeRender: ShadowMapRender): ShadowMapRender {
         const { renderer } = this;
+        const swaps = ShadowGeometrySwaps.of(renderer);
         return (lights, scene, camera) => {
             if (this.isRefreshing) {
                 nativeRender(lights, scene, camera);
                 return;
             }
-            if (!this.staticCasters) {
-                this.trustedMap = null;
-                nativeRender(lights, scene, camera);
-                return;
-            }
-            this.restoredMap = null;
-            const { clear: nativeClear, renderBufferDirect: nativeDraw } = renderer;
-            renderer.clear = this.liveClear;
-            renderer.renderBufferDirect = this.liveDraw;
+            swaps.apply();
             try {
-                nativeRender(lights, scene, camera);
+                if (!this.staticCasters) {
+                    this.trustedMap = null;
+                    nativeRender(lights, scene, camera);
+                    return;
+                }
+                this.restoredMap = null;
+                const { clear: nativeClear, renderBufferDirect: nativeDraw } = renderer;
+                renderer.clear = this.liveClear;
+                renderer.renderBufferDirect = this.liveDraw;
+                try {
+                    nativeRender(lights, scene, camera);
+                } finally {
+                    renderer.clear = nativeClear;
+                    renderer.renderBufferDirect = nativeDraw;
+                }
+                if (this.restoredMap) this.trustedMap = this.restoredMap;
             } finally {
-                renderer.clear = nativeClear;
-                renderer.renderBufferDirect = nativeDraw;
+                swaps.restore();
             }
-            if (this.restoredMap) this.trustedMap = this.restoredMap;
         };
     }
 
