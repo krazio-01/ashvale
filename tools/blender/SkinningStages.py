@@ -54,10 +54,10 @@ from ModelBuild import (
     read_attribute,
     read_image,
     sample_image,
-    save_png,
     select_only,
     weld_ids,
     weld_labels,
+    write_image,
     write_positions,
 )
 from ModelStages import (
@@ -894,7 +894,7 @@ class SkinnedCloseupsStage(CloseupsStage):
         regions = list(body_regions(settings.descriptor, settings.length, lambda name: Vector(joints[name])).values())
         return [(high, regions), (low, regions)]
 
-    def measurements(self, work, low):
+    def measurements(self, config, work, low):
         return None
 
 
@@ -1787,12 +1787,13 @@ class WeightsStage(BuildStage):
         poses = list(ClipSampler(inputs["skeleton"], inputs["rig"]["rest_translations"]).sample_all())
         accumulator = PoseDeformationStats(inputs, settings, regions, groups, garment, len(poses))
         bind_inverse = np.linalg.inv(inputs["rig"]["bind_world"])
+        has_garment = bool(garment) and garment["garment"].any()
         for _, world in poses:
             pose_skin = world @ bind_inverse
             if final["skin"]:
                 pose_skin = self.lattice_pose_skin(pose_skin, final["lattice_rows"], *final["skin"])
             moved = final["influences"].deform(inputs["node_positions"], pose_skin)
-            if garment:
+            if has_garment:
                 accumulator.add_garment(moved, rigid["influences"].deform(inputs["node_positions"], pose_skin))
             accumulator.add_stretch(moved)
         return accumulator
@@ -2110,19 +2111,56 @@ class SkinnedExportStage(BuildStage):
     WEIGHT_SUM_TOLERANCE = 1e-3
 
     @staticmethod
-    def write_graded_albedo(grade, source_path, target_path):
-        image = bpy.data.images.load(str(source_path))
-        image.colorspace_settings.name = "Non-Color"
-        pixels = np.empty(image.size[0] * image.size[1] * 4, np.float32)
-        image.pixels.foreach_get(pixels)
-        pixels = pixels.reshape(-1, 4)
-        colour = pixels[:, :3]
-        brightest = colour.max(axis=1, keepdims=True)
+    def write_graded_albedo(grade, albedo, target_path):
+        pixels = albedo.copy()
+        colour = pixels[..., :3]
+        brightest = colour.max(axis=2, keepdims=True)
         colour = brightest - (brightest - colour) * grade["saturationScale"]
-        pixels[:, :3] = np.clip(colour, 0.0, 1.0) ** grade["valueExponent"]
-        image.pixels.foreach_set(pixels.ravel())
-        save_png(image, target_path)
-        bpy.data.images.remove(image)
+        pixels[..., :3] = np.clip(colour, 0.0, 1.0) ** grade["valueExponent"]
+        write_image(pixels, target_path)
+
+    @staticmethod
+    def outlier_fence(quartiles, fence):
+        lower, upper = quartiles
+        return upper + fence * (upper - lower)
+
+    @staticmethod
+    def grown(mask, steps, allowed):
+        for _ in range(steps):
+            padded = np.pad(mask, 1)
+            neighbours = padded[:-2, 1:-1] | padded[2:, 1:-1] | padded[1:-1, :-2] | padded[1:-1, 2:]
+            mask = mask | (neighbours & allowed)
+        return mask
+
+    @classmethod
+    def write_emissive(cls, tuning, albedo, target_path):
+        if tuning.growFence > tuning.seedFence:
+            raise ValueError(f"glow.growFence {tuning.growFence} is above glow.seedFence {tuning.seedFence}")
+        pixels = albedo.copy()
+        colour = pixels[..., :3]
+        tiny = np.finfo(np.float32).tiny
+        value = colour.max(axis=2)
+        saturation = np.where(value > 0, (value - colour.min(axis=2)) / np.maximum(value, tiny), 0.0)
+
+        value_quartiles = np.percentile(value, (25, 75))
+        saturation_quartiles = np.percentile(saturation, (25, 75))
+
+        def beyond(fence):
+            return (value > cls.outlier_fence(value_quartiles, fence)) & (
+                saturation > cls.outlier_fence(saturation_quartiles, fence)
+            )
+
+        seeds, allowed = beyond(tuning.seedFence), beyond(tuning.growFence)
+        if not seeds.any():
+            raise ValueError("glow is on but no albedo pixel is a brightness and saturation outlier")
+        glow = cls.grown(seeds, tuning.growSteps, allowed)
+        pixels[..., :3] = np.where(glow[..., None], colour / np.maximum(value, tiny)[..., None], 0.0)
+        pixels[..., 3] = 1.0
+        write_image(pixels, target_path)
+        print(
+            f"CHECK glow {int(seeds.sum())} seed pixels, {int(glow.sum())} after growing "
+            f"({glow.mean() * 100:.3f} % of the albedo)"
+        )
 
     def run(self, config, work):
         assert_detection_current(config, work)
@@ -2131,7 +2169,10 @@ class SkinnedExportStage(BuildStage):
         self.validate_skin(skeleton, final, split)
         arrays = work / "arrays"
         meta = self.write_arrays(arrays, skeleton, final, rig, split)
-        self.write_graded_albedo(config["albedoGrade"], work / WorkFiles.ALBEDO, work / "baseColor.png")
+        albedo = read_image(work / WorkFiles.ALBEDO, "Non-Color")
+        self.write_graded_albedo(config["albedoGrade"], albedo, work / "baseColor.png")
+        if config["glow"]:
+            self.write_emissive(ModelSettings.from_config(config).section("glow"), albedo, work / WorkFiles.EMISSIVE)
         if read_detection(work)["physics"]:
             self.write_physics(work, arrays, skeleton, rig)
         print(

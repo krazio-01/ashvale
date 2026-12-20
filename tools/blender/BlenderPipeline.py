@@ -38,7 +38,11 @@ from Rig import (
 from PoseAuthoring import BeatClipBaker, GameFit, PoseLibrary, ReferenceMotion
 
 BODY_BONES = ("pelvis", "neck_01", "thigh_l", "thigh_r", "calf_l", "foot_l")
-STRIKE_SPEED_FRACTION = 0.6
+WINDOW_SPEED_FRACTION = 0.6
+MARK_DETECTORS = {
+    "strike": {"bone": "hand_r", "planar": False},
+    "travel": {"bone": "root", "planar": True},
+}
 BLADE_GRIP_OVERHANG = 0.12
 RENDER_SIZE = (288, 384)
 SKIN_COLOUR = (0.78, 0.62, 0.42, 1.0)
@@ -134,7 +138,7 @@ class MocapRetargeter:
         take.remove()
         writer.action.name = job["output"]
         set_scene_fps(OUTPUT_FPS)
-        return writer.action, frame_count, take.fps
+        return writer.action, frame_count, (start, take.fps * speed / OUTPUT_FPS)
 
     def frame_range(self, job, source):
         start, end = job["frames"]
@@ -226,10 +230,10 @@ class ClipBaker:
 
     def bake(self, job):
         baker = self.beat_baker if "beats" in job else self.retargeter
-        action, frame_count, source_fps = baker.bake(job)
+        action, frame_count, source_clock = baker.bake(job)
         self.library.baked[job["output"]] = action
         print(f"BAKED {job['output']} frames={frame_count}")
-        return action, frame_count, source_fps
+        return action, frame_count, source_clock
 
     def close(self):
         self.library.close()
@@ -254,7 +258,7 @@ class ClipPreviewRenderer:
         self.blade.color = BLADE_COLOUR
         self.blade.rotation_mode = "QUATERNION"
 
-    def render(self, frame_count, step, frame_label, directory):
+    def render(self, frame_count, step, frame_label, directory, follow_root=False):
         close_rotation = (CLOSE_CAMERA_FOCUS - CLOSE_CAMERA).to_track_quat("-Z", "Y").to_euler()
         rear_rotation = (REAR_CAMERA_FOCUS - REAR_CAMERA).to_track_quat("-Z", "Y").to_euler()
         views = {
@@ -269,6 +273,9 @@ class ClipPreviewRenderer:
             camera.rotation_euler = rotation
             for frame in range(1, frame_count + 1, step):
                 scene.frame_set(frame)
+                if follow_root:
+                    root = pose_head(self.target, "root")
+                    camera.location = Vector(location) + Vector((root.x, root.y, 0.0))
                 self.place_blade()
                 scene.render.filepath = f"{directory}/{label}_{frame:04d}_{frame_label(frame)}.png"
                 bpy.ops.render.render(write_still=True)
@@ -343,43 +350,62 @@ def blade_axis(target):
     return centre, (knuckles[0] - knuckles[3]).normalized()
 
 
-def strike_window(speeds):
-    peak_index = max(range(len(speeds)), key=lambda index: speeds[index])
-    threshold = speeds[peak_index] * STRIKE_SPEED_FRACTION
-    start = peak_index
+def detector_speeds(target, frame_count):
+    speeds = {name: [] for name in MARK_DETECTORS}
+    previous = {}
+    for frame in range(1, frame_count + 1):
+        bpy.context.scene.frame_set(frame)
+        for name, detector in MARK_DETECTORS.items():
+            position = pose_head(target, detector["bone"])
+            if detector["planar"]:
+                position.z = 0.0
+            speeds[name].append((position - previous[name]).length * OUTPUT_FPS if name in previous else 0.0)
+            previous[name] = position
+    return speeds
+
+
+def speed_window(speeds):
+    peak = max(range(len(speeds)), key=speeds.__getitem__)
+    threshold = speeds[peak] * WINDOW_SPEED_FRACTION
+    start = peak
     while start > 0 and speeds[start - 1] >= threshold:
         start -= 1
-    end = peak_index
+    end = peak
     while end < len(speeds) - 1 and speeds[end + 1] >= threshold:
         end += 1
-    last = max(len(speeds) - 1, 1)
-    return start / last, end / last, peak_index / last
+    return start, end, peak
 
 
-def print_motion_profile(target, frame_count, blade_length):
-    previous = None
-    speeds = []
+def print_motion_profile(target, frame_count, blade_length, frame_label):
+    speeds = detector_speeds(target, frame_count)
+    hand_speeds = speeds["strike"]
     for frame in range(1, frame_count + 1):
         bpy.context.scene.frame_set(frame)
         hand = pose_head(target, "hand_r")
         pelvis = pose_head(target, "pelvis")
         root = pose_head(target, "root")
-        speed = 0.0 if previous is None else (hand - previous).length * OUTPUT_FPS
-        speeds.append(speed)
-        previous = hand.copy()
         centre, direction = blade_axis(target)
         tip = CHARACTER_TO_ARMATURE @ (centre + direction * blade_length - root)
         aim = CHARACTER_TO_ARMATURE @ direction
         grip = CHARACTER_TO_ARMATURE @ (hand - root)
         feet = [CHARACTER_TO_ARMATURE @ (pose_head(target, name) - root) for name in ("foot_l", "foot_r")]
         print(
-            f"PROFILE frame={frame} handSpeed={speed:.2f} pelvisZ={pelvis.z:.3f} rootX={root.x:.3f} rootY={root.y:.3f}"
+            f"PROFILE frame={frame} handSpeed={hand_speeds[frame - 1]:.2f} pelvisZ={pelvis.z:.3f} rootX={root.x:.3f} rootY={root.y:.3f}"
             f" tip(right,forward,up)=({tip.x:.2f},{tip.y:.2f},{tip.z:.2f}) aim=({aim.x:.2f},{aim.y:.2f},{aim.z:.2f})"
             f" hand=({grip.x:.2f},{grip.y:.2f},{grip.z:.2f})"
             f" footL=({feet[0].x:.3f},{feet[0].y:.3f},{feet[0].z:.3f}) footR=({feet[1].x:.3f},{feet[1].y:.3f},{feet[1].z:.3f})"
         )
-    start, end, peak = strike_window(speeds)
-    print(f"STRIKE from={start:.2f} to={end:.2f} peak={peak:.2f} frames={frame_count}", flush=True)
+    last = max(frame_count - 1, 1)
+    for name, samples in speeds.items():
+        start, end, peak = speed_window(samples)
+        if samples[peak] == 0:
+            continue
+        metres = sum(samples[start : end + 1]) / OUTPUT_FPS
+        print(
+            f"WINDOW {name} from={start / last:.2f} to={end / last:.2f} peak={peak / last:.2f} frames={frame_count}"
+            f" source={frame_label(start + 1)}..{frame_label(end + 1)} metres={metres:.2f}",
+            flush=True,
+        )
 
 
 def reset_pose(target):
@@ -422,23 +448,23 @@ def run_bake(jobs_path, output_path, marks_path):
     print(f"EXPORTED {len(produced)} clips -> {output_path}")
 
 
-def run_audition(jobs_path, directory, step):
+def run_audition(jobs_path, directory, step, follow_root):
     config, target, fit, baker = load_clip_job(jobs_path)
     *prerequisites, job = config["jobs"]
     for prerequisite in prerequisites:
         baker.bake(prerequisite)
-    _, frame_count, source_fps = baker.bake(job)
+    _, frame_count, source_clock = baker.bake(job)
     baker.close()
-    print_motion_profile(target, frame_count, fit.blade_length)
-    source_start = job.get("frames", [0, 0])[0]
 
     def frame_label(frame):
-        if "frames" not in job:
+        if source_clock is None:
             return f"t{(frame - 1) / OUTPUT_FPS:.2f}"
-        return f"src{source_start + round((frame - 1) / OUTPUT_FPS * source_fps)}"
+        source_start, source_frames_per_frame = source_clock
+        return f"src{source_start + round((frame - 1) * source_frames_per_frame)}"
 
-    ClipPreviewRenderer(target, fit.blade_length).render(frame_count, step, frame_label, directory)
-    print(f"AUDITION {job['output']} frames={frame_count} sourceFps={source_fps}")
+    print_motion_profile(target, frame_count, fit.blade_length, frame_label)
+    ClipPreviewRenderer(target, fit.blade_length).render(frame_count, step, frame_label, directory, follow_root)
+    print(f"AUDITION {job['output']} frames={frame_count}")
 
 
 def parse_arguments():
@@ -452,6 +478,7 @@ def parse_arguments():
     audition_mode.add_argument("jobs_path")
     audition_mode.add_argument("directory")
     audition_mode.add_argument("step", type=int)
+    audition_mode.add_argument("--follow-root", action="store_true")
     model_mode = modes.add_parser("model", help="run stages of a model build in one Blender process")
     model_mode.add_argument("stages", type=lambda value: value.split(","))
     model_mode.add_argument("recipe_file")
@@ -469,6 +496,6 @@ arguments = parse_arguments()
 if arguments.mode == "bake":
     run_bake(arguments.jobs_path, arguments.output_path, arguments.marks_path)
 elif arguments.mode == "audition":
-    run_audition(arguments.jobs_path, arguments.directory, arguments.step)
+    run_audition(arguments.jobs_path, arguments.directory, arguments.step, arguments.follow_root)
 elif arguments.mode == "model":
     load_stage_registry().run_stages(arguments.stages, arguments.recipe_file, arguments.work_root)

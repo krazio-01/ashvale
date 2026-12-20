@@ -20,6 +20,7 @@ class WorkFiles:
     MODULES = "modules.json"
     LO = "lo.npz"
     ALBEDO = "albedo.png"
+    EMISSIVE = "emissive.png"
     HI = "hi.npz"
     FINAL = "final.npz"
     SKIN = "skin.npy"

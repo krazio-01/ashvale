@@ -549,6 +549,15 @@ def save_png(image, path):
     image.save()
 
 
+def write_image(pixels, path):
+    height, width = pixels.shape[:2]
+    image = bpy.data.images.new("written", width, height, alpha=False)
+    image.colorspace_settings.name = "Non-Color"
+    image.pixels.foreach_set(pixels.ravel())
+    save_png(image, path)
+    bpy.data.images.remove(image)
+
+
 def mesh_positions(mesh):
     return read_attribute(mesh.vertices, "co", 3, np.float32).astype(np.float64)
 

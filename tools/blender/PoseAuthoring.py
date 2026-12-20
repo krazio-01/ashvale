@@ -497,7 +497,7 @@ class BeatClipBaker:
         )
         writer.action.name = job["output"]
         set_scene_fps(OUTPUT_FPS)
-        return writer.action, frame_count, OUTPUT_FPS
+        return writer.action, frame_count, None
 
     def verify_skeleton(self):
         if self.skeleton_verified:
@@ -1046,9 +1046,11 @@ class BeatClipBaker:
         for index in range(frame_count):
             now = min(index / OUTPUT_FPS, time)
             span = next(span for span in spans if span.start <= now <= span.end + FLOAT_EPSILON)
-            amount = FEELS[span.beat["feel"]]((now - span.start) / (span.end - span.start))
+            progress = (now - span.start) / (span.end - span.start)
+            amount = FEELS[span.beat["feel"]](progress)
             raw.append(self.interpolate(span.origin, span.target, amount, span.beat.get("arc")))
-            travels.append(span.travel_from.lerp(span.travel_to, min(1.0, max(0.0, amount))))
+            travel_amount = progress if span.beat.get("travelLinear") else amount
+            travels.append(span.travel_from.lerp(span.travel_to, min(1.0, max(0.0, travel_amount))))
 
         holding = [in_hold(spans, index / OUTPUT_FPS) for index in range(frame_count)]
         release = [0.0] * frame_count
