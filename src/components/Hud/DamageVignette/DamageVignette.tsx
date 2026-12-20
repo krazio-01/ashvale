@@ -1,25 +1,15 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import { useAnimationFrame } from "@/hooks/useAnimationFrame";
 import { HUD } from "@/constants/ui";
 import { roundForCss, meterFillRatio, hudWriter } from "@/lib/hud";
+import { motionPreference } from "@/lib/motionPreference";
 import "./damageVignette.scss";
 
 export const DamageVignette = () => {
     const vignetteRef = useRef<HTMLDivElement>(null);
     const previousFraction = useRef(-1);
     const intensity = useRef(0);
-    const prefersReducedMotion = useRef(false);
-
-    useEffect(() => {
-        const query = window.matchMedia("(prefers-reduced-motion: reduce)");
-        const syncPreference = () => {
-            prefersReducedMotion.current = query.matches;
-        };
-        syncPreference();
-        query.addEventListener("change", syncPreference);
-        return () => query.removeEventListener("change", syncPreference);
-    }, []);
 
     useAnimationFrame(({ hud: { frame } }, deltaSeconds) => {
         const vital = frame.meters.health;
@@ -30,7 +20,7 @@ export const DamageVignette = () => {
         const lost = previousFraction.current - fraction;
         previousFraction.current = fraction;
 
-        if (prefersReducedMotion.current) intensity.current = 0;
+        if (motionPreference.isReduced) intensity.current = 0;
         else if (lost > 0)
             intensity.current = Math.min(1, intensity.current + lost * HUD.vignetteHitGain);
         else intensity.current *= Math.exp(-HUD.vignetteDecayPerSecond * deltaSeconds);
