@@ -547,16 +547,19 @@ export class MaterialLibrary {
         const closedHull = source.userData[CLOSED_HULL_EXTRAS_KEY] === true;
         const map = hasUvs ? source.map : null;
         const normalMap = hasUvs ? source.normalMap : null;
+        const emissiveMap = hasUvs ? source.emissiveMap : null;
         const isLeafCutout = isCanopy(role) && source.transparent;
         const alphaTest = isLeafCutout ? STYLE.canopy.leafAlphaCutoff : source.alphaTest;
         const transparent = source.transparent && !isLeafCutout;
         const cacheKey = [
             map?.uuid ?? "untextured",
             normalMap?.uuid ?? "unmapped",
+            emissiveMap?.uuid ?? "unglowing",
             source.normalScale.x,
             source.normalScale.y,
             source.color.getHexString(),
             source.emissive.getHexString(),
+            source.emissiveIntensity,
             source.roughness,
             vertexColors,
             transparent,
@@ -573,6 +576,8 @@ export class MaterialLibrary {
             new MeshStandardMaterial({
                 color: source.color,
                 emissive: source.emissive,
+                emissiveIntensity: source.emissiveIntensity,
+                emissiveMap,
                 map,
                 normalMap,
                 normalScale: source.normalScale.clone(),
