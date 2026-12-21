@@ -14,6 +14,7 @@ import { clamp } from "@/lib/helpers";
 import { buildTileableNoiseTexture } from "@/lib/noise";
 import type { ISurfaceSample, SurfaceKind } from "@/types/effects";
 import type { IThemeEnvironment, ITerrainProfile } from "@/types/themes";
+import type { GroundSampler } from "@/world/ChapterGeometry";
 import type { IGridSample } from "@/world/terrain/landMap/TerrainGrid";
 import type { LandMap } from "@/world/terrain/landMap/LandMap";
 
@@ -67,6 +68,10 @@ export class GroundSurfaces {
         };
         this.meadowCover = settle(shiftedColor(terrain.grassColor, GRASS.tone.base));
     }
+
+    readonly elevationAt: GroundSampler = (worldX, worldZ) =>
+        this.landMap.sampleAt(worldX - this.center[0], worldZ - this.center[2], this.grid)
+            .elevation;
 
     sampleAt(x: number, z: number, out: ISurfaceSample): ISurfaceSample {
         const grid = this.landMap.sampleAt(x - this.center[0], z - this.center[2], this.grid);

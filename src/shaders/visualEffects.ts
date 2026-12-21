@@ -455,6 +455,7 @@ export function groundRingVertexShader(spec: IGroundRingSpec): string {
 attribute vec3 origin;
 attribute vec3 tint;
 attribute vec3 ring;
+attribute vec3 ground;
 uniform float time;
 varying vec2 vRing;
 varying float vLife;
@@ -473,7 +474,9 @@ void main() {
     }
     vLife = age / ${lifetime};
     float radius = ring.y * mix(${glslFloat(spec.startShare)}, 1.0, 1.0 - pow(1.0 - vLife, 3.0));
-    vec3 corner = origin + vec3(position.x * 2.0 * radius, ${glslFloat(metresToUnits(spec.liftMetres))}, position.z * 2.0 * radius);
+    vec2 span = position.xz * 2.0 * radius;
+    float rise = ground.z + ground.x * span.x + ground.y * span.y;
+    vec3 corner = origin + vec3(span.x, ${glslFloat(metresToUnits(spec.liftMetres))} + rise, span.y);
     gl_Position = projectionMatrix * viewMatrix * vec4(corner, 1.0);
     vRing = position.xz * 2.0;
     vSeed = ring.z;

@@ -28,6 +28,7 @@ import {
     DEBRIS_SPEED_BAND,
     EFFECT_CUES,
     EFFECTS,
+    GROUND_RING_FIT,
     IMPACT_STRENGTH,
     WORLD_EFFECT_KINDS,
 } from "@/constants/effects";
@@ -86,6 +87,7 @@ import type {
     IRibbonTrailSpec,
 } from "@/types/effects";
 import type { GameEvents } from "@/events/EventEmitter";
+import type { GroundSampler } from "@/world/ChapterGeometry";
 import { InstancedEffect, Effect, particleDefines } from "@/systems/effects/EffectBase";
 import { GrassPress, GrassTrail } from "@/systems/effects/GrassTrail";
 import { ContinuousEmitter, CanopyFall, Flock } from "@/systems/effects/LifeEffects";
@@ -435,6 +437,7 @@ class GroundRing extends ShaderPointEffect {
 
     private readonly origins: InstancedBufferAttribute;
     private readonly tints: InstancedBufferAttribute;
+    private readonly grounds: InstancedBufferAttribute;
 
     constructor(
         private readonly spec: IGroundRingSpec,
@@ -462,6 +465,7 @@ class GroundRing extends ShaderPointEffect {
         const capacity = spec.capacity;
         this.origins = this.addAttribute("origin", new Float32Array(capacity * 3), 3);
         this.tints = this.addAttribute("tint", new Float32Array(capacity * 3), 3);
+        this.grounds = this.addAttribute("ground", new Float32Array(capacity * 3), 3);
         this.births = this.addAttribute(
             "ring",
             new Float32Array(capacity * 3).fill(PointEffect.UNBORN),
@@ -476,7 +480,35 @@ class GroundRing extends ShaderPointEffect {
         this.origins.setXYZ(first, moment.point.x, moment.point.y, moment.point.z);
         this.tints.setXYZ(first, tint.r, tint.g, tint.b);
         this.births.setXYZ(first, this.time, radius, Math.random());
+        if (moment.groundAt && moment.surface?.kind !== "water")
+            this.fitGround(first, moment.point, radius, moment.groundAt);
+        else this.grounds.setXYZ(first, 0, 0, 0);
         this.commit(first, 1, this.time);
+    }
+
+    private fitGround(
+        index: number,
+        origin: Vector3,
+        radius: number,
+        groundAt: GroundSampler
+    ): void {
+        const { radiusShares, samplesPerRadius, maximumRaiseMetres } = GROUND_RING_FIT;
+        const { x, z } = origin;
+        const centre = groundAt(x, z);
+        const slopeX = (groundAt(x + radius, z) - groundAt(x - radius, z)) / (2 * radius);
+        const slopeZ = (groundAt(x, z + radius) - groundAt(x, z - radius)) / (2 * radius);
+        let raise = 0;
+        for (const share of radiusShares) {
+            for (let sample = 0; sample < samplesPerRadius; sample += 1) {
+                const turn = (sample / samplesPerRadius) * FULL_TURN;
+                const offsetX = Math.cos(turn) * radius * share;
+                const offsetZ = Math.sin(turn) * radius * share;
+                const planeHeight = centre + slopeX * offsetX + slopeZ * offsetZ;
+                raise = Math.max(raise, groundAt(x + offsetX, z + offsetZ) - planeHeight);
+            }
+        }
+        const clearance = Math.min(raise, metresToUnits(maximumRaiseMetres));
+        this.grounds.setXYZ(index, slopeX, slopeZ, centre + clearance - origin.y);
     }
 }
 
@@ -985,6 +1017,7 @@ export class WorldEffects implements IWorldEntity {
         strength: 1,
         scale: 1,
         surface: null,
+        groundAt: null,
     };
 
     constructor(events: GameEvents, materialLibrary: MaterialLibrary, renderer: WebGLRenderer) {
@@ -1058,6 +1091,7 @@ export class WorldEffects implements IWorldEntity {
         moment.strength = strength;
         moment.scale = worldTierOf(store.getState().settings.values).effectsScale;
         moment.surface = this.surfaces?.sampleAt(point.x, point.z, this.surface) ?? null;
+        moment.groundAt = this.surfaces?.elevationAt ?? null;
         if (moment.surface) moment.point.y += moment.surface.lift;
         const groundY = moment.point.y;
         const layers: readonly ICueLayer[] = EFFECT_CUES[cue].layers;

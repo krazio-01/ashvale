@@ -1361,6 +1361,12 @@ export const EFFECT_SURFACE = {
 
 export const DEBRIS_SPEED_BAND = 0.5;
 
+export const GROUND_RING_FIT = {
+    radiusShares: [0.5, 1],
+    samplesPerRadius: 12,
+    maximumRaiseMetres: 0.3,
+};
+
 export const CUE_MOTION = {
     landFullDropMetres: 3,
     slideDropClipSeconds: 0.18,
