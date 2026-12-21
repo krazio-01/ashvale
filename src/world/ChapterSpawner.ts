@@ -267,6 +267,7 @@ interface ISpawnInput {
     positionsByRegionId: Map<string, Vector3Tuple>;
     chapterGround: IChapterGround;
     restingShrineId: string | null;
+    chapterCrossings: number;
 }
 
 function yieldToBrowser(signal: AbortSignal): Promise<void> {
@@ -363,6 +364,7 @@ export async function spawnChapterWorld(
         positionsByRegionId,
         chapterGround,
         restingShrineId,
+        chapterCrossings: Math.max(savedProgress?.chapterReached ?? 0, chapter.chapterIndex),
     });
 
     if (player) {
@@ -809,7 +811,7 @@ function* buildPropChunks(
 
 function spawnPlayer(world: World, camera: Camera, spawn: ISpawnInput): Player | null {
     const placement = spawnPlacementOf(spawn);
-    const { chapterGround } = spawn;
+    const { chapterGround, chapterCrossings } = spawn;
     if (!placement) return null;
 
     const player = new Player(
@@ -820,7 +822,8 @@ function spawnPlayer(world: World, camera: Camera, spawn: ISpawnInput): Player |
             chapterGround.groundHeightAt(placement.x, placement.z) + SPAWNING.playerSpawnHeight,
             placement.z,
         ],
-        placement.yaw
+        placement.yaw,
+        chapterCrossings
     );
 
     world.addEntity(player);

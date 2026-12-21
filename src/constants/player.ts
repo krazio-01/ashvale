@@ -221,6 +221,13 @@ export const ATTACK = {
 export const STAMINA = {
     sprintPerSecond: 14,
     sprintResumeFraction: 0.3,
+    fullBarSprintSeconds: 10,
+};
+
+export const STAMINA_GROWTH = {
+    firstGain: 15,
+    gainStep: 3,
+    bonusCapShare: 0.75,
 };
 
 export const PLAYER_REACTIONS: {
@@ -236,7 +243,7 @@ export const PLAYER_REACTIONS: {
 export const PLAYER_VITALS = {
     maxHealth: 100,
     maxPoise: 60,
-    maxStamina: 100,
+    maxStamina: STAMINA.sprintPerSecond * STAMINA.fullBarSprintSeconds,
     maxFocus: 3,
     poiseRegenDelay: 2,
     poiseRegenRate: 25,

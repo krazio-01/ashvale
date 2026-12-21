@@ -56,6 +56,7 @@ import type { FootstepGait } from "@/entities/characters/player/Footsteps";
 import { chooseKillCamShot, PlayerCamera } from "@/entities/characters/player/PlayerCamera";
 import { PlayerInput } from "@/entities/characters/player/PlayerInput";
 import { CombatRegistry } from "@/systems/combat/CombatRegistry";
+import { vitalsSpecAfter } from "@/systems/combat/Vitals";
 import type { IPlayerCommands } from "@/entities/characters/player/PlayerInput";
 import { store } from "@/store/store";
 import type { IHudSlice } from "@/types/ui";
@@ -164,7 +165,8 @@ export class Player extends CombatCharacter implements ICapsuleSource {
         context: IWorldContext,
         camera: Camera,
         spawnPosition: Vector3Tuple,
-        spawnYaw: number
+        spawnYaw: number,
+        chapterCrossings: number
     ) {
         const model = context.assetLibrary.getSkinnedModel(PLAYER_ASSETS.modelPath);
         if (!model)
@@ -177,7 +179,7 @@ export class Player extends CombatCharacter implements ICapsuleSource {
             context,
             model,
             motor: Player.PLAYER_MOTOR,
-            vitals: PLAYER_VITALS,
+            vitals: vitalsSpecAfter(PLAYER_VITALS, chapterCrossings),
             moveSet: PLAYER_MOVES,
             freeLocomotion: PLAYER_FREE_LOCOMOTION,
             strafeLocomotion: PLAYER_STRAFE_LOCOMOTION,

@@ -1,5 +1,7 @@
 import { clamp } from "@/lib/helpers";
+import { STAMINA_GROWTH } from "@/constants/player";
 import type { IVitalsSpec } from "@/types/combat";
+
 interface IDamageResult {
     killed: boolean;
     poiseBroken: boolean;
@@ -121,4 +123,13 @@ export class Vitals {
         this.stamina = Math.max(0, this.stamina - amount);
         this.staminaRegenWait = this.spec.staminaRegenDelay;
     }
+}
+
+export function vitalsSpecAfter(base: IVitalsSpec, crossings: number): IVitalsSpec {
+    const { firstGain, gainStep, bonusCapShare } = STAMINA_GROWTH;
+    const earned = crossings * firstGain + (gainStep * crossings * (crossings - 1)) / 2;
+    return {
+        ...base,
+        maxStamina: base.maxStamina + Math.min(earned, base.maxStamina * bonusCapShare),
+    };
 }
