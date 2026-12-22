@@ -15,12 +15,11 @@ import {
 import type { IUniform, Material } from "three";
 import type { IModelPart, IModelTemplate, IWorldEntity, LodChain } from "@/types/world";
 import { FAR_MESH_LEVEL, LOD_DISTANCES, PROP_SCATTER, TRANSITION } from "@/constants/placement";
-import { LOD_REFERENCE_FOCAL_PIXELS } from "@/constants/ui";
 import { metresToUnits, SHARED_MATERIAL_RENDER_ORDER } from "@/constants/world";
-import { clamp, emptyArray, focalPixelsOf } from "@/lib/helpers";
+import { clamp, emptyArray } from "@/lib/helpers";
 import { COLOR_SIZE, freezeTransform, templateTriangleCount } from "@/lib/meshes";
 import { FADE_ATTRIBUTE, FADE_DIRECTION } from "@/shaders/materialPatches";
-import { worldTierOf } from "@/store/settingsSlice";
+import { lodScreenShareOf } from "@/store/settingsSlice";
 import { store } from "@/store/store";
 import { MaterialLibrary } from "@/world/assets/MaterialLibrary";
 import { ShadowLight } from "@/world/ShadowLight";
@@ -789,9 +788,7 @@ export class InstancePool implements IWorldEntity {
     private updateSwitchDistances(): boolean {
         const height = this.renderer.getDrawingBufferSize(InstancePool.bufferSize).y;
         const { values } = store.getState().settings;
-        const screenShare =
-            focalPixelsOf(height, values.fov) /
-            (LOD_REFERENCE_FOCAL_PIXELS * worldTierOf(values).lodErrorScale);
+        const screenShare = lodScreenShareOf(values, height);
         if (screenShare === this.screenShare) return false;
         this.screenShare = screenShare;
         for (let level = 0; level < LOD_DISTANCES.length; level += 1) {

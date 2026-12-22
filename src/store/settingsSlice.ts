@@ -1,6 +1,7 @@
 import {
     DEFAULT_SETTINGS,
     GRAPHICS_PRESET_KEYS,
+    LOD_REFERENCE_FOCAL_PIXELS,
     QUALITY_PRESETS,
     SETTING_CONTROLS,
 } from "@/constants/ui";
@@ -14,10 +15,16 @@ import type {
     PresetQuality,
 } from "@/types/ui";
 import type { IStoreState, SetState } from "@/types/store";
-import { isRecord, keysOf } from "@/lib/helpers";
+import { focalPixelsOf, isRecord, keysOf } from "@/lib/helpers";
 
 const SETTING_KEYS = keysOf(DEFAULT_SETTINGS);
 const PRESET_TIERS = keysOf(QUALITY_PRESETS);
+
+const lastLodScreenShare: {
+    values: IGameSettings | null;
+    drawingBufferHeight: number;
+    share: number;
+} = { values: null, drawingBufferHeight: 0, share: 0 };
 
 function isAllowedSetting<Key extends keyof IGameSettings>(
     key: Key,
@@ -83,6 +90,18 @@ export function withQualityPreset(current: IGameSettings, preset: PresetQuality)
 
 export function worldTierOf(values: IGameSettings): IWorldTierValues {
     return QUALITY_PRESETS[values.worldTier].world;
+}
+
+export function lodScreenShareOf(values: IGameSettings, drawingBufferHeight: number): number {
+    const last = lastLodScreenShare;
+    if (last.values !== values || last.drawingBufferHeight !== drawingBufferHeight) {
+        last.values = values;
+        last.drawingBufferHeight = drawingBufferHeight;
+        last.share =
+            focalPixelsOf(drawingBufferHeight, values.fov) /
+            (LOD_REFERENCE_FOCAL_PIXELS * worldTierOf(values).lodErrorScale);
+    }
+    return last.share;
 }
 
 export function areSettingsEqual(a: IGameSettings, b: IGameSettings): boolean {
