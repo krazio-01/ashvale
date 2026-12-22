@@ -1,4 +1,5 @@
 import { HUD } from "@/constants/ui";
+import { REST_SCREEN_FRAME } from "@/lib/hud";
 import { keysOf } from "@/lib/helpers";
 import type { IHudAlertMarker, IHudSlice, PromptAction } from "@/types/ui";
 import type { GetState, IStoreState, SetState } from "@/types/store";
@@ -62,6 +63,7 @@ export function createHudSlice(set: SetState<IStoreState>, get: GetState<IStoreS
             gpuMsSum: 0,
             gpuMsCount: 0,
             isStillFrameDue: true,
+            screen: { ...REST_SCREEN_FRAME },
         },
 
         setHudValue(key, value) {

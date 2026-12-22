@@ -136,6 +136,10 @@ export const SETTINGS_TEXT = {
         label: "Bloom",
         description: "Spreads a soft glow from the brightest parts of the scene",
     },
+    screenEffects: {
+        label: "Screen effects",
+        description: "Flashes, blur and colour shifts on impacts and slow motion",
+    },
     antiAliasing: {
         label: "Anti-aliasing",
         description: "Smooths jagged edges along geometry",

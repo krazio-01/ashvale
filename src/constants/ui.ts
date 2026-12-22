@@ -14,6 +14,7 @@ import type {
 } from "@/types/ui";
 import { HUD_TEXT, OPTION_TEXT, SETTINGS_TEXT } from "@/constants/strings";
 import { ATMOSPHERE, LIGHT, VIEW_DISTANCE, metresToUnits } from "@/constants/world";
+import { ARCHETYPES } from "@/constants/enemies";
 import { CAMERA } from "@/constants/player";
 import type { IEnvironmentOverrides } from "@/types/themes";
 import type { IChapterLook } from "@/themes/Themes";
@@ -241,6 +242,7 @@ export const QUALITY_PRESETS: Record<PresetQuality, IQualityPreset> = {
         graphics: {
             shadows: "off",
             bloom: false,
+            screenEffects: true,
             antiAliasing: "off",
             resolutionScale: 1,
         },
@@ -264,6 +266,7 @@ export const QUALITY_PRESETS: Record<PresetQuality, IQualityPreset> = {
         graphics: {
             shadows: "low",
             bloom: true,
+            screenEffects: true,
             antiAliasing: "smaa",
             resolutionScale: 1,
         },
@@ -287,6 +290,7 @@ export const QUALITY_PRESETS: Record<PresetQuality, IQualityPreset> = {
         graphics: {
             shadows: "medium",
             bloom: true,
+            screenEffects: true,
             antiAliasing: "smaa",
             resolutionScale: 1,
         },
@@ -310,6 +314,7 @@ export const QUALITY_PRESETS: Record<PresetQuality, IQualityPreset> = {
         graphics: {
             shadows: "high",
             bloom: true,
+            screenEffects: true,
             antiAliasing: "msaa2",
             resolutionScale: 1,
         },
@@ -339,6 +344,8 @@ export const HIGHEST_PIXEL_RATIO = Math.max(
 
 const LOD_REFERENCE_HEIGHT = 1080;
 
+export const LOD_ALLOWED_PIXEL_ERROR = 1;
+
 export const LOD_REFERENCE_FOCAL_PIXELS = focalPixelsOf(
     LOD_REFERENCE_HEIGHT * HIGHEST_PIXEL_RATIO,
     CAMERA.fovRange[0]
@@ -361,6 +368,16 @@ export const SHADOW_MAP_SIZES: Record<ShadowQuality, number> = {
     medium: LIGHT.shadowMapSize,
     high: LIGHT.shadowMapSize * 1.3125,
 };
+
+export const SHADOW_CASTER_ERROR_HEIGHT_SHARE =
+    Math.min(
+        ...Object.values(QUALITY_PRESETS)
+            .filter(({ graphics }) => graphics.shadows !== "off")
+            .map(
+                ({ graphics, world }) =>
+                    (2 * world.shadowRange) / SHADOW_MAP_SIZES[graphics.shadows]
+            )
+    ) / Math.max(...Object.values(ARCHETYPES).map(({ height }) => height));
 
 export const ANTI_ALIASING_MODES: Record<AntiAliasingQuality, { samples: number; smaa: boolean }> =
     {
@@ -437,6 +454,13 @@ export const SETTING_CONTROLS: SettingControlsMap = {
         section: "graphics",
         type: "toggle",
         ...SETTINGS_TEXT.bloom,
+        onLabel: OPTION_TEXT.on,
+        offLabel: OPTION_TEXT.off,
+    },
+    screenEffects: {
+        section: "graphics",
+        type: "toggle",
+        ...SETTINGS_TEXT.screenEffects,
         onLabel: OPTION_TEXT.on,
         offLabel: OPTION_TEXT.off,
     },

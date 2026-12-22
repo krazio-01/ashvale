@@ -48,6 +48,18 @@ export interface IHudAlertMarker {
     screenY: number;
 }
 
+export interface IScreenFrame {
+    isActive: boolean;
+    overlayRed: number;
+    overlayGreen: number;
+    overlayBlue: number;
+    overlayAlpha: number;
+    vignette: number;
+    aberration: number;
+    radialBlur: number;
+    saturation: number;
+}
+
 interface IHudLiveState {
     meters: Record<HudMeterId, IHudMeter>;
     target: IHudTarget;
@@ -59,6 +71,7 @@ interface IHudLiveState {
     gpuMsSum: number;
     gpuMsCount: number;
     isStillFrameDue: boolean;
+    screen: IScreenFrame;
 }
 
 export interface IHudSlice {
@@ -106,6 +119,7 @@ export interface IGameSettings {
     worldTier: PresetQuality;
     shadows: ShadowQuality;
     bloom: boolean;
+    screenEffects: boolean;
     antiAliasing: AntiAliasingQuality;
 
     mouseSensitivity: number;
@@ -117,7 +131,7 @@ export type PresetQuality = Exclude<GraphicsQuality, "custom">;
 
 export type GraphicsPresetValues = Pick<
     IGameSettings,
-    "shadows" | "bloom" | "antiAliasing" | "resolutionScale"
+    "shadows" | "bloom" | "screenEffects" | "antiAliasing" | "resolutionScale"
 >;
 
 export interface IWorldTierValues {

@@ -1,6 +1,18 @@
 import { HUD } from "@/constants/ui";
 import { roundTo } from "@/lib/helpers";
-import type { IHudMeter } from "@/types/ui";
+import type { IHudMeter, IScreenFrame } from "@/types/ui";
+
+export const REST_SCREEN_FRAME: Readonly<IScreenFrame> = {
+    isActive: false,
+    overlayRed: 0,
+    overlayGreen: 0,
+    overlayBlue: 0,
+    overlayAlpha: 0,
+    vignette: 0,
+    aberration: 0,
+    radialBlur: 0,
+    saturation: 1,
+};
 
 class WrittenValues {
     transform: string | number | undefined = undefined;
