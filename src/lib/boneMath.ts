@@ -9,6 +9,7 @@ type LimbNames = readonly [string, string, string];
 
 export class BoneMath {
     static readonly UP = new Vector3(0, 1, 0);
+    static readonly FORWARD = new Vector3(0, 0, 1);
 
     private static readonly decomposed = { position: new Vector3(), scale: new Vector3() };
     private static readonly rotation = {
@@ -76,7 +77,7 @@ export class BoneMath {
         return out;
     }
 
-    private static setWorldRotation(bone: Object3D, world: Quaternion): void {
+    static setWorldRotation(bone: Object3D, world: Quaternion): void {
         const { parent } = BoneMath.rotation;
         if (bone.parent) BoneMath.worldRotation(bone.parent, parent).invert();
         else parent.identity();
@@ -108,12 +109,17 @@ export class BoneMath {
                 if (sibling !== bone) sibling.updateMatrixWorld(true);
     }
 
-    static rotateByRotationVector(bone: Object3D, turn: Vector3): void {
+    static rotationFromVector(turn: Vector3, out: Quaternion): Quaternion {
         const angle = turn.length();
-        if (angle < PROCEDURAL_EPSILON.turnRadians) return;
-        const { turn: turnRotation, turnAxis } = BoneMath.rotation;
-        turnRotation.setFromAxisAngle(turnAxis.copy(turn).divideScalar(angle), angle);
-        BoneMath.rotateInWorld(bone, turnRotation);
+        return out.setFromAxisAngle(
+            BoneMath.rotation.turnAxis.copy(turn).divideScalar(angle || 1),
+            angle
+        );
+    }
+
+    static rotateByRotationVector(bone: Object3D, turn: Vector3): void {
+        if (turn.length() < PROCEDURAL_EPSILON.turnRadians) return;
+        BoneMath.rotateInWorld(bone, BoneMath.rotationFromVector(turn, BoneMath.rotation.turn));
         bone.updateMatrixWorld(true);
     }
 
@@ -121,7 +127,8 @@ export class BoneMath {
         limb: ILimb,
         target: Vector3,
         endRotation: Quaternion,
-        weight: number
+        weight: number,
+        bendTowards?: Vector3
     ): void {
         if (weight <= 0) return;
         const { upper, lower, end, bend } = limb;
@@ -144,7 +151,8 @@ export class BoneMath {
         reach.divideScalar(reachLength || 1);
 
         from.subVectors(joint, root);
-        bendAxis.subVectors(tip, root).cross(from);
+        if (bendTowards) bendAxis.crossVectors(reach, bendTowards);
+        else bendAxis.subVectors(tip, root).cross(from);
         bendAxis.addScaledVector(reach, -bendAxis.dot(reach));
         if (bendAxis.lengthSq() > PROCEDURAL_EPSILON.bend) bend.copy(bendAxis).normalize();
         else if (bend.lengthSq() > PROCEDURAL_EPSILON.bend) bendAxis.copy(bend);
