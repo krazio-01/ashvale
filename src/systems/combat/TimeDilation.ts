@@ -10,8 +10,12 @@ export class TimeDilation {
     private rampOutSeconds = 0;
     private readonly hitstopRemaining = new Map<object, number>();
 
+    get slowMotionDepth(): number {
+        return smoothstep(0, 1, this.slowMotionBlend);
+    }
+
     get slowMotionTimeScale(): number {
-        return lerp(1, this.slowScale, smoothstep(0, 1, this.slowMotionBlend));
+        return lerp(1, this.slowScale, this.slowMotionDepth);
     }
 
     requestSlowMotion(profile: ISlowMotionProfile): void {
