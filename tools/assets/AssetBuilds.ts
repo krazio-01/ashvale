@@ -327,6 +327,8 @@ export class AssembleGlbStage extends BuildStage<IResolvedCharacterRecipe> {
         ["WEIGHTS_0", "VEC4", "weights.f32", Float32Array],
     ] as const;
 
+    private static readonly FULL_EMISSIVE: [number, number, number] = [1, 1, 1];
+
     readonly name = "graft";
     protected override readonly reads = [
         "arrays/meta.json",
@@ -340,6 +342,7 @@ export class AssembleGlbStage extends BuildStage<IResolvedCharacterRecipe> {
     ];
 
     protected async run(build: AssetBuild<IResolvedCharacterRecipe>): Promise<void> {
+        if (build.recipe.glow) build.assertHasFiles(["emissive.png"], `stage ${this.name}`);
         const detection = build.readJson<IDetectionReport>("detection.json");
         const meta = build.readJson<IArraysMeta>("arrays", "meta.json");
         const physics = detection.physics.length
@@ -480,6 +483,10 @@ export class AssembleGlbStage extends BuildStage<IResolvedCharacterRecipe> {
             .setMetallicFactor(0)
             .setRoughnessFactor(build.recipe.tuning.material.roughness)
             .setDoubleSided(true);
+        if (build.recipe.glow)
+            material
+                .setEmissiveTexture(texture("emissive", "emissive.png"))
+                .setEmissiveFactor(AssembleGlbStage.FULL_EMISSIVE);
         const primitive = document.createPrimitive().setMaterial(material);
         for (const [semantic, type, file, kind] of AssembleGlbStage.PRIMITIVE_ATTRIBUTES)
             primitive.setAttribute(

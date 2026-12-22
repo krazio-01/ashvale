@@ -157,6 +157,7 @@ const SKINNING_TUNING = {
         drivenBlend: 0.001,
     },
     preview: { boneTubeRadius: 0.007 },
+    glow: { seedFence: 1.5, growFence: 0.5, growSteps: 3 },
     detection: {
         minClothArea: 0.1,
         minClothFaces: 40,
@@ -227,6 +228,7 @@ const TUNING_RULES: readonly ITuningRule[] = [
             "detection.maxPhysicsBodies",
             "physics.minRowVertices",
             "weights.minLiftSamples",
+            "glow.growSteps",
         ],
         isValid: (value) => Number.isInteger(value) && value >= 0,
         requirement: () => "must be a whole number of at least 0",
@@ -262,6 +264,11 @@ const TUNING_RULES: readonly ITuningRule[] = [
         ],
         isValid: (value) => value > 0,
         requirement: () => "must be above 0",
+    },
+    {
+        paths: ["glow.seedFence", "glow.growFence"],
+        isValid: (value) => value >= 0,
+        requirement: () => "must be at least 0",
     },
     {
         paths: ["detection.minClothFaces"],

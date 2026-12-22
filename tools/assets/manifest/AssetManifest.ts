@@ -43,6 +43,12 @@ const CHARACTER_ROLE_DEFAULTS = {
     boss: { triangles: 45_000, textureSize: 2048 },
 } satisfies Record<string, ICharacterBudget>;
 
+const CHARACTER_ROLE_LOD = {
+    player: undefined,
+    enemy: PIPELINE_CONFIG.characterLodRule,
+    boss: PIPELINE_CONFIG.characterLodRule,
+} satisfies Record<keyof typeof CHARACTER_ROLE_DEFAULTS, ILodRule | undefined>;
+
 export type CharacterJoints = Record<string, Vector3Tuple>;
 
 export type CharacterRole = keyof typeof CHARACTER_ROLE_DEFAULTS;
@@ -92,6 +98,7 @@ export interface ICharacterRecipe {
     fit: { facingYawDegrees: number; heightMetres: number };
     budget?: Partial<ICharacterBudget>;
     albedoGrade?: IAlbedoGrade;
+    glow?: boolean;
     tuning?: DeepPartial<IPipelineTuning>;
     props?: readonly IRigidProp[];
     overrides?: Record<string, IBodyOverride>;
@@ -443,6 +450,7 @@ export interface IResolvedCharacterRecipe extends IResolvedBuildBase<IPipelineTu
     facingYawDegrees: number;
     heightMetres: number;
     albedoGrade: IAlbedoGrade;
+    glow: boolean;
     props: readonly IRigidProp[];
     overrides: Record<string, IBodyOverride>;
     references: ICharacterReferences;
@@ -549,6 +557,7 @@ class CharacterKind extends AssetKindDefinition<IResolvedCharacterRecipe> {
         fileBudgetsMegabytes: { [path.basename(CLIP_BAKE_FILES.output)]: 6 },
         unitScale: SCALE.unitsPerMetre,
         importsStagingFolders: true,
+        keptTextureRoles: ["emissive"],
     };
     protected readonly stages = [
         new BlenderStage<IResolvedCharacterRecipe>("prepare"),
@@ -595,6 +604,7 @@ class CharacterKind extends AssetKindDefinition<IResolvedCharacterRecipe> {
                     heightMetres: recipe.fit.heightMetres,
                     bakes: true,
                     propScale: 1,
+                    lodRule: CHARACTER_ROLE_LOD[recipe.role],
                 }
             ),
             role: recipe.role,
@@ -604,6 +614,7 @@ class CharacterKind extends AssetKindDefinition<IResolvedCharacterRecipe> {
             clipLibraries: CharacterKind.SKELETON[recipe.skeleton].clipLibraries,
             facingYawDegrees: recipe.fit.facingYawDegrees,
             albedoGrade: recipe.albedoGrade ?? CharacterKind.NEUTRAL_ALBEDO_GRADE,
+            glow: recipe.glow ?? false,
             props: recipe.props ?? [],
             overrides: recipe.overrides ?? {},
             references: {

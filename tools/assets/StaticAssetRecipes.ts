@@ -1,4 +1,4 @@
-import { BELL_FRAME } from "@/constants/world";
+import { BELL_FRAME, SCALE } from "@/constants/world";
 import { BIOME_THEMES } from "@/themes/Biomes";
 import { keysOf } from "@/lib/helpers";
 import type {
@@ -12,26 +12,28 @@ export const ALL_MESHES = "*";
 
 const EVERY_THEME = keysOf(BIOME_THEMES);
 
+const HUMANOID_ARM_JOINTS = [
+    "upperarm_l",
+    "lowerarm_l",
+    "hand_l",
+    "middle_01_l",
+    "upperarm_r",
+    "lowerarm_r",
+    "hand_r",
+    "middle_01_r",
+];
+
 export const CHARACTER_RECIPES: readonly ICharacterRecipe[] = [
     {
         name: "Player",
         role: "player",
         source: "Charaters/models/player/carachter_texture.glb",
         skeleton: "ual",
-        fit: { facingYawDegrees: -90, heightMetres: 1.78 },
+        fit: { facingYawDegrees: -90, heightMetres: SCALE.humanHeightMetres },
         references: {
             riggedModel: "Charaters/models/player/character_rig.glb",
             segmentedModel: "Charaters/models/player/character_meshed.glb",
-            jointsFromRiggedModel: [
-                "upperarm_l",
-                "lowerarm_l",
-                "hand_l",
-                "middle_01_l",
-                "upperarm_r",
-                "lowerarm_r",
-                "hand_r",
-                "middle_01_r",
-            ],
+            jointsFromRiggedModel: HUMANOID_ARM_JOINTS,
         },
         tuning: { physics: { latticeTop: 0.1 } },
         props: [{ segmentedParts: [34, 40, 55, 57] }],
@@ -64,6 +66,47 @@ export const CHARACTER_RECIPES: readonly ICharacterRecipe[] = [
                 calf_r: [-0.1343, -0.0105, 0.5165],
                 foot_r: [-0.1765, 0.0687, 0.1019],
                 ball_r: [-0.1742, -0.062, 0.0148],
+            },
+        },
+    },
+    {
+        name: "Husk",
+        role: "enemy",
+        source: "Charaters/models/enemies/husk/husk_texture.glb",
+        skeleton: "ual",
+        fit: { facingYawDegrees: -90, heightMetres: SCALE.humanHeightMetres },
+        glow: true,
+        references: {
+            riggedModel: "Charaters/models/enemies/husk/husk_rig.glb",
+            segmentedModel: "Charaters/models/enemies/husk/husk_segments.glb",
+            jointsFromRiggedModel: HUMANOID_ARM_JOINTS,
+        },
+        joints: {
+            sourceSha256: "87b819c79ba87dbad077bbcdb3b8295a147e3508b0bf2c827d5e12ad3f9c59d7",
+            positions: {
+                pelvis: [-0.0015, 0.0971, 0.8656],
+                spine_01: [0.0038, 0.0941, 0.9959],
+                spine_02: [0.0049, 0.0969, 1.1157],
+                spine_03: [0.0015, 0.1066, 1.2531],
+                neck_01: [-0.0091, 0.1278, 1.4213],
+                Head: [-0.0167, 0.1414, 1.5003],
+                head_top: [0.0017, 0.0854, 1.7763],
+                upperarm_l: [0.1786, 0.1426, 1.4081],
+                lowerarm_l: [0.3246, 0.1426, 1.1717],
+                hand_l: [0.446, 0.0443, 0.9867],
+                middle_01_l: [0.4888, 0.0164, 0.8923],
+                upperarm_r: [-0.169, 0.1426, 1.4081],
+                lowerarm_r: [-0.3011, 0.1426, 1.1717],
+                hand_r: [-0.4272, 0.0496, 1.0056],
+                middle_01_r: [-0.4825, 0.0147, 0.8795],
+                thigh_l: [0.0852, 0.0971, 0.8806],
+                calf_l: [0.1408, 0.0642, 0.4896],
+                foot_l: [0.1457, 0.1548, 0.0741],
+                ball_l: [0.202, 0.0245, 0.0148],
+                thigh_r: [-0.0881, 0.0971, 0.8806],
+                calf_r: [-0.1418, 0.0724, 0.4887],
+                foot_r: [-0.1751, 0.1628, 0.0745],
+                ball_r: [-0.2028, 0.0257, 0.0148],
             },
         },
     },
