@@ -4,9 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { SHADOW_CASTER_ERROR_HEIGHT_SHARE } from "@/constants/ui";
+
 export const MILLIMETRES_PER_METRE = 1000;
 
 const CORES_PER_TEXTURE_ENCODE = 4;
+
+const CHARACTER_VIEW_COPY_TRIANGLE_SHARE = 1 / 3;
 
 const GAME_ASSETS_ROOT =
     process.env.GAME_ASSETS_ROOT ?? path.join(os.homedir(), "Documents/Personal/gameAssets");
@@ -57,8 +61,12 @@ export const PIPELINE_CONFIG = {
     maxTextureSize: 1024,
     lodRule: { minimumHeightMetres: 3 },
     everyHeightLodRule: { minimumHeightMetres: 0 },
+    characterLodRule: {
+        minimumHeightMetres: 0,
+        shadowErrorHeightShare: SHADOW_CASTER_ERROR_HEIGHT_SHARE,
+        triangleShares: [CHARACTER_VIEW_COPY_TRIANGLE_SHARE],
+    },
     lodChain: {
-        allowedPixelError: 1,
         maximumShareOfPreviousLevel: 0.6,
     },
     geometryDriftTolerance: 1e-3,

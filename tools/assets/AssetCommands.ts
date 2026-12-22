@@ -9,6 +9,7 @@ import {
     type JSONDocument,
     type Node as GltfNode,
     type NodeIO,
+    type Primitive,
     getBounds,
 } from "@gltf-transform/core";
 import { cloneDocument, compactPrimitive, meshopt, prune, weld } from "@gltf-transform/functions";
@@ -34,7 +35,7 @@ import {
 } from "../pipeline";
 import { LOD_DISTANCES, MODEL_LEAN } from "@/constants/placement";
 import { SPAN_CLEARANCE } from "@/constants/player";
-import { LOD_REFERENCE_FOCAL_PIXELS } from "@/constants/ui";
+import { LOD_ALLOWED_PIXEL_ERROR, LOD_REFERENCE_FOCAL_PIXELS } from "@/constants/ui";
 import {
     GROUND_SURFACE,
     GROUND_SURFACES,
@@ -92,6 +93,10 @@ const GEOMETRY_SOURCE_FILES = [
 const LOD_TAG = ".lod";
 
 const LOD_FILE_PATTERN = new RegExp(`\\${LOD_TAG}(\\d+)\\.gltf$`);
+
+const SHADOW_TAG = ".shadow";
+
+const SHADOW_FILE_PATTERN = new RegExp(`\\${SHADOW_TAG}\\.gltf$`);
 
 const SIMPLIFY_BY_ERROR_ONLY = 0;
 
@@ -287,7 +292,11 @@ export class AssetCooker extends PipelineCommand {
 
             const written = new Set<string>();
             const near = await readGeometry(io, gltfPath);
-            const lods = lodRule ? await this.lodChainOf(near, category, lodRule) : [];
+            const { chain: lods, shadow } = !lodRule
+                ? { chain: [], shadow: null }
+                : lodRule.triangleShares
+                  ? await this.skinnedCopiesOf(near, lodRule, gltfPath)
+                  : { chain: await this.lodChainOf(near, category, lodRule), shadow: null };
             if (marksClosedHulls) for (const document of [near, ...lods]) markClosedHulls(document);
             for (const [index, lod] of lods.entries()) {
                 const lodPath = lodFileOf(gltfPath, index + 1);
@@ -295,6 +304,13 @@ export class AssetCooker extends PipelineCommand {
                 for (const buffer of lod.getRoot().listBuffers()) buffer.setURI(`${lodStem}.bin`);
                 if (compressesGeometry) await lod.transform(compress);
                 for (const file of await writeGeometry(io, lodPath, lod)) written.add(file);
+            }
+            if (shadow) {
+                const shadowPath = shadowFileOf(gltfPath);
+                for (const buffer of shadow.getRoot().listBuffers())
+                    buffer.setURI(`${path.basename(shadowPath, ".gltf")}.bin`);
+                if (compressesGeometry) await shadow.transform(compress);
+                for (const file of await writeGeometry(io, shadowPath, shadow)) written.add(file);
             }
             if (lods.length > 0)
                 lodCounts.set(category.name, (lodCounts.get(category.name) ?? 0) + lods.length);
@@ -369,24 +385,131 @@ export class AssetCooker extends PipelineCommand {
         return chain;
     }
 
+    private async skinnedCopiesOf(
+        near: Document,
+        lodRule: ILodRule,
+        modelPath: string
+    ): Promise<{ chain: Document[]; shadow: Document | null }> {
+        const welded = cloneDocument(near);
+        await welded.transform(weld());
+        const nearTriangles = triangleCountOf(welded);
+        const nearExtents = extentsOf(getBounds(welded.getRoot().listScenes()[0]));
+        const nearHeightUnits = nearExtents[1];
+        const diagonalUnits = Math.hypot(...nearExtents);
+        const chain: Document[] = [];
+        for (const share of lodRule.triangleShares ?? []) {
+            const level = await AssetCooker.skinnedCopyOf(
+                welded,
+                share,
+                diagonalUnits,
+                nearHeightUnits
+            );
+            const triangles = triangleCountOf(level);
+            if (triangles > nearTriangles * share)
+                throw new Error(
+                    `${modelPath}: level ${chain.length + 1} has ${triangles} triangles, the rule asks for at most ${Math.floor(nearTriangles * share)}`
+                );
+            chain.push(level);
+        }
+        if (!lodRule.shadowErrorHeightShare) return { chain, shadow: null };
+        const shadow = await AssetCooker.skinnedCopyOf(
+            welded,
+            SIMPLIFY_BY_ERROR_ONLY,
+            lodRule.shadowErrorHeightShare * nearHeightUnits,
+            nearHeightUnits
+        );
+        const cheapestViewTriangles = triangleCountOf(chain.at(-1) ?? welded);
+        const triangles = triangleCountOf(shadow);
+        if (triangles >= cheapestViewTriangles) {
+            console.log(
+                `shadow copy skipped: ${modelPath} keeps ${triangles} triangles at the shadow error, not below its cheapest view copy (${cheapestViewTriangles})`
+            );
+            return { chain, shadow: null };
+        }
+        return { chain, shadow };
+    }
+
+    private static async skinnedCopyOf(
+        welded: Document,
+        share: number,
+        errorLimitUnits: number,
+        nearHeightUnits: number
+    ): Promise<Document> {
+        const copy = cloneDocument(welded);
+        let errorUnits = 0;
+        for (const mesh of copy.getRoot().listMeshes())
+            for (const primitive of mesh.listPrimitives())
+                errorUnits = Math.max(
+                    errorUnits,
+                    AssetCooker.simplifyToShare(primitive, share, errorLimitUnits)
+                );
+        await copy.transform(prune());
+        for (const texture of copy.getRoot().listTextures()) texture.dispose();
+        copy.getRoot()
+            .listScenes()[0]
+            .setExtras({ lodErrorHeightShare: errorUnits / nearHeightUnits });
+        return copy;
+    }
+
+    private static simplifyToShare(
+        primitive: Primitive,
+        share: number,
+        errorLimitUnits: number
+    ): number {
+        const indices = primitive.getIndices()!;
+        const indexArray = indices.getArray()!;
+        const positions = primitive.getAttribute("POSITION")!;
+        const targetIndexCount = Math.floor((indices.getCount() * share) / 3) * 3;
+        const sourceIndices =
+            indexArray instanceof Uint32Array ? indexArray : Uint32Array.from(indexArray);
+        const positionArray = positions.getArray()!;
+        const sourcePositions =
+            positionArray instanceof Float32Array
+                ? positionArray
+                : Float32Array.from(positionArray);
+        const weights = primitive.getAttribute("WEIGHTS_0");
+        let simplified: Uint32Array;
+        let errorUnits: number;
+        if (weights) {
+            const stride = weights.getElementSize();
+            const weightValues = new Float32Array(weights.getCount() * stride);
+            const element: number[] = new Array(stride).fill(0);
+            for (let vertex = 0; vertex < weights.getCount(); vertex++) {
+                weights.getElement(vertex, element);
+                weightValues.set(element, vertex * stride);
+            }
+            [simplified, errorUnits] = MeshoptSimplifier.simplifyWithAttributes(
+                sourceIndices,
+                sourcePositions,
+                3,
+                weightValues,
+                stride,
+                new Array(stride).fill(1),
+                null,
+                targetIndexCount,
+                errorLimitUnits,
+                AssetCooker.LOD_SIMPLIFY_FLAGS
+            );
+        } else {
+            [simplified, errorUnits] = MeshoptSimplifier.simplify(
+                sourceIndices,
+                sourcePositions,
+                3,
+                targetIndexCount,
+                errorLimitUnits,
+                AssetCooker.LOD_SIMPLIFY_FLAGS
+            );
+        }
+        indices.setArray(Uint32Array.from(simplified));
+        compactPrimitive(primitive);
+        return errorUnits;
+    }
+
     private async simplifiedCopy(welded: Document, errorUnits: number): Promise<Document> {
         const document = cloneDocument(welded);
         for (const mesh of document.getRoot().listMeshes())
-            for (const primitive of mesh.listPrimitives()) {
-                const indices = primitive.getIndices()!;
-                const indexArray = indices.getArray()!;
-                const positions = primitive.getAttribute("POSITION")!.getArray()!;
-                const [simplified] = MeshoptSimplifier.simplify(
-                    indexArray instanceof Uint32Array ? indexArray : Uint32Array.from(indexArray),
-                    positions instanceof Float32Array ? positions : Float32Array.from(positions),
-                    3,
-                    SIMPLIFY_BY_ERROR_ONLY,
-                    errorUnits,
-                    AssetCooker.LOD_SIMPLIFY_FLAGS
-                );
-                indices.setArray(Uint32Array.from(simplified));
-                compactPrimitive(primitive);
-            }
+            for (const primitive of mesh.listPrimitives())
+                AssetCooker.simplifyToShare(primitive, SIMPLIFY_BY_ERROR_ONLY, errorUnits);
         await document.transform(prune());
         return document;
     }
@@ -428,7 +551,7 @@ export class ModelListWriter extends PipelineCommand {
             `/${path.relative(path.dirname(outputRoot), file).split(path.sep).join("/")}`;
         const entries = output
             .withExtensions(".gltf")
-            .filter((file) => !LOD_FILE_PATTERN.test(file))
+            .filter((file) => !isDerivedCopy(file))
             .sort()
             .map((file) => {
                 const category = assetCategory(output.topFolderOf(file));
@@ -443,7 +566,10 @@ export class ModelListWriter extends PipelineCommand {
                 for (let level = 1; files.has(lodFileOf(file, level)); level++)
                     lodUrls.push(`"${urlOf(lodFileOf(file, level))}"`);
                 const lodEntry = lodUrls.length > 0 ? `, lods: [${lodUrls.join(", ")}]` : "";
-                return `"${url}": { category: "${category.name}", name: "${name}", unitScale: ${category.unitScale}${moduleList}${lodEntry} },`;
+                const shadowEntry = files.has(shadowFileOf(file))
+                    ? `, shadow: "${urlOf(shadowFileOf(file))}"`
+                    : "";
+                return `"${url}": { category: "${category.name}", name: "${name}", unitScale: ${category.unitScale}${moduleList}${lodEntry}${shadowEntry} },`;
             });
         const text = [
             'import type { IModelEntry } from "@/types/world";',
@@ -628,6 +754,7 @@ export class AssetVerifier extends PipelineCommand {
         await this.checkGeometryDrift(output, io, readCooked);
         await this.checkTriangleBudgets(output, readCooked);
         await this.checkLodChains(output, readCooked);
+        await this.checkShadowCopies(output, readCooked);
         await this.checkRecipeSizes(readCooked);
         await this.checkSpanClearance(readCooked);
         this.checkTranscoderFiles();
@@ -855,7 +982,7 @@ export class AssetVerifier extends PipelineCommand {
     ): Promise<void> {
         const largest = new Map<string, { triangles: number; budget: number }>();
         for (const cookedPath of output.withExtensions(".gltf")) {
-            if (LOD_FILE_PATTERN.test(cookedPath)) continue;
+            if (isDerivedCopy(cookedPath)) continue;
             const label = output.relativePath(cookedPath);
             const category = assetCategory(output.topFolderOf(cookedPath));
             const budget = category.triangleBudgetFor(label);
@@ -886,10 +1013,11 @@ export class AssetVerifier extends PipelineCommand {
             const category = assetCategory(output.topFolderOf(lodPath));
             const nearPath = lodPath.replace(LOD_FILE_PATTERN, ".gltf");
             const previousPath = level === 1 ? nearPath : lodFileOf(nearPath, level - 1);
+            const lodRule = category.lodRuleFor(output.relativePath(nearPath));
             if (
-                level > LOD_DISTANCES.length ||
+                level > (lodRule?.triangleShares?.length ?? LOD_DISTANCES.length) ||
                 !files.has(previousPath) ||
-                !category.lodRuleFor(output.relativePath(nearPath))
+                !lodRule
             ) {
                 this.failures.push(
                     `${label}: level ${level} has no previous level, no switch distance, or ${category.name} declares no LOD chains`
@@ -901,6 +1029,10 @@ export class AssetVerifier extends PipelineCommand {
                 readCooked(previousPath),
                 readCooked(lodPath),
             ]);
+            if (lodRule.triangleShares) {
+                this.checkSkinnedLevel(label, near, lod, lodRule.triangleShares[level - 1]);
+                continue;
+            }
             const driftLimit = lodErrorMetres(LOD_DISTANCES[level - 1]) / category.metresPerUnit;
             const drift = documentDrift(near, lod);
             this.failures.failIf(
@@ -932,6 +1064,61 @@ export class AssetVerifier extends PipelineCommand {
                 `  lod ${key}: ${shares.length} models, share of near min ${Math.min(...shares).toFixed(2)} median ${median(shares).toFixed(2)} max ${Math.max(...shares).toFixed(2)}`
             );
         console.log(`lod chains: checked ${lodPaths.length} levels`);
+    }
+
+    private async checkShadowCopies(
+        output: FileTree,
+        readCooked: (file: string) => Promise<Document>
+    ): Promise<void> {
+        const shadowPaths = output.files.filter((file) => SHADOW_FILE_PATTERN.test(file));
+        for (const shadowPath of shadowPaths) {
+            const label = output.relativePath(shadowPath);
+            const nearPath = shadowPath.replace(SHADOW_FILE_PATTERN, ".gltf");
+            const errorShare = assetCategory(output.topFolderOf(shadowPath)).lodRuleFor(
+                output.relativePath(nearPath)
+            )?.shadowErrorHeightShare;
+            if (!errorShare || !output.files.includes(nearPath)) {
+                this.failures.push(
+                    `${label}: no near model, or its category declares no shadow copy`
+                );
+                continue;
+            }
+            const [near, shadow] = await Promise.all([
+                readCooked(nearPath),
+                readCooked(shadowPath),
+            ]);
+            this.checkSkinnedLevel(label, near, shadow, 1, errorShare);
+        }
+        console.log(`shadow copies: checked ${shadowPaths.length}`);
+    }
+
+    private checkSkinnedLevel(
+        label: string,
+        near: Document,
+        lod: Document,
+        share: number,
+        errorShareLimit = Number.POSITIVE_INFINITY
+    ): void {
+        const triangles = triangleCountOf(lod);
+        this.failures.failIf(
+            triangles > triangleCountOf(near) * share,
+            `${label}: ${triangles} triangles exceed ${share} of the near model`
+        );
+        const levelMeshNames = skinnedMeshNamesOf(lod);
+        this.failures.failIf(
+            triangles === 0 ||
+                [...skinnedMeshNamesOf(near)].some((name) => !levelMeshNames.has(name)),
+            `${label}: simplified copy lost a skinned mesh of the near model`
+        );
+        const error = lod.getRoot().listScenes()[0].getExtras().lodErrorHeightShare;
+        this.failures.failIf(
+            typeof error !== "number" || !(error > 0) || error > errorShareLimit,
+            `${label}: scene extras carry no lodErrorHeightShare within ${errorShareLimit}`
+        );
+        this.failures.failIf(
+            skinSignatureOf(near) !== skinSignatureOf(lod),
+            `${label}: joints or inverse bind matrices differ from the near model`
+        );
     }
 
     private async checkRecipeSizes(readCooked: (file: string) => Promise<Document>): Promise<void> {
@@ -1200,10 +1387,36 @@ export class PairChecker extends PipelineCommand {
 const lodFileOf = (gltfPath: string, level: number): string =>
     gltfPath.replace(/\.gltf$/, `${LOD_TAG}${level}.gltf`);
 
-const lodErrorMetres = (switchMetres: number): number => {
-    const { allowedPixelError } = PIPELINE_CONFIG.lodChain;
-    return (allowedPixelError * switchMetres) / LOD_REFERENCE_FOCAL_PIXELS;
-};
+const shadowFileOf = (gltfPath: string): string =>
+    gltfPath.replace(/\.gltf$/, `${SHADOW_TAG}.gltf`);
+
+const isDerivedCopy = (file: string): boolean =>
+    LOD_FILE_PATTERN.test(file) || SHADOW_FILE_PATTERN.test(file);
+
+const lodErrorMetres = (switchMetres: number): number =>
+    (LOD_ALLOWED_PIXEL_ERROR * switchMetres) / LOD_REFERENCE_FOCAL_PIXELS;
+
+const skinSignatureOf = (document: Document): string =>
+    document
+        .getRoot()
+        .listSkins()
+        .map(
+            (skin) =>
+                `${skin
+                    .listJoints()
+                    .map((joint) => joint.getName())
+                    .join(",")}|${skin.getInverseBindMatrices()?.getArray()?.join(",")}`
+        )
+        .join(";");
+
+const skinnedMeshNamesOf = (document: Document): Set<string> =>
+    new Set(
+        document
+            .getRoot()
+            .listNodes()
+            .filter((node) => node.getSkin() && node.getMesh())
+            .map((node) => node.getName())
+    );
 
 const triangleCountOf = (document: Document): number => {
     let triangles = 0;

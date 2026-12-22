@@ -72,7 +72,7 @@ export const TEXTURE_SLOTS: readonly ITextureSlot[] = [
 
 type TextureRole = (typeof TEXTURE_ROLE)[keyof typeof TEXTURE_ROLE];
 
-interface ITextureSlot {
+export interface ITextureSlot {
     owner?: "pbrMetallicRoughness";
     key: string;
     role: TextureRole;

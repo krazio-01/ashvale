@@ -5,11 +5,13 @@ import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { prune } from "@gltf-transform/functions";
 import { SCALE } from "@/constants/world";
 import { PIPELINE_CONFIG, formatMegabytes, isWithin } from "../pipeline";
-import { TEXTURE_SLOTS, createGltfIo } from "./AssetFormats";
+import { type ITextureSlot, TEXTURE_SLOTS, createGltfIo } from "./AssetFormats";
 import { ASSET_KINDS, type AssetKind } from "./manifest/AssetManifest";
 
 export interface ILodRule {
     minimumHeightMetres: number;
+    triangleShares?: readonly number[];
+    shadowErrorHeightShare?: number;
 }
 
 export interface IAssetCategoryOptions {
@@ -25,6 +27,7 @@ export interface IAssetCategoryOptions {
     kind?: AssetKind;
     unitScale?: number;
     keepSourceTextures?: boolean;
+    keptTextureRoles?: readonly string[];
     importsStagingFolders?: boolean;
 }
 
@@ -33,10 +36,6 @@ export class AssetCategory {
         ["image/png", "png"],
         ["image/jpeg", "jpg"],
     ]);
-
-    private static readonly STRIPPED_TEXTURE_SLOTS = TEXTURE_SLOTS.filter(
-        (slot) => !slot.keptOnImport
-    );
 
     readonly name: string;
     readonly budgetMegabytes: number;
@@ -51,6 +50,7 @@ export class AssetCategory {
     private readonly cookedOnlyTriangles: ReadonlyMap<string, number>;
     private readonly cookedOnlyFilePattern: RegExp | null;
     private readonly keepSourceTextures: boolean;
+    private readonly strippedTextureSlots: readonly ITextureSlot[];
     private readonly importsStagingFolders: boolean;
 
     constructor(options: IAssetCategoryOptions) {
@@ -70,6 +70,10 @@ export class AssetCategory {
         this.kind = options.kind ?? null;
         this.unitScale = options.unitScale ?? 1;
         this.keepSourceTextures = options.keepSourceTextures ?? false;
+        const keptTextureRoles = new Set(options.keptTextureRoles);
+        this.strippedTextureSlots = TEXTURE_SLOTS.filter(
+            (slot) => !slot.keptOnImport && !keptTextureRoles.has(slot.fileRole)
+        );
         this.importsStagingFolders = options.importsStagingFolders ?? false;
     }
 
@@ -219,7 +223,7 @@ export class AssetCategory {
 
     private stripNonColourTextures(document: Document): void {
         for (const material of document.getRoot().listMaterials())
-            for (const slot of AssetCategory.STRIPPED_TEXTURE_SLOTS) slot.clear(material);
+            for (const slot of this.strippedTextureSlots) slot.clear(material);
     }
 
     private assignTextureUris(document: Document, name: string): void {
