@@ -1049,8 +1049,7 @@ class BeatClipBaker:
             progress = (now - span.start) / (span.end - span.start)
             amount = FEELS[span.beat["feel"]](progress)
             raw.append(self.interpolate(span.origin, span.target, amount, span.beat.get("arc")))
-            travel_amount = progress if span.beat.get("travelLinear") else amount
-            travels.append(span.travel_from.lerp(span.travel_to, min(1.0, max(0.0, travel_amount))))
+            travels.append(span.travel_from.lerp(span.travel_to, min(1.0, max(0.0, amount))))
 
         holding = [in_hold(spans, index / OUTPUT_FPS) for index in range(frame_count)]
         release = [0.0] * frame_count

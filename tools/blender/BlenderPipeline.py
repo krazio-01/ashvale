@@ -68,7 +68,7 @@ class MocapRetargeter:
         if job.get("action"):
             source.animation_data_create()
             source.animation_data.action = take.action_named(job["action"], job["output"])
-        start, end, take_start = self.frame_range(job, source)
+        start, end, take_start = self.frame_range(job, source, take.fps)
         calibration_frame = int(job.get("calibrationFrame", take_start))
         scene = bpy.context.scene
         scene.frame_set(calibration_frame)
@@ -140,13 +140,15 @@ class MocapRetargeter:
         set_scene_fps(OUTPUT_FPS)
         return writer.action, frame_count, (start, take.fps * speed / OUTPUT_FPS)
 
-    def frame_range(self, job, source):
+    def frame_range(self, job, source, source_fps):
         start, end = job["frames"]
         take_start = start
         if source.animation_data and source.animation_data.action:
             take_start, take_end = (int(frame) for frame in source.animation_data.action.frame_range)
             if end <= start:
                 start, end = take_start, take_end
+        if job.get("seconds"):
+            start, end = (take_start + seconds * source_fps for seconds in job["seconds"])
         return start, end, take_start
 
     def source_facing_correction(self, job, source, source_of, body_names, start, end, calibration_frame):
