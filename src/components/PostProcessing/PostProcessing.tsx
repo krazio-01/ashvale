@@ -5,7 +5,7 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { Bloom, EffectComposer, SMAA, ToneMapping } from "@react-three/postprocessing";
 import { EffectPass, ToneMappingMode } from "postprocessing";
 import type { EffectComposer as PostEffectComposer } from "postprocessing";
-import { createColourEffects } from "@/world/postProcessing/PostProcessPasses";
+import { createColourEffects, createScreenEffects } from "@/world/postProcessing/PostProcessPasses";
 import { ShaderWarmer } from "@/world/ShaderWarmer";
 import { STYLE } from "@/constants/world";
 import { ANTI_ALIASING_MODES } from "@/constants/ui";
@@ -20,18 +20,22 @@ const PostProcessing = () => {
     const bloom = useGameStore((state) => state.settings.values.bloom);
     const antiAliasing = useGameStore((state) => state.settings.values.antiAliasing);
     const colour = useMemo(() => createColourEffects(), []);
+    const camera = useThree((state) => state.camera);
+    const screen = useMemo(() => createScreenEffects(camera), [camera]);
     const composer = useRef<PostEffectComposer>(null);
     const renderer = useThree((state) => state.gl);
 
     useEffect(
         () => () => {
-            for (const effect of Object.values(colour)) effect.dispose();
+            for (const effect of [...Object.values(colour), ...Object.values(screen)])
+                effect.dispose();
         },
-        [colour]
+        [colour, screen]
     );
 
     const effects = useMemo(() => {
         const list: ReactElement[] = [];
+        list.push(<primitive key="warp" object={screen.warp} dispose={null} />);
         if (bloom)
             list.push(
                 <Bloom
@@ -46,9 +50,10 @@ const PostProcessing = () => {
         list.push(<primitive key="grade" object={colour.grade} dispose={null} />);
         list.push(<ToneMapping key="tonemapping" mode={TONE_MAPPING_MODE} />);
         list.push(<primitive key="punch" object={colour.punch} dispose={null} />);
+        list.push(<primitive key="tint" object={screen.tint} dispose={null} />);
         if (ANTI_ALIASING_MODES[antiAliasing].smaa) list.push(<SMAA key="smaa" />);
         return list;
-    }, [bloom, antiAliasing, colour]);
+    }, [bloom, antiAliasing, colour, screen]);
 
     useEffect(() => {
         const effectPasses = (composer.current?.passes ?? []).filter(
@@ -75,14 +80,18 @@ const PostProcessing = () => {
         const warming = composer.current;
         if (!warming) return;
         const controller = new AbortController();
-        ShaderWarmer.warmRenders(renderer, () => warming.render(0), controller.signal).then(
-            () => setWarmEffects(effects),
-            (error: unknown) => {
-                if (!controller.signal.aborted) throw error;
-            }
-        );
+        screen.warp
+            .drawnDuring(() =>
+                ShaderWarmer.warmRenders(renderer, () => warming.render(0), controller.signal)
+            )
+            .then(
+                () => setWarmEffects(effects),
+                (error: unknown) => {
+                    if (!controller.signal.aborted) throw error;
+                }
+            );
         return () => controller.abort();
-    }, [effects, renderer]);
+    }, [effects, renderer, screen]);
 
     return (
         <EffectComposer

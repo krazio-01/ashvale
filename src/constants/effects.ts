@@ -1703,6 +1703,12 @@ export const PERCHED_EFFECTS: readonly AnchoredEffectId[] = ["birds"];
 
 export const CHASM_EFFECTS: readonly AnchoredEffectId[] = ["chasmMist"];
 
+export const SCREEN_FEEDBACK = {
+    blurTaps: 6,
+    maximumBlurShare: 0.04,
+    maximumAberrationShare: 0.012,
+};
+
 const HIT_FLASH_HOLD_SECONDS = HITSTOP.frames.light.defender * HITSTOP.frameSeconds;
 
 const HIT_FLASH_RELEASE_SECONDS = HITSTOP.frames.heavy.defender * HITSTOP.frameSeconds;
