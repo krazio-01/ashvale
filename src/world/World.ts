@@ -9,6 +9,7 @@ import { EventEmitter } from "@/events/EventEmitter";
 import type { GameEvents } from "@/events/EventEmitter";
 import { CombatRegistry } from "@/systems/combat/CombatRegistry";
 import { TimeDilation } from "@/systems/combat/TimeDilation";
+import { ScreenFeedback } from "@/systems/effects/ScreenFeedback";
 import { AttackCoordinator } from "@/systems/combat/AttackCoordinator";
 import { ProjectileSystem } from "@/systems/combat/ProjectileSystem";
 import { WorldEffects } from "@/systems/effects/Effects";
@@ -98,6 +99,10 @@ export class World {
     private readonly physicsWorld: PhysicsWorld;
     private readonly sceneRoot = new Group();
     private readonly timeDilation = new TimeDilation();
+    private readonly screenFeedback = new ScreenFeedback(
+        store.getState().hud.frame.screen,
+        this.timeDilation
+    );
     private readonly attackCoordinator = new AttackCoordinator();
     private readonly projectiles: ProjectileSystem;
     private readonly projectileRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
@@ -135,6 +140,7 @@ export class World {
             combatRegistry,
             events: session.events,
             timeDilation: this.timeDilation,
+            screenFeedback: this.screenFeedback,
             attackCoordinator: this.attackCoordinator,
             projectiles: this.projectiles,
             environment,
@@ -218,7 +224,10 @@ export class World {
                 entity.update?.(frameDelta, interpolationAlpha);
         }
         this.syncToCamera();
-        if (!this.isDisposed) this.session.worldEffects.update(frameDelta);
+        if (!this.isDisposed) {
+            this.session.worldEffects.update(frameDelta);
+            this.screenFeedback.update(realFrameDelta);
+        }
     }
 
     prime(): void {
@@ -245,6 +254,7 @@ export class World {
         this.cachedSnapshot = null;
         this.session.worldEffects.useSurfaces(null);
         this.session.worldEffects.clear();
+        this.screenFeedback.clear();
         this.projectiles.dispose();
 
         this.sceneRoot.clear();

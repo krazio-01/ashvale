@@ -1,5 +1,5 @@
 import type { Color, Mesh, Object3D, Vector3, Vector3Tuple } from "three";
-import type { EffectCueId, EffectId, PointEffectId } from "@/constants/effects";
+import type { EffectCueId, EffectId, PointEffectId, ScreenLayerId } from "@/constants/effects";
 import type { MaterialLibrary } from "@/world/assets/MaterialLibrary";
 import type { GroundSampler } from "@/world/ChapterGeometry";
 import type { MaterialOverride } from "@/systems/effects/Effects";
@@ -42,6 +42,29 @@ export interface ICueLayer {
     surfaces?: readonly SurfaceKind[];
     minimumStrength?: number;
     minimumScale?: number;
+}
+
+type ScreenChannel = "overlay" | "vignette" | "aberration" | "radialBlur" | "saturation";
+
+export interface IScreenEnvelope {
+    attackSeconds: number;
+    holdSeconds: number;
+    releaseSeconds: number;
+}
+
+type ScreenLayerDrive = { kind: "pulse"; envelope: IScreenEnvelope } | { kind: "slowMotion" };
+
+export interface IScreenLayerSpec {
+    channel: ScreenChannel;
+    amount: number;
+    drive: ScreenLayerDrive;
+    color?: number;
+    keepsWhenReduced?: boolean;
+}
+
+export interface ICueScreenLayer {
+    layer: ScreenLayerId;
+    scale?: number;
 }
 
 export interface IEffectCueSpec {

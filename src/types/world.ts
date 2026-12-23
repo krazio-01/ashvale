@@ -34,6 +34,7 @@ import type { ProjectileSystem } from "@/systems/combat/ProjectileSystem";
 import type { GameEvents } from "@/events/EventEmitter";
 import type { CombatRegistry } from "@/systems/combat/CombatRegistry";
 import type { TimeDilation } from "@/systems/combat/TimeDilation";
+import type { ScreenFeedback } from "@/systems/effects/ScreenFeedback";
 import type { LandMap } from "@/world/terrain/landMap/LandMap";
 import type { ColliderNeed } from "@/world/props/PropPlacement";
 import type { IGroundMaterials } from "@/world/terrain/TerrainMaterials";
@@ -63,6 +64,7 @@ export interface IWorldContext {
     readonly combatRegistry: CombatRegistry;
     readonly events: GameEvents;
     readonly timeDilation: TimeDilation;
+    readonly screenFeedback: ScreenFeedback;
     readonly attackCoordinator: AttackCoordinator;
     readonly projectiles: ProjectileSystem;
     readonly environment: IThemeEnvironment;

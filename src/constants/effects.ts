@@ -1,3 +1,4 @@
+import { HITSTOP } from "@/constants/combat";
 import { WIND, metresToUnits } from "@/constants/world";
 import type { Vector3, Vector3Tuple } from "three";
 import type { GameEventMap } from "@/events/EventEmitter";
@@ -11,6 +12,7 @@ import type {
     IDebrisBurstSpec,
     IGroundRingSpec,
     IParticleBurstSpec,
+    IScreenLayerSpec,
     CombatantRole,
     ParticleShape,
     SurfaceKind,
@@ -1701,6 +1703,62 @@ export const PERCHED_EFFECTS: readonly AnchoredEffectId[] = ["birds"];
 
 export const CHASM_EFFECTS: readonly AnchoredEffectId[] = ["chasmMist"];
 
+const HIT_FLASH_HOLD_SECONDS = HITSTOP.frames.light.defender * HITSTOP.frameSeconds;
+
+const HIT_FLASH_RELEASE_SECONDS = HITSTOP.frames.heavy.defender * HITSTOP.frameSeconds;
+
+export const SCREEN_LAYERS = {
+    hitFlash: {
+        channel: "overlay",
+        color: 0xffc27a,
+        amount: 0.03,
+        drive: {
+            kind: "pulse",
+            envelope: {
+                attackSeconds: 0,
+                holdSeconds: HIT_FLASH_HOLD_SECONDS,
+                releaseSeconds: HIT_FLASH_RELEASE_SECONDS,
+            },
+        },
+    },
+    impactBlur: {
+        channel: "radialBlur",
+        amount: 0.6,
+        drive: {
+            kind: "pulse",
+            envelope: {
+                attackSeconds: 0,
+                holdSeconds: HIT_FLASH_HOLD_SECONDS,
+                releaseSeconds: HIT_FLASH_RELEASE_SECONDS,
+            },
+        },
+    },
+    impactAberration: {
+        channel: "aberration",
+        amount: 1,
+        drive: {
+            kind: "pulse",
+            envelope: {
+                attackSeconds: 0,
+                holdSeconds: 0,
+                releaseSeconds: HIT_FLASH_RELEASE_SECONDS,
+            },
+        },
+    },
+    slowMotionDesaturation: {
+        channel: "saturation",
+        amount: -0.18,
+        drive: { kind: "slowMotion" },
+        keepsWhenReduced: true,
+    },
+    slowMotionVignette: {
+        channel: "vignette",
+        amount: 0.5,
+        drive: { kind: "slowMotion" },
+        keepsWhenReduced: true,
+    },
+} satisfies Record<string, IScreenLayerSpec>;
+
 type MomentEventName = {
     [Name in keyof GameEventMap]: GameEventMap[Name] extends { point: Vector3 } ? Name : never;
 }[keyof GameEventMap];
@@ -1708,6 +1766,8 @@ type MomentEventName = {
 export type EffectCueId = keyof typeof EFFECT_CUES;
 
 export type EffectId = keyof typeof EFFECTS;
+
+export type ScreenLayerId = keyof typeof SCREEN_LAYERS;
 
 export type EffectIdOfKind<Kind extends EffectSpec["kind"]> = {
     [Id in EffectId]: (typeof EFFECTS)[Id]["kind"] extends Kind ? Id : never;
