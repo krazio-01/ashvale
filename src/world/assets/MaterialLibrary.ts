@@ -1,7 +1,7 @@
 import {
     CANOPY_TINT_UNIFORMS,
     FADE_TRANSITION,
-    OBJECT_FADE_TRANSITION,
+    OBJECT_FADE_LOOKS,
     OBJECT_FADE_UNIFORM,
     SHARED_MATERIAL_PATCHES,
     STYLED_BASE,
@@ -22,7 +22,14 @@ import {
 } from "@/constants/world";
 import { GROUND_COVER, TRANSITION } from "@/constants/placement";
 import { ERRORS } from "@/constants/strings";
-import type { IShaderPatch, IUnlitMaterialSpec, SharedMaterial, MaterialRole } from "@/types/world";
+import type {
+    IEmissiveLift,
+    IShaderPatch,
+    IUnlitMaterialSpec,
+    SharedMaterial,
+    MaterialRole,
+} from "@/types/world";
+import type { ObjectFadeLook } from "@/types/effects";
 import type { ISkyGradient, IThemeEnvironment } from "@/types/themes";
 import { oklabOf } from "@/lib/color";
 import { FULL_TURN, clamp, focalPixelsOf, hashString } from "@/lib/helpers";
@@ -107,12 +114,17 @@ interface IGeometrySurface {
 
 type VariantCopyKind = "plainMesh" | "fade";
 
+interface IObjectFade {
+    readonly look: ObjectFadeLook;
+    readonly amount: IUniform<number>;
+}
+
 interface IStyleOptions {
     role?: MaterialRole;
     sharedMaterial?: SharedMaterial | null;
     hasTreeOrigin?: boolean;
     fade?: boolean;
-    objectFade?: IUniform<number>;
+    objectFade?: IObjectFade;
     patches?: readonly IShaderPatch[];
 }
 
@@ -354,22 +366,21 @@ export class MaterialLibrary {
         this.styleArguments.set(material, [programKey, options]);
         if (sharedMaterial) material.userData.sharedMaterial = sharedMaterial;
         const readsTreeOrigin = hasTreeOrigin && usesTreeOrigin(role);
-        const hasObjectFade = objectFade !== undefined;
-        const variantKey = `${role}|${sharedMaterial ?? "plain"}|${readsTreeOrigin}|${fade}|${hasObjectFade}`;
+        const variantKey = `${role}|${sharedMaterial ?? "plain"}|${readsTreeOrigin}|${fade}|${objectFade?.look ?? "solid"}`;
         const variantPatches = this.patchesForVariant(
             variantKey,
             role,
             sharedMaterial,
             readsTreeOrigin,
             fade,
-            hasObjectFade
+            objectFade?.look
         );
         const hasCustomPatches = patches.length > 0;
         this.patchOnCompile(
             material,
             hasCustomPatches ? variantPatches.concat(patches) : variantPatches,
             hasCustomPatches ? undefined : variantKey,
-            objectFade && { [OBJECT_FADE_UNIFORM]: objectFade }
+            objectFade && { [OBJECT_FADE_UNIFORM]: objectFade.amount }
         );
         const patchKey = !hasCustomPatches
             ? EMPTY_PATCH_KEY
@@ -387,7 +398,7 @@ export class MaterialLibrary {
         sharedMaterial: SharedMaterial | null,
         readsTreeOrigin: boolean,
         fades: boolean,
-        hasObjectFade: boolean
+        fadeLook: ObjectFadeLook | undefined
     ): readonly IShaderPatch[] {
         const cached = this.stylePatchesByVariant.get(key);
         if (cached) return cached;
@@ -397,7 +408,7 @@ export class MaterialLibrary {
         patches.push(...ROLE_FEATURE_PATCHES[role]);
         if (sharedMaterial) patches.push(SHARED_MATERIAL_PATCHES[sharedMaterial]);
         if (fades) patches.push(FADE_TRANSITION);
-        if (hasObjectFade) patches.push(OBJECT_FADE_TRANSITION);
+        if (fadeLook) patches.push(OBJECT_FADE_LOOKS[fadeLook]);
         this.stylePatchesByVariant.set(key, patches);
         return patches;
     }
@@ -510,15 +521,35 @@ export class MaterialLibrary {
         return this.variantCopiesOf("fade", material);
     }
 
-    createObjectFadeCopy(material: Material | Material[], objectFade: IUniform<number>): Material {
+    createObjectFadeCopy(material: Material | Material[], objectFade: IObjectFade): Material {
+        return this.styledCopyOf(material, (options) => ({ ...options, objectFade }));
+    }
+
+    createEmissiveCopy(
+        material: Material | Material[],
+        { color, intensity }: IEmissiveLift
+    ): Material {
+        const copy = this.styledCopyOf(material, (options) => options);
+        if (!(copy instanceof MeshStandardMaterial))
+            throw new Error(ERRORS.materialCopyUnsupported(copy.type));
+
+        copy.emissive.set(color);
+        copy.emissiveIntensity = intensity;
+        return copy;
+    }
+
+    private styledCopyOf(
+        material: Material | Material[],
+        optionsOf: (options: IStyleOptions) => IStyleOptions
+    ): Material {
         if (Array.isArray(material))
-            throw new Error(ERRORS.objectFadeUnsupported("material array"));
+            throw new Error(ERRORS.materialCopyUnsupported("material array"));
 
         const styleArguments = this.styleArguments.get(material);
-        if (!styleArguments) throw new Error(ERRORS.objectFadeUnsupported(material.type));
+        if (!styleArguments) throw new Error(ERRORS.materialCopyUnsupported(material.type));
 
         const [programKey, options] = styleArguments;
-        return this.style(material.clone(), programKey, { ...options, objectFade });
+        return this.style(material.clone(), programKey, optionsOf(options));
     }
 
     track(material: Material): void {

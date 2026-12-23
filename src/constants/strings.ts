@@ -303,8 +303,8 @@ export const ERRORS = {
     reserveLaneRadius: "reserveLane radius must be greater than zero",
     animationFrameOutsideLoop: "useAnimationFrame must be used inside AnimationFrameLoop",
     assetNotLoaded: (kind: string, path: string) => `${kind} not loaded: ${path}`,
-    objectFadeUnsupported: (materialKind: string) =>
-        `object fade needs one styled material per mesh, got ${materialKind}`,
+    materialCopyUnsupported: (materialKind: string) =>
+        `a styled material copy needs one styled standard material per mesh, got ${materialKind}`,
     shaderHookMissing: (chunk: string) =>
         `three shader chunk changed, style hook missing in ${chunk}`,
     shaderHookConflict: (chunk: string) => `two shader patches replace ${chunk}`,

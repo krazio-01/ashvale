@@ -49,6 +49,11 @@ export interface IWorldEntity {
     dispose(): void;
 }
 
+export interface IEmissiveLift {
+    color: ColorRepresentation;
+    intensity: number;
+}
+
 export interface IUnlitMaterialSpec {
     color: ColorRepresentation;
     opacity?: number;

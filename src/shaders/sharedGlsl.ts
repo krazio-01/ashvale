@@ -1,5 +1,6 @@
 import { ATMOSPHERE, STYLE, WIND, metresToUnits } from "@/constants/world";
 import { CAMERA, CLEAR_VIEW_DISTANCE } from "@/constants/player";
+import { Color } from "three";
 import type { Matrix3 } from "three";
 import { OKLAB_MATRICES } from "@/lib/color";
 
@@ -296,6 +297,14 @@ export function glslFloat(value: number): string {
     return Number.isInteger(value) ? `${value}.0` : `${value}`;
 }
 
+export function glslFloats(values: readonly number[]): string {
+    return values.map(glslFloat).join(", ");
+}
+
+export function glslColor(hex: string): string {
+    return `vec3( ${glslFloats(new Color(hex).toArray())} )`;
+}
+
 function glslMat3(matrix: Matrix3): string {
-    return `mat3(${matrix.elements.map(glslFloat).join(", ")})`;
+    return `mat3(${glslFloats(matrix.elements)})`;
 }

@@ -38,6 +38,16 @@ export const DUST_GRAIN = {
     cameraPush: 0.6,
 };
 
+export const BURN = {
+    patchMetres: [0.34, 0.09],
+    heightShear: [0.7, -0.45],
+    charShare: 0.4,
+    emberShare: 0.07,
+    charColor: "#0b0908",
+    emberColor: "#ff5a0a",
+    emberGain: 1.5,
+};
+
 const GRASS_LIFT_METRES = 0.3;
 
 const GUST_VELOCITY: Vector3Tuple = [
@@ -217,7 +227,7 @@ const BEACON_SMOKE = {
 } satisfies Omit<IContinuousSpec, "colors">;
 
 export const EFFECTS = {
-    hitFlash: { kind: "materialFlash", color: 0xffffff, seconds: 0.12 },
+    hitFlash: { kind: "materialFlash", color: 0xffe9cc, intensity: 0.5, seconds: 0.09 },
     landPress: {
         kind: "grassPress",
         radiusMetres: 1,

@@ -305,25 +305,26 @@ abstract class ShaderPointEffect extends PointEffect<ShaderMaterial> {
 }
 
 class MaterialFlash extends Effect {
-    private readonly material: Material;
+    private readonly copies: Material[];
     private remainingSeconds = 0;
     private isShowing = false;
 
     constructor(
         private readonly override: MaterialOverride,
         private readonly spec: IMaterialFlashSpec,
-        materialLibrary: MaterialLibrary
+        private readonly materialLibrary: MaterialLibrary,
+        meshes: readonly Mesh[]
     ) {
         super();
-        this.material = materialLibrary.getUnlitMaterial({ color: spec.color });
-        override.reserve(this.material);
+        this.copies = meshes.map((mesh) => materialLibrary.createEmissiveCopy(mesh.material, spec));
+        override.reserve(this.copies);
     }
 
     play(): void {
         this.remainingSeconds = this.spec.seconds;
         if (this.isShowing) return;
 
-        this.override.apply(this.material);
+        this.override.apply(this.copies);
         this.isShowing = true;
     }
 
@@ -341,12 +342,13 @@ class MaterialFlash extends Effect {
 
     dispose(): void {
         this.clear();
+        for (const copy of this.copies) this.materialLibrary.release(copy);
     }
 
     private release(): void {
         if (!this.isShowing) return;
 
-        this.override.release(this.material);
+        this.override.release(this.copies);
         this.isShowing = false;
     }
 }
@@ -939,7 +941,12 @@ export class EffectSet {
     ): Effect {
         switch (spec.kind) {
             case "materialFlash":
-                return new MaterialFlash(override, spec, target.materialLibrary);
+                return new MaterialFlash(
+                    override,
+                    spec,
+                    target.materialLibrary,
+                    target.meshes ?? []
+                );
             case "particleBurst":
                 return new ParticleBurst(spec, target.materialLibrary.styleUniforms);
             case "groundRing":

@@ -4,6 +4,7 @@ import type { MaterialLibrary } from "@/world/assets/MaterialLibrary";
 import type { GroundSampler } from "@/world/ChapterGeometry";
 import type { MaterialOverride } from "@/systems/effects/Effects";
 import type { AttackWarningDanger, Team } from "@/types/combat";
+import type { IEmissiveLift } from "@/types/world";
 
 export type SurfaceKind = "meadow" | "path" | "stone" | "water";
 
@@ -80,11 +81,12 @@ export interface IMoveCue {
     strength?: number;
 }
 
-export interface IMaterialFlashSpec {
+export interface IMaterialFlashSpec extends IEmissiveLift {
     kind: "materialFlash";
-    color: number;
     seconds: number;
 }
+
+export type ObjectFadeLook = "dither" | "burn";
 
 export interface IPointLook {
     capacity: number;

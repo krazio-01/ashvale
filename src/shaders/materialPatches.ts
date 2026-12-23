@@ -1,10 +1,12 @@
 import { ShaderChunk } from "three";
-import { LIGHT, SHADOW_BOX_SCALE, STYLE } from "@/constants/world";
+import { LIGHT, SHADOW_BOX_SCALE, STYLE, metresToUnits } from "@/constants/world";
+import { BURN } from "@/constants/effects";
 import { STAND_IN, TRANSITION } from "@/constants/placement";
 import { ERRORS } from "@/constants/strings";
 import { FULL_TURN } from "@/lib/helpers";
 import type { CanopyRole, IShaderPatch, SharedMaterial, MaterialRole } from "@/types/world";
-import { SHARED_GLSL, glslFloat } from "@/shaders/sharedGlsl";
+import type { ObjectFadeLook } from "@/types/effects";
+import { SHARED_GLSL, glslColor, glslFloat, glslFloats } from "@/shaders/sharedGlsl";
 
 const CARD_BLENDED_FETCH_ON = "#undef texture2D\n#define texture2D cardBlendedFetch";
 const CARD_BLENDED_FETCH_OFF = "#undef texture2D\n#define texture2D texture";
@@ -185,12 +187,28 @@ ${GRADIENT_DITHER_GLSL}`,
 
 export const OBJECT_FADE_UNIFORM = "objectFade";
 
-export const OBJECT_FADE_TRANSITION: IShaderPatch = {
-    fragment: {
-        after: {
-            common: `uniform float ${OBJECT_FADE_UNIFORM};
+export const OBJECT_FADE_LOOKS: Record<ObjectFadeLook, IShaderPatch> = {
+    dither: {
+        fragment: {
+            after: {
+                common: `uniform float ${OBJECT_FADE_UNIFORM};
 ${GRADIENT_DITHER_GLSL}`,
-            alphatest_fragment: `if ( gradientDither( gl_FragCoord.xy ) >= ${OBJECT_FADE_UNIFORM} ) discard;`,
+                alphatest_fragment: `if ( gradientDither( gl_FragCoord.xy ) >= ${OBJECT_FADE_UNIFORM} ) discard;`,
+            },
+        },
+    },
+    burn: {
+        fragment: {
+            after: {
+                common: `uniform float ${OBJECT_FADE_UNIFORM};`,
+                alphatest_fragment: `vec2 burnPoint = vStyleWorldPosition.xz + vStyleWorldPosition.y * vec2( ${glslFloats(BURN.heightShear)} );
+float burnPatch = smoothstep( 0.0, 1.0, layeredNoise( burnPoint, vec2( ${glslFloats(BURN.patchMetres.map(metresToUnits))} ), vec2( 0.0 ) ) );
+float unburnt = burnPatch + ${glslFloat(BURN.charShare)} - ( 1.0 - ${OBJECT_FADE_UNIFORM} ) * ${glslFloat(1 + BURN.charShare)};
+if ( unburnt <= 0.0 ) discard;
+diffuseColor.rgb = mix( ${glslColor(BURN.charColor)}, diffuseColor.rgb, smoothstep( 0.0, ${glslFloat(BURN.charShare)}, unburnt ) );`,
+                emissivemap_fragment: `float emberGlow = 1.0 - smoothstep( 0.0, ${glslFloat(BURN.emberShare)}, unburnt );
+totalEmissiveRadiance = totalEmissiveRadiance * smoothstep( 0.0, ${glslFloat(BURN.charShare)}, unburnt ) + ${glslColor(BURN.emberColor)} * ( ${glslFloat(BURN.emberGain)} * emberGlow * emberGlow );`,
+            },
         },
     },
 };

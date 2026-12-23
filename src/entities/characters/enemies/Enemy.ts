@@ -74,7 +74,10 @@ class DrawFade {
     ) {
         this.layers = parts.map(({ materialOverride, meshes }) => {
             const copies = meshes.map((mesh) =>
-                materialLibrary.createObjectFadeCopy(mesh.material, this.fade)
+                materialLibrary.createObjectFadeCopy(mesh.material, {
+                    look: "dither",
+                    amount: this.fade,
+                })
             );
             materialOverride.reserve(copies);
             return { materialOverride, copies };
