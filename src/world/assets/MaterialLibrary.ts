@@ -126,6 +126,7 @@ interface IStyleOptions {
     fade?: boolean;
     objectFade?: IObjectFade;
     patches?: readonly IShaderPatch[];
+    uniforms?: Readonly<Record<string, IUniform>>;
 }
 
 type CompiledStagePatches = readonly (readonly [chunk: string, include: string, code: string])[];
@@ -362,6 +363,7 @@ export class MaterialLibrary {
             fade = false,
             objectFade,
             patches = NO_CUSTOM_PATCHES,
+            uniforms,
         } = options;
         this.styleArguments.set(material, [programKey, options]);
         if (sharedMaterial) material.userData.sharedMaterial = sharedMaterial;
@@ -380,7 +382,7 @@ export class MaterialLibrary {
             material,
             hasCustomPatches ? variantPatches.concat(patches) : variantPatches,
             hasCustomPatches ? undefined : variantKey,
-            objectFade && { [OBJECT_FADE_UNIFORM]: objectFade.amount }
+            objectFade ? { ...uniforms, [OBJECT_FADE_UNIFORM]: objectFade.amount } : uniforms
         );
         const patchKey = !hasCustomPatches
             ? EMPTY_PATCH_KEY
@@ -417,7 +419,7 @@ export class MaterialLibrary {
         material: Material,
         patches: readonly IShaderPatch[],
         patchSetKey?: string,
-        ownUniforms?: Record<string, IUniform>
+        ownUniforms?: Readonly<Record<string, IUniform>>
     ): void {
         let cachedPatches: ICompiledShaderPatches | undefined;
         material.onBeforeCompile = (shader) => {
@@ -523,6 +525,18 @@ export class MaterialLibrary {
 
     createObjectFadeCopy(material: Material | Material[], objectFade: IObjectFade): Material {
         return this.styledCopyOf(material, (options) => ({ ...options, objectFade }));
+    }
+
+    createPatchedCopy(
+        material: Material | Material[],
+        patch: IShaderPatch,
+        uniforms: Readonly<Record<string, IUniform>>
+    ): Material {
+        return this.styledCopyOf(material, (options) => ({
+            ...options,
+            patches: [...(options.patches ?? NO_CUSTOM_PATCHES), patch],
+            uniforms: { ...options.uniforms, ...uniforms },
+        }));
     }
 
     createEmissiveCopy(
