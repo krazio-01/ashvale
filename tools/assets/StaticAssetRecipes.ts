@@ -5,7 +5,7 @@ import type {
     ICharacterRecipe,
     ISculptRecipe,
     IScanRecipe,
-    IImportedRecipe,
+    IWeaponRecipe,
 } from "./manifest/AssetManifest";
 
 export const ALL_MESHES = "*";
@@ -107,6 +107,47 @@ export const CHARACTER_RECIPES: readonly ICharacterRecipe[] = [
                 calf_r: [-0.1418, 0.0724, 0.4887],
                 foot_r: [-0.1751, 0.1628, 0.0745],
                 ball_r: [-0.2028, 0.0257, 0.0148],
+            },
+        },
+    },
+    {
+        name: "Shieldbearer",
+        role: "enemy",
+        source: "Charaters/models/enemies/shieldbearer/shieldbearer_texture.glb",
+        skeleton: "ual",
+        fit: { facingYawDegrees: -90, heightMetres: SCALE.humanHeightMetres },
+        glow: true,
+        references: {
+            riggedModel: "Charaters/models/enemies/shieldbearer/shieldbearer_rig.glb",
+            segmentedModel: "Charaters/models/enemies/shieldbearer/shieldbearer_segment.glb",
+            jointsFromRiggedModel: HUMANOID_ARM_JOINTS,
+        },
+        joints: {
+            sourceSha256: "fb8a4b5b3859f9d8948dfb60039e44869742b6caeaa5ec114af17c6d5a349939",
+            positions: {
+                pelvis: [0.0048, 0.1396, 0.8658],
+                spine_01: [0.0061, 0.1295, 0.996],
+                spine_02: [0.0068, 0.1292, 1.1158],
+                spine_03: [0.0067, 0.1392, 1.2533],
+                neck_01: [0.0056, 0.1668, 1.4215],
+                Head: [0.0046, 0.1855, 1.5004],
+                head_top: [0.0009, 0.1096, 1.7509],
+                upperarm_l: [0.2296, 0.1744, 1.3943],
+                lowerarm_l: [0.3617, 0.1883, 1.1648],
+                hand_l: [0.4656, 0.0971, 0.9923],
+                middle_01_l: [0.5106, 0.0543, 0.9056],
+                upperarm_r: [-0.2154, 0.1744, 1.3943],
+                lowerarm_r: [-0.3475, 0.1883, 1.1648],
+                hand_r: [-0.4608, 0.0924, 0.9952],
+                middle_01_r: [-0.502, 0.0535, 0.9051],
+                thigh_l: [0.0914, 0.1396, 0.8808],
+                calf_l: [0.162, 0.1326, 0.4881],
+                foot_l: [0.196, 0.2376, 0.0744],
+                ball_l: [0.263, 0.0509, 0.0148],
+                thigh_r: [-0.0819, 0.1396, 0.8808],
+                calf_r: [-0.1468, 0.1215, 0.4874],
+                foot_r: [-0.1551, 0.2339, 0.0744],
+                ball_r: [-0.2387, 0.0501, 0.0148],
             },
         },
     },
@@ -544,13 +585,30 @@ export const SCAN_RECIPES: readonly IScanRecipe[] = [
     },
 ];
 
-export const WEAPON_RECIPES: readonly IImportedRecipe[] = [
+export const WEAPON_RECIPES: readonly IWeaponRecipe[] = [
     {
         name: "Sword",
         source: "weapons/model/sword_texture.glb",
         objects: ALL_MESHES,
         facingYawDegrees: 0,
         triangles: 15_000,
+        textureSize: 1024,
+    },
+    {
+        name: "Mace",
+        source: "weapons/model/enemies/weapon2a_texture.glb",
+        objects: ALL_MESHES,
+        facingYawDegrees: 0,
+        isTopHeavy: true,
+        triangles: 6_000,
+        textureSize: 1024,
+    },
+    {
+        name: "TowerShield",
+        source: "weapons/model/enemies/weapon2b_texture.glb",
+        objects: ALL_MESHES,
+        facingYawDegrees: 160,
+        triangles: 5_000,
         textureSize: 1024,
     },
 ];

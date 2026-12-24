@@ -124,6 +124,10 @@ export interface IImportedRecipe {
     patches?: readonly ISourcePatch[];
 }
 
+export interface IWeaponRecipe extends IImportedRecipe {
+    isTopHeavy?: true;
+}
+
 export interface ISculptRecipe extends IImportedRecipe {
     themes: readonly ThemeId[];
     heightMetres: number;
@@ -160,6 +164,7 @@ export interface IResolvedImportedRecipe extends StaticRecipe {
 
 interface IResolvedWeaponRecipe extends IResolvedImportedRecipe {
     kind: "weapon";
+    isTopHeavy: boolean;
     heightMetres: null;
 }
 
@@ -842,9 +847,10 @@ class WeaponKind extends ImportedKind<IResolvedWeaponRecipe> {
         return WEAPON_RECIPES.map(WeaponKind.resolveWeapon);
     }
 
-    private static resolveWeapon(recipe: IImportedRecipe): IResolvedWeaponRecipe {
+    private static resolveWeapon(recipe: IWeaponRecipe): IResolvedWeaponRecipe {
         return {
             kind: "weapon",
+            isTopHeavy: recipe.isTopHeavy === true,
             ...ImportedKind.resolveImported(recipe, {
                 heightMetres: null,
                 bakes: false,

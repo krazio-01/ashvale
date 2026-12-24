@@ -995,15 +995,17 @@ class PhysicsStage(BuildStage):
         claimed = (mesh["props"] > 0) | (labels > 0)
         if body.get("clothSeed"):
             seed_reach = settings.length(prepare.clothSeedReach)
-            distance = np.linalg.norm(mesh["positions"] - np.array(body["clothSeed"]), axis=1)
-            distance[(mesh["thickness"] >= settings.length(prepare.thinTo)) | claimed] = np.inf
-            seeded = int(np.argmin(distance))
-            if distance[seeded] > seed_reach:
+            corners = mesh["faces"]
+            is_free_cloth = (mesh["thickness"] < settings.length(prepare.thinTo)) & ~claimed
+            distance = np.linalg.norm(mesh["positions"][corners].mean(axis=1) - np.array(body["clothSeed"]), axis=1)
+            distance[~is_free_cloth[corners].all(axis=1)] = np.inf
+            nearest = int(np.argmin(distance))
+            if distance[nearest] > seed_reach:
                 raise ValueError(
                     f"physics body {body['name']}: no thin cloth lies within {seed_reach} m of clothSeed "
                     f"{body['clothSeed']}"
                 )
-            mask = (mesh["island"] == mesh["island"][seeded]) & ~claimed
+            mask = (mesh["island"] == mesh["island"][corners[nearest, 0]]) & ~claimed
         else:
             mask = (mesh["garment_low"] == mesh["garment_names"].index(body["name"]) + 1) & ~claimed
         if mask.sum() < physics.minBodyVertices:
@@ -2125,6 +2127,16 @@ class SkinnedExportStage(BuildStage):
         return upper + fence * (upper - lower)
 
     @staticmethod
+    def hue_degrees(colour, value, chroma):
+        red, green, blue = colour[..., 0], colour[..., 1], colour[..., 2]
+        sixths = np.where(
+            value == red,
+            (green - blue) / chroma,
+            np.where(value == green, (blue - red) / chroma + 2.0, (red - green) / chroma + 4.0),
+        )
+        return (sixths * 60.0) % 360.0
+
+    @staticmethod
     def grown(mask, steps, allowed):
         for _ in range(steps):
             padded = np.pad(mask, 1)
@@ -2140,19 +2152,24 @@ class SkinnedExportStage(BuildStage):
         colour = pixels[..., :3]
         tiny = np.finfo(np.float32).tiny
         value = colour.max(axis=2)
-        saturation = np.where(value > 0, (value - colour.min(axis=2)) / np.maximum(value, tiny), 0.0)
+        chroma = value - colour.min(axis=2)
+        saturation = np.where(value > 0, chroma / np.maximum(value, tiny), 0.0)
+        hue = cls.hue_degrees(colour, value, np.maximum(chroma, tiny))
+        is_hot = (hue >= tuning.fromHue) & (hue <= tuning.toHue)
 
         value_quartiles = np.percentile(value, (25, 75))
         saturation_quartiles = np.percentile(saturation, (25, 75))
 
         def beyond(fence):
-            return (value > cls.outlier_fence(value_quartiles, fence)) & (
-                saturation > cls.outlier_fence(saturation_quartiles, fence)
+            return (
+                is_hot
+                & (value > cls.outlier_fence(value_quartiles, fence))
+                & (saturation > cls.outlier_fence(saturation_quartiles, fence))
             )
 
         seeds, allowed = beyond(tuning.seedFence), beyond(tuning.growFence)
         if not seeds.any():
-            raise ValueError("glow is on but no albedo pixel is a brightness and saturation outlier")
+            raise ValueError("glow is on but no albedo pixel of a hot hue is a brightness and saturation outlier")
         glow = cls.grown(seeds, tuning.growSteps, allowed)
         pixels[..., :3] = np.where(glow[..., None], colour / np.maximum(value, tiny)[..., None], 0.0)
         pixels[..., 3] = 1.0

@@ -144,7 +144,7 @@ class AlignStage(BuildStage):
     def run(self, config, work):
         bpy.ops.wm.open_mainfile(filepath=str(work / WorkFiles.HI_BLEND))
         high = bpy.data.objects["hi"]
-        self.align_to_length_axis(high)
+        self.align_to_length_axis(high, config["isTopHeavy"])
         save_blend(work / WorkFiles.HI_BLEND)
         print(f"STAGE align length={np.ptp(mesh_positions(high.data)[:, 2]):.4f}")
 
@@ -156,13 +156,14 @@ class AlignStage(BuildStage):
         return ConvexHull(across[selected]).volume
 
     @classmethod
-    def align_to_length_axis(cls, target):
+    def align_to_length_axis(cls, target, is_top_heavy):
         positions = mesh_positions(target.data)
         centred = positions - positions.mean(axis=0)
         axes = principal_axes(positions)
         along = centred @ axes[0]
         across = centred @ axes[1:].T
-        tip_sign = 1.0 if cls.end_slice_area(along, across, True) < cls.end_slice_area(along, across, False) else -1.0
+        is_thin_at_top = cls.end_slice_area(along, across, True) < cls.end_slice_area(along, across, False)
+        tip_sign = 1.0 if is_thin_at_top != is_top_heavy else -1.0
         rotation = Vector(normalised(axes[0] * tip_sign)).rotation_difference(Vector((0.0, 0.0, 1.0)))
         target.data.transform(rotation.to_matrix().to_4x4())
         aligned = mesh_positions(target.data)

@@ -157,7 +157,7 @@ const SKINNING_TUNING = {
         drivenBlend: 0.001,
     },
     preview: { boneTubeRadius: 0.007 },
-    glow: { seedFence: 1.5, growFence: 0.5, growSteps: 3 },
+    glow: { seedFence: 1.5, growFence: 0.5, growSteps: 3, fromHue: 10, toHue: 60 },
     detection: {
         minClothArea: 0.1,
         minClothFaces: 40,
@@ -269,6 +269,11 @@ const TUNING_RULES: readonly ITuningRule[] = [
         paths: ["glow.seedFence", "glow.growFence"],
         isValid: (value) => value >= 0,
         requirement: () => "must be at least 0",
+    },
+    {
+        paths: ["glow.fromHue", "glow.toHue"],
+        isValid: (value) => value >= 0 && value <= 360,
+        requirement: () => "must be a hue between 0 and 360 degrees",
     },
     {
         paths: ["detection.minClothFaces"],
