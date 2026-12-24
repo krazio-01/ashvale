@@ -1,0 +1,154 @@
+{
+  "asset": {
+    "generator": "glTF-Transform v4.5.0",
+    "version": "2.0"
+  },
+  "accessors": [
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 6877,
+      "max": [
+        0.2645132839679718,
+        0.981920599937439,
+        0.09093189239501953
+      ],
+      "min": [
+        -0.26718103885650635,
+        -0.000025822737370617688,
+        -0.10239526629447937
+      ],
+      "bufferView": 0,
+      "byteOffset": 0
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 6877,
+      "bufferView": 0,
+      "byteOffset": 12
+    },
+    {
+      "type": "VEC2",
+      "componentType": 5126,
+      "count": 6877,
+      "bufferView": 0,
+      "byteOffset": 24
+    },
+    {
+      "type": "SCALAR",
+      "componentType": 5123,
+      "count": 14964,
+      "bufferView": 1,
+      "byteOffset": 0
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 220064,
+      "byteStride": 32,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 220064,
+      "byteLength": 29928,
+      "target": 34963
+    }
+  ],
+  "samplers": [
+    {
+      "magFilter": 9729,
+      "minFilter": 9987,
+      "wrapS": 10497,
+      "wrapT": 10497
+    }
+  ],
+  "textures": [
+    {
+      "source": 1,
+      "sampler": 0
+    },
+    {
+      "source": 0,
+      "sampler": 0
+    },
+    {
+      "source": 2,
+      "sampler": 0
+    }
+  ],
+  "images": [
+    {
+      "name": "NormalGL_9df80431-e0f7-48e7-b31b-a32753eb9ad1",
+      "mimeType": "image/png",
+      "uri": "TowerShield_normal.png"
+    },
+    {
+      "name": "Color_9df80431-e0f7-48e7-b31b-a32753eb9ad1",
+      "mimeType": "image/jpeg",
+      "uri": "TowerShield_baseColor.jpg"
+    },
+    {
+      "name": "ORM_9df80431-e0f7-48e7-b31b-a32753eb9ad1",
+      "mimeType": "image/jpeg",
+      "uri": "TowerShield_orm.jpg"
+    }
+  ],
+  "buffers": [
+    {
+      "uri": "TowerShield.bin",
+      "byteLength": 249992
+    }
+  ],
+  "materials": [
+    {
+      "name": "tripo_material_9df80431-e0f7-48e7-b31b-a32753eb9ad1",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "metallicRoughnessTexture": {
+          "index": 2
+        }
+      },
+      "normalTexture": {
+        "index": 1
+      }
+    }
+  ],
+  "meshes": [
+    {
+      "name": "lo",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1,
+            "TEXCOORD_0": 2
+          },
+          "mode": 4,
+          "material": 0,
+          "indices": 3
+        }
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "lo",
+      "mesh": 0
+    }
+  ],
+  "scenes": [
+    {
+      "name": "Scene",
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "scene": 0
+}
