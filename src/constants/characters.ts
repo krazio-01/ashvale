@@ -53,7 +53,7 @@ const SIDE_SUFFIXES = { left: "l", right: "r" } as const;
 
 const SIDE_LIST = Object.values(SIDE_SUFFIXES);
 
-const FINGERS = ["index", "middle", "ring", "pinky", "thumb"] as const;
+export const FINGERS = ["index", "middle", "ring", "pinky", "thumb"] as const;
 
 const TORSO_CHAIN_UP = ["spine_03", "spine_02", "spine_01", "pelvis"] as const;
 
