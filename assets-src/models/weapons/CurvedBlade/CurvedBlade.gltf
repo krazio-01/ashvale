@@ -7,16 +7,16 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 7153,
+      "count": 7127,
       "max": [
-        0.057478610426187515,
-        0.9821333289146423,
-        0.06407025456428528
+        0.05759605020284653,
+        0.9817317128181458,
+        0.06426399946212769
       ],
       "min": [
-        -0.05792064964771271,
-        0.00001487217377871275,
-        -0.051258210092782974
+        -0.05790022760629654,
+        0.0000020127677089476492,
+        -0.05110984295606613
       ],
       "bufferView": 0,
       "byteOffset": 0
@@ -24,21 +24,21 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 7153,
+      "count": 7127,
       "bufferView": 0,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 7153,
+      "count": 7127,
       "bufferView": 0,
       "byteOffset": 24
     },
     {
       "type": "SCALAR",
       "componentType": 5123,
-      "count": 17880,
+      "count": 17907,
       "bufferView": 1,
       "byteOffset": 0
     }
@@ -47,14 +47,14 @@
     {
       "buffer": 0,
       "byteOffset": 0,
-      "byteLength": 228896,
+      "byteLength": 228064,
       "byteStride": 32,
       "target": 34962
     },
     {
       "buffer": 0,
-      "byteOffset": 228896,
-      "byteLength": 35760,
+      "byteOffset": 228064,
+      "byteLength": 35816,
       "target": 34963
     }
   ],
@@ -100,7 +100,7 @@
   "buffers": [
     {
       "uri": "CurvedBlade.bin",
-      "byteLength": 264656
+      "byteLength": 263880
     }
   ],
   "materials": [
