@@ -1,5 +1,4 @@
 import {
-    Box3,
     BufferGeometry,
     Color,
     Float32BufferAttribute,
@@ -9,7 +8,7 @@ import {
     OrthographicCamera,
     SRGBColorSpace,
     Scene,
-    Vector3,
+    type Vector3,
     WebGLRenderTarget,
 } from "three";
 import type { Material, WebGLRenderer } from "three";
@@ -58,9 +57,6 @@ interface IStandIn {
 }
 
 export class StandInBaker {
-    private static readonly bounds = new Box3();
-    private static readonly center = new Vector3();
-    private static readonly size = new Vector3();
     private static readonly previousClear = new Color();
     private static readonly clearColors = [new Color(0, 0, 0), new Color(0.5, 0.5, 1)];
     private static readonly SWITCH_UNITS = metresToUnits(LOD_DISTANCES[LOD_DISTANCES.length - 1]);
@@ -85,8 +81,7 @@ export class StandInBaker {
         ];
     }
 
-    private static cardGeometry(width: number, height: number): BufferGeometry {
-        const { center } = StandInBaker;
+    private static cardGeometry(center: Vector3, width: number, height: number): BufferGeometry {
         const positions: number[] = [];
         const uvs: number[] = [];
         const centers: number[] = [];
@@ -129,16 +124,9 @@ export class StandInBaker {
         );
         if (!canopyPart) return null;
 
-        const { bounds, center, size } = StandInBaker;
-        bounds.makeEmpty();
-        for (const { geometry } of template.parts) {
-            if (!geometry.boundingBox) geometry.computeBoundingBox();
-            if (geometry.boundingBox) bounds.union(geometry.boundingBox);
-        }
-        bounds.getCenter(center);
-        bounds.getSize(size).multiplyScalar(STAND_IN.boundsMargin);
-        const width = Math.hypot(size.x, size.z);
-        const height = size.y;
+        const { halfExtents } = template;
+        const width = Math.hypot(halfExtents.x, halfExtents.z) * 2 * STAND_IN.boundsMargin;
+        const height = halfExtents.y * 2 * STAND_IN.boundsMargin;
         const maximumTile = this.renderer.capabilities.maxTextureSize / STAND_IN.views;
         const tileWidth = Math.min(StandInBaker.tileSide(width * unitScale), maximumTile);
         const tileHeight = Math.min(StandInBaker.tileSide(height * unitScale), maximumTile);
@@ -148,7 +136,7 @@ export class StandInBaker {
             this.bakeAtlas(template, width, height, tileWidth, tileHeight, false),
         ];
         const [albedo, normal] = targets.map((target) => target.texture);
-        const geometry = StandInBaker.cardGeometry(width, height);
+        const geometry = StandInBaker.cardGeometry(template.centerOffset, width, height);
         const barkSource = template.parts.find(({ role }) => !isCanopy(role))?.material;
         const canopyCard: [MaterialRole, Material | Material[]] = [
             CARD_ROLES[canopyPart.role],
@@ -206,7 +194,8 @@ export class StandInBaker {
         isAlbedo: boolean
     ): WebGLRenderTarget {
         const { renderer } = this;
-        const { center, previousClear, clearColors } = StandInBaker;
+        const { previousClear, clearColors } = StandInBaker;
+        const center = template.centerOffset;
         const scene = new Scene();
         const bakeMaterials: Material[] = [];
         for (const { geometry, material, role } of template.parts) {

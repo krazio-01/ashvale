@@ -97,34 +97,27 @@ export class TerrainBounds implements IWorldEntity {
     }
 
     private static applyOpeningMargin(
-        { pointsPerSide, cellSize, originX, originZ }: LandMap,
+        landMap: LandMap,
         opening: EdgeOpening,
         margins: Float32Array
     ): void {
         const { centerX, centerZ } = opening.frame;
         const { extentX, extentZ } = opening;
-        const lastPoint = pointsPerSide - 1;
-        const firstColumn = Math.max(0, Math.floor((centerX - extentX - originX) / cellSize));
-        const lastColumn = Math.min(lastPoint, Math.ceil((centerX + extentX - originX) / cellSize));
-        const firstRow = Math.max(0, Math.floor((centerZ - extentZ - originZ) / cellSize));
-        const lastRow = Math.min(lastPoint, Math.ceil((centerZ + extentZ - originZ) / cellSize));
-        if (firstColumn > lastColumn || firstRow > lastRow) return;
-
         const { stepRise } = JUMP_CLIMB;
         const minimumMargin = stepRise - opening.dropHeight;
-        for (let row = firstRow; row <= lastRow; row += 1) {
-            const localZ = originZ + row * cellSize;
-            const rowStart = row * pointsPerSide;
-            for (let column = firstColumn; column <= lastColumn; column += 1) {
-                const index = rowStart + column;
-                if (margins[index] <= minimumMargin) continue;
-                const localX = originX + column * cellSize;
+        landMap.forEachPointIn(
+            centerX - extentX,
+            centerX + extentX,
+            centerZ - extentZ,
+            centerZ + extentZ,
+            (index, localX, localZ) => {
+                if (margins[index] <= minimumMargin) return;
                 margins[index] = Math.min(
                     margins[index],
                     stepRise - opening.depthAt(localX, localZ)
                 );
             }
-        }
+        );
     }
 
     private static buildFenceAlongWalkableLimit(

@@ -66,7 +66,7 @@ export class SweptHitDetector {
             this.hasPrevious = true;
         }
 
-        SweptHitDetector.scratchCenter.addVectors(start, end).multiplyScalar(0.5);
+        SweptHitDetector.scratchCenter.lerpVectors(start, end, 0.5);
         const reach =
             radius +
             start.distanceTo(end) +

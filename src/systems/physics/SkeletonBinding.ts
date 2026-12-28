@@ -1,5 +1,5 @@
 import { Matrix4, Quaternion, SkinnedMesh, Vector3 } from "three";
-import type { Bone, Object3D, Skeleton } from "three";
+import type { Object3D, Skeleton } from "three";
 import { PHYSICS } from "@/constants/physics";
 import { sheetTangents } from "@/systems/physics/ClothBody";
 import type { IPhysicsBinding, IPhysicsBodyDefinition, IPhysicsDefinition } from "@/types/physics";
@@ -98,7 +98,7 @@ export class SkeletonBinding implements IPhysicsBinding {
             return bone;
         };
         const firstNode = find(definition.bodies[0].nodeBones[0]);
-        const skeleton = skeletons.find((candidate) => candidate.bones.includes(firstNode as Bone));
+        const skeleton = skeletons.find(({ bones }) => bones.some((bone) => bone === firstNode));
         if (!skeleton) throw new Error(ERRORS.latticeWithoutSkin);
         this.referenceBone = find(definition.referenceBone);
         const inverses = new Map<Object3D, Matrix4>();

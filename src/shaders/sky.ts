@@ -1,5 +1,5 @@
 import { ATMOSPHERE } from "@/constants/world";
-import { SHARED_GLSL, glslFloat } from "@/shaders/sharedGlsl";
+import { SHARED_GLSL, glslFloat, glslFloats } from "@/shaders/sharedGlsl";
 
 const CLOUDS = ATMOSPHERE.clouds;
 
@@ -74,7 +74,7 @@ export const SKY_FRAGMENT_SHADER = `
             ${SILHOUETTES.ranges
                 .map(
                     ({ peakAltitude, haze, phase, frequencies }) => `{
-                float peak = ${glslFloat(peakAltitude)} * ridgeHeight(azimuth, ${glslFloat(phase)}, ${frequencies.map(glslFloat).join(", ")});
+                float peak = ${glslFloat(peakAltitude)} * ridgeHeight(azimuth, ${glslFloat(phase)}, ${glslFloats(frequencies)});
                 if (altitude < peak) {
                     float foot = smoothstep(0.0, peak * ${glslFloat(SILHOUETTES.footHazeShare)}, altitude);
                     skyColor = mix(skyHorizonColor, mix(rangeShade, skyHorizonColor, ${glslFloat(haze)}), foot);

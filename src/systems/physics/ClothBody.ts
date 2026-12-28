@@ -35,7 +35,7 @@ export class ClothSheet {
 
     private static readonly scratchAcross = new Vector3();
 
-    readonly tuning: IClothTuning = { ...PHYSICS.cloth };
+    readonly tuning: IClothTuning;
     readonly counts: IBodyCounts;
     private firstParticle = 0;
 
@@ -45,7 +45,7 @@ export class ClothSheet {
     ) {
         if (definition.kind !== "sheet")
             throw new Error(ERRORS.unknownPhysicsBodyKind(definition.name, definition.kind));
-        this.reloadTuning();
+        this.tuning = { ...PHYSICS.cloth, ...definition.feel };
         const { columns, rows, name, pinned, nearestPin, geodesicDistance } = definition;
         const nodes = columns * rows;
         if (columns < 2 || rows < 2) throw new Error(ERRORS.sheetTooSmall(name));
@@ -70,10 +70,6 @@ export class ClothSheet {
         };
     }
 
-    reloadTuning(): void {
-        Object.assign(this.tuning, PHYSICS.cloth, this.definition.feel);
-    }
-
     build(solver: ParticleSolver, binding: IPhysicsBinding): void {
         const unit = binding.unitScale(this.index);
         const body = solver.addBody(this.tuning);
@@ -84,25 +80,14 @@ export class ClothSheet {
     }
 
     updateHomeTargets(solver: ParticleSolver, binding: IPhysicsBinding): void {
-        for (let node = 0; node < this.counts.particles; node++) {
-            binding.homeWorld(this.index, node, ClothSheet.scratchHome, ClothSheet.scratchNormal);
-            solver.setHome(
-                this.firstParticle + node,
-                ClothSheet.scratchHome,
-                ClothSheet.scratchNormal
-            );
-        }
+        for (let node = 0; node < this.counts.particles; node++)
+            this.placeHome(solver, binding, node);
     }
 
     resetToRest(solver: ParticleSolver, binding: IPhysicsBinding): void {
         for (let node = 0; node < this.counts.particles; node++) {
-            binding.homeWorld(this.index, node, ClothSheet.scratchHome, ClothSheet.scratchNormal);
+            this.placeHome(solver, binding, node);
             solver.resetParticleTo(this.firstParticle + node, ClothSheet.scratchHome);
-            solver.setHome(
-                this.firstParticle + node,
-                ClothSheet.scratchHome,
-                ClothSheet.scratchNormal
-            );
         }
     }
 
@@ -130,6 +115,11 @@ export class ClothSheet {
     writeAnimatedPose(binding: IPhysicsBinding): void {
         for (let node = 0; node < this.counts.particles; node++)
             binding.writeAnimatedNode(this.index, node);
+    }
+
+    private placeHome(solver: ParticleSolver, binding: IPhysicsBinding, node: number): void {
+        binding.homeWorld(this.index, node, ClothSheet.scratchHome, ClothSheet.scratchNormal);
+        solver.setHome(this.firstParticle + node, ClothSheet.scratchHome, ClothSheet.scratchNormal);
     }
 
     private addParticles(solver: ParticleSolver, binding: IPhysicsBinding, body: number): void {

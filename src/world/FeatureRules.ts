@@ -11,7 +11,12 @@ import type {
 import { EYE_SPOTS, LOOK_BUDGETS } from "@/constants/world";
 import { PLAYER } from "@/constants/player";
 import { ERRORS } from "@/constants/strings";
-import { cutShapeOf, distanceOutsideOrientedBox, isInsideOrientedBox } from "@/lib/groundBoxes";
+import {
+    boxFrameOf,
+    cutShapeOf,
+    distanceOutsideBoxFrame,
+    isInsideOrientedBox,
+} from "@/lib/groundBoxes";
 import { createSeededRandom, derivedSeed, keysOf, yawFromDirection } from "@/lib/helpers";
 import { yawFrame } from "@/lib/lineGeometry";
 import {
@@ -146,21 +151,11 @@ export function settleKillRims(
     for (const { shapes } of rules)
         for (const kill of shapes) {
             if (kill.kind !== "kill") continue;
-            const cosine = Math.cos(kill.yaw);
-            const sine = Math.sin(kill.yaw);
+            const frame = boxFrameOf(kill, kill.yaw);
             const rimReach = kill.lookBand.outward + panelReach;
             let rim = Infinity;
             forEachStampSample(kill, rimReach + STAMP_SAMPLE_SPACING * 2, (x, z) => {
-                if (
-                    distanceOutsideOrientedBox(
-                        x - kill.centerX,
-                        z - kill.centerZ,
-                        cosine,
-                        sine,
-                        kill.halfWidth,
-                        kill.halfDepth
-                    ) > rimReach
-                )
+                if (distanceOutsideBoxFrame(x, z, frame) > rimReach)
                     rim = Math.min(rim, elevationAt(x, z));
             });
             kill.rim = rim;

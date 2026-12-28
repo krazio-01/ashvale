@@ -10,9 +10,9 @@ import { SkyColors, WorldEnvironment } from "@/world/assets/MaterialLibrary";
 import { buildTileableNoiseTexture } from "@/lib/noise";
 import { SKY_FRAGMENT_SHADER, SKY_VERTEX_SHADER } from "@/shaders/sky";
 
-let sharedCloudNoise: CanvasTexture | null = null;
-
 class SkyMaterial extends ShaderMaterial {
+    private static cloudNoise: CanvasTexture | null = null;
+
     private readonly skyColors: SkyColors;
     private readonly cloudDrift = WorldEnvironment.WIND_DIRECTION.clone().multiplyScalar(
         ATMOSPHERE.clouds.driftSpeed
@@ -20,6 +20,10 @@ class SkyMaterial extends ShaderMaterial {
 
     constructor() {
         const skyColors = new SkyColors();
+        SkyMaterial.cloudNoise ??= buildTileableNoiseTexture(
+            ATMOSPHERE.clouds.noise,
+            ATMOSPHERE.clouds.noiseSeed
+        );
         super({
             vertexShader: SKY_VERTEX_SHADER,
             fragmentShader: SKY_FRAGMENT_SHADER,
@@ -34,7 +38,7 @@ class SkyMaterial extends ShaderMaterial {
                 glowFalloff: { value: 0 },
                 hazeStrength: { value: 0 },
                 ditherStrength: { value: ATMOSPHERE.skyDitherStrength },
-                cloudNoise: { value: cloudNoiseTexture() },
+                cloudNoise: { value: SkyMaterial.cloudNoise },
                 cloudLitColor: { value: new Color() },
                 cloudShadeColor: { value: new Color() },
                 cloudCover: { value: 0 },
@@ -46,6 +50,11 @@ class SkyMaterial extends ShaderMaterial {
             fog: false,
         });
         this.skyColors = skyColors;
+    }
+
+    override dispose(): void {
+        super.dispose();
+        SkyMaterial.cloudNoise?.dispose();
     }
 
     drift(deltaSeconds: number): void {
@@ -76,13 +85,7 @@ const SkyDome = ({ environment }: { environment: IThemeEnvironment }) => {
 
     useEffect(() => material.applySky(environment.sky), [environment, material]);
 
-    useEffect(
-        () => () => {
-            material.dispose();
-            sharedCloudNoise?.dispose();
-        },
-        [material]
-    );
+    useEffect(() => () => material.dispose(), [material]);
 
     useFrame(({ camera }, deltaSeconds) => {
         domeRef.current?.position.copy(camera.position);
@@ -102,11 +105,3 @@ const SkyDome = ({ environment }: { environment: IThemeEnvironment }) => {
 };
 
 export default SkyDome;
-
-function cloudNoiseTexture(): CanvasTexture {
-    sharedCloudNoise ??= buildTileableNoiseTexture(
-        ATMOSPHERE.clouds.noise,
-        ATMOSPHERE.clouds.noiseSeed
-    );
-    return sharedCloudNoise;
-}
