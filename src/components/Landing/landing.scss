@@ -39,7 +39,11 @@ html.landing-character-hovered .landing-container {
         position: absolute;
         inset: 0;
         height: 16rem;
-        background: linear-gradient(to top, rgba(7, 8, 10, 0.45), transparent);
+        background: linear-gradient(
+            to top,
+            color-mix(in srgb, var(--ink-void) 45%, transparent),
+            transparent
+        );
     }
 }
 
@@ -61,7 +65,7 @@ html.landing-character-hovered .landing-container {
     clip-path: polygon(0 0, 100% 0, 100% calc(100% - 26px), calc(100% - 26px) 100%, 0 100%);
     box-shadow:
         0 1.5rem 3rem rgba(0, 0, 0, 0.35),
-        inset 0 0 4rem rgba(236, 238, 241, 0.06);
+        inset 0 0 4rem color-mix(in srgb, var(--ink-text) 6%, transparent);
     animation: landing-rise-in 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -100,7 +104,7 @@ html.landing-character-hovered .landing-container {
 
     &:focus-within {
         border-color: var(--ink-text);
-        box-shadow: 0 0 0 3px rgba(236, 238, 241, 0.18);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink-text) 18%, transparent);
     }
 
     input {
@@ -177,7 +181,7 @@ html.landing-character-hovered .landing-container {
 
     &:hover:not(:disabled) {
         filter: brightness(1.1);
-        box-shadow: 0 0 1.4rem rgba(236, 238, 241, 0.55);
+        box-shadow: 0 0 1.4rem color-mix(in srgb, var(--ink-text) 55%, transparent);
     }
 
     &:disabled {
@@ -201,7 +205,7 @@ html.landing-character-hovered .landing-container {
 .landing-divider-line {
     flex: 1;
     height: 1px;
-    background: rgba(255, 255, 255, 0.16);
+    background: var(--ink-line-strong);
 }
 
 .landing-quick-play {
@@ -244,7 +248,7 @@ html.landing-character-hovered .landing-container {
     border-radius: 1.2rem;
     background: linear-gradient(160deg, rgba(26, 21, 38, 0.72), rgba(26, 21, 38, 0.5));
     backdrop-filter: blur(14px);
-    border: 1px solid rgba(255, 255, 255, 0.16);
+    border: 1px solid var(--ink-line-strong);
     box-shadow: 0 1rem 2rem rgba(0, 0, 0, 0.3);
 }
 
@@ -283,7 +287,7 @@ html.landing-character-hovered .landing-container {
     margin-left: -0.2rem;
     border-radius: 50%;
     background: var(--ink-text);
-    box-shadow: 0 0 0.6rem rgba(236, 238, 241, 0.8);
+    box-shadow: 0 0 0.6rem color-mix(in srgb, var(--ink-text) 80%, transparent);
 }
 
 .landing-compass-value {
@@ -337,7 +341,7 @@ html.landing-character-hovered .landing-container {
     top: 2.5rem;
     right: 2.5rem;
     z-index: 200;
-    background: rgba(13, 15, 18, 0.72);
+    background: color-mix(in srgb, var(--ink-panel) 72%, transparent);
     backdrop-filter: blur(12px);
 
     &:hover {

@@ -143,7 +143,11 @@ const LandingIsland = ({ environment }: { environment: IThemeEnvironment }) => {
             }
             loader.hold(PLAYER_ASSETS.modelPath, gltf);
             loadedModel = await runSliced(
-                prepareSkinnedModel(gltf, clipLibraries.map(toClipLibrary), materialLibrary),
+                prepareSkinnedModel(
+                    gltf,
+                    clipLibraries.map((clipFile) => toClipLibrary(clipFile)),
+                    materialLibrary
+                ),
                 WORLD_BUILD.sliceMs,
                 controller.signal
             );

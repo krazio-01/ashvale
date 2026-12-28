@@ -32,7 +32,6 @@ import LandingCameraRig from "@/components/Landing/LandingCameraRig/LandingCamer
 import LandingHero from "@/components/Landing/LandingHero/LandingHero";
 import LandingHud from "@/components/Landing/LandingHud/LandingHud";
 import { useHotkey } from "@/hooks/useHotkey";
-import "generative-loaders/styles.css";
 import "./landing.scss";
 
 const REPO_URL_PATTERN = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s]+)\/([^/\s#?]+)/i;
@@ -184,6 +183,7 @@ function useOrbitInput(containerRef: RefObject<HTMLDivElement | null>): RefObjec
         if (!container) return;
 
         const handleWheel = (event: WheelEvent) => {
+            if (isOver(event, ".pause-menu-backdrop")) return;
             event.preventDefault();
 
             const input = orbitInputRef.current;
@@ -195,12 +195,7 @@ function useOrbitInput(containerRef: RefObject<HTMLDivElement | null>): RefObjec
         };
 
         const handlePointerDown = (event: PointerEvent) => {
-            if (
-                event.target instanceof Element &&
-                event.target.closest(
-                    ".landing-hero, .landing-settings-trigger, .pause-menu-backdrop"
-                )
-            )
+            if (isOver(event, ".landing-hero, .landing-settings-trigger, .pause-menu-backdrop"))
                 return;
 
             const input = orbitInputRef.current;
@@ -263,4 +258,8 @@ function parseRepoInput(rawInput: string): IRepoReference | null {
     if (!name) return null;
 
     return { owner, name };
+}
+
+function isOver({ target }: Event, selector: string): boolean {
+    return target instanceof Element && target.closest(selector) !== null;
 }

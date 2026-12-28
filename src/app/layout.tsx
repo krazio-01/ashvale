@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { geistSans, geistMono } from "@/app/fonts";
+import "generative-loaders/styles.css";
 import "./globals.scss";
 import { APP_TEXT } from "@/constants/strings";
 
