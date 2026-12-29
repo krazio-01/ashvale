@@ -636,137 +636,203 @@ export const MODELS = {
         unitScale: 2,
         lods: ["/models/scans/OutcropStepped.lod1.gltf"],
     },
-    "/models/sculpts/ArcheryTarget.gltf": {
-        category: "sculpts",
+    "/models/props/ArcheryTarget/ArcheryTarget.gltf": {
+        category: "props",
         name: "ArcheryTarget",
         unitScale: 2,
     },
-    "/models/sculpts/BeaconTower.gltf": {
-        category: "sculpts",
+    "/models/props/BeaconTower/BeaconTower.gltf": {
+        category: "props",
         name: "BeaconTower",
         unitScale: 2,
-        lods: ["/models/sculpts/BeaconTower.lod1.gltf"],
+        lods: ["/models/props/BeaconTower/BeaconTower.lod1.gltf"],
     },
-    "/models/sculpts/BridgeAnchor.gltf": {
-        category: "sculpts",
+    "/models/props/BridgeAnchor/BridgeAnchor.gltf": {
+        category: "props",
         name: "BridgeAnchor",
         unitScale: 2,
     },
-    "/models/sculpts/BridgePlank.gltf": { category: "sculpts", name: "BridgePlank", unitScale: 2 },
-    "/models/sculpts/BridgePost.gltf": { category: "sculpts", name: "BridgePost", unitScale: 2 },
-    "/models/sculpts/BrokenThrone.gltf": {
-        category: "sculpts",
+    "/models/props/BridgePlank/BridgePlank.gltf": {
+        category: "props",
+        name: "BridgePlank",
+        unitScale: 2,
+    },
+    "/models/props/BridgePost/BridgePost.gltf": {
+        category: "props",
+        name: "BridgePost",
+        unitScale: 2,
+    },
+    "/models/props/BrokenThrone/BrokenThrone.gltf": {
+        category: "props",
         name: "BrokenThrone",
         unitScale: 2,
-        lods: ["/models/sculpts/BrokenThrone.lod1.gltf", "/models/sculpts/BrokenThrone.lod2.gltf"],
+        lods: [
+            "/models/props/BrokenThrone/BrokenThrone.lod1.gltf",
+            "/models/props/BrokenThrone/BrokenThrone.lod2.gltf",
+        ],
     },
-    "/models/sculpts/CampFirePit.gltf": { category: "sculpts", name: "CampFirePit", unitScale: 2 },
-    "/models/sculpts/CampTent.gltf": {
-        category: "sculpts",
+    "/models/props/CampFirePit/CampFirePit.gltf": {
+        category: "props",
+        name: "CampFirePit",
+        unitScale: 2,
+    },
+    "/models/props/CampTent/CampTent.gltf": {
+        category: "props",
         name: "CampTent",
         unitScale: 2,
-        lods: ["/models/sculpts/CampTent.lod1.gltf"],
+        lods: ["/models/props/CampTent/CampTent.lod1.gltf"],
     },
-    "/models/sculpts/CeramicJars.gltf": { category: "sculpts", name: "CeramicJars", unitScale: 2 },
-    "/models/sculpts/CliffWinch.gltf": { category: "sculpts", name: "CliffWinch", unitScale: 2 },
-    "/models/sculpts/FallenKnight.gltf": {
-        category: "sculpts",
+    "/models/props/CeramicJars/CeramicJars.gltf": {
+        category: "props",
+        name: "CeramicJars",
+        unitScale: 2,
+    },
+    "/models/props/CliffWinch/CliffWinch.gltf": {
+        category: "props",
+        name: "CliffWinch",
+        unitScale: 2,
+    },
+    "/models/props/FallenKnight/FallenKnight.gltf": {
+        category: "props",
         name: "FallenKnight",
         unitScale: 2,
     },
-    "/models/sculpts/FoxGuardian.gltf": { category: "sculpts", name: "FoxGuardian", unitScale: 2 },
-    "/models/sculpts/GiantTreeTrunk.gltf": {
-        category: "sculpts",
+    "/models/props/FoxGuardian/FoxGuardian.gltf": {
+        category: "props",
+        name: "FoxGuardian",
+        unitScale: 2,
+    },
+    "/models/props/GiantTreeTrunk/GiantTreeTrunk.gltf": {
+        category: "props",
         name: "GiantTreeTrunk",
         unitScale: 2,
         lods: [
-            "/models/sculpts/GiantTreeTrunk.lod1.gltf",
-            "/models/sculpts/GiantTreeTrunk.lod2.gltf",
+            "/models/props/GiantTreeTrunk/GiantTreeTrunk.lod1.gltf",
+            "/models/props/GiantTreeTrunk/GiantTreeTrunk.lod2.gltf",
         ],
     },
-    "/models/sculpts/GrainSacks.gltf": { category: "sculpts", name: "GrainSacks", unitScale: 2 },
-    "/models/sculpts/GuardianHead.gltf": {
-        category: "sculpts",
+    "/models/props/GrainSacks/GrainSacks.gltf": {
+        category: "props",
+        name: "GrainSacks",
+        unitScale: 2,
+    },
+    "/models/props/GuardianHead/GuardianHead.gltf": {
+        category: "props",
         name: "GuardianHead",
         unitScale: 2,
-        lods: ["/models/sculpts/GuardianHead.lod1.gltf"],
+        lods: ["/models/props/GuardianHead/GuardianHead.lod1.gltf"],
     },
-    "/models/sculpts/HunterLookout.gltf": {
-        category: "sculpts",
+    "/models/props/HunterLookout/HunterLookout.gltf": {
+        category: "props",
         name: "HunterLookout",
         unitScale: 2,
         lods: [
-            "/models/sculpts/HunterLookout.lod1.gltf",
-            "/models/sculpts/HunterLookout.lod2.gltf",
+            "/models/props/HunterLookout/HunterLookout.lod1.gltf",
+            "/models/props/HunterLookout/HunterLookout.lod2.gltf",
         ],
     },
-    "/models/sculpts/LogCart.gltf": { category: "sculpts", name: "LogCart", unitScale: 2 },
-    "/models/sculpts/MemorialCairn.gltf": {
-        category: "sculpts",
+    "/models/props/LogCart/LogCart.gltf": { category: "props", name: "LogCart", unitScale: 2 },
+    "/models/props/MemorialCairn/MemorialCairn.gltf": {
+        category: "props",
         name: "MemorialCairn",
         unitScale: 2,
     },
-    "/models/sculpts/Millstone.gltf": { category: "sculpts", name: "Millstone", unitScale: 2 },
-    "/models/sculpts/ProduceBasket.gltf": {
-        category: "sculpts",
+    "/models/props/Millstone/Millstone.gltf": {
+        category: "props",
+        name: "Millstone",
+        unitScale: 2,
+    },
+    "/models/props/ProduceBasket/ProduceBasket.gltf": {
+        category: "props",
         name: "ProduceBasket",
         unitScale: 2,
     },
-    "/models/sculpts/SealedArch.gltf": {
-        category: "sculpts",
+    "/models/props/SealedArch/SealedArch.gltf": {
+        category: "props",
         name: "SealedArch",
         unitScale: 2,
-        lods: ["/models/sculpts/SealedArch.lod1.gltf", "/models/sculpts/SealedArch.lod2.gltf"],
+        lods: [
+            "/models/props/SealedArch/SealedArch.lod1.gltf",
+            "/models/props/SealedArch/SealedArch.lod2.gltf",
+        ],
     },
-    "/models/sculpts/SealedDoor.gltf": {
-        category: "sculpts",
+    "/models/props/SealedDoor/SealedDoor.gltf": {
+        category: "props",
         name: "SealedDoor",
         unitScale: 2,
-        lods: ["/models/sculpts/SealedDoor.lod1.gltf", "/models/sculpts/SealedDoor.lod2.gltf"],
+        lods: [
+            "/models/props/SealedDoor/SealedDoor.lod1.gltf",
+            "/models/props/SealedDoor/SealedDoor.lod2.gltf",
+        ],
     },
-    "/models/sculpts/ShrineCore.gltf": { category: "sculpts", name: "ShrineCore", unitScale: 2 },
-    "/models/sculpts/ShrineRock.gltf": {
-        category: "sculpts",
+    "/models/props/ShrineCore/ShrineCore.gltf": {
+        category: "props",
+        name: "ShrineCore",
+        unitScale: 2,
+    },
+    "/models/props/ShrineRock/ShrineRock.gltf": {
+        category: "props",
         name: "ShrineRock",
         unitScale: 2,
-        lods: ["/models/sculpts/ShrineRock.lod1.gltf", "/models/sculpts/ShrineRock.lod2.gltf"],
+        lods: [
+            "/models/props/ShrineRock/ShrineRock.lod1.gltf",
+            "/models/props/ShrineRock/ShrineRock.lod2.gltf",
+        ],
     },
-    "/models/sculpts/SiegeWreck.gltf": { category: "sculpts", name: "SiegeWreck", unitScale: 2 },
-    "/models/sculpts/SignalBeacon.gltf": {
-        category: "sculpts",
+    "/models/props/SiegeWreck/SiegeWreck.gltf": {
+        category: "props",
+        name: "SiegeWreck",
+        unitScale: 2,
+    },
+    "/models/props/SignalBeacon/SignalBeacon.gltf": {
+        category: "props",
         name: "SignalBeacon",
         unitScale: 2,
-        lods: ["/models/sculpts/SignalBeacon.lod1.gltf"],
+        lods: ["/models/props/SignalBeacon/SignalBeacon.lod1.gltf"],
     },
-    "/models/sculpts/SignalHorn.gltf": { category: "sculpts", name: "SignalHorn", unitScale: 2 },
-    "/models/sculpts/SpringTrough.gltf": {
-        category: "sculpts",
+    "/models/props/SignalHorn/SignalHorn.gltf": {
+        category: "props",
+        name: "SignalHorn",
+        unitScale: 2,
+    },
+    "/models/props/SpringTrough/SpringTrough.gltf": {
+        category: "props",
         name: "SpringTrough",
         unitScale: 2,
     },
-    "/models/sculpts/SteppingStone.gltf": {
-        category: "sculpts",
+    "/models/props/SteppingStone/SteppingStone.gltf": {
+        category: "props",
         name: "SteppingStone",
         unitScale: 2,
     },
-    "/models/sculpts/TempleBell.gltf": { category: "sculpts", name: "TempleBell", unitScale: 2 },
-    "/models/sculpts/TowerStump.gltf": {
-        category: "sculpts",
+    "/models/props/TempleBell/TempleBell.gltf": {
+        category: "props",
+        name: "TempleBell",
+        unitScale: 2,
+    },
+    "/models/props/TowerStump/TowerStump.gltf": {
+        category: "props",
         name: "TowerStump",
         unitScale: 2,
-        lods: ["/models/sculpts/TowerStump.lod1.gltf", "/models/sculpts/TowerStump.lod2.gltf"],
+        lods: [
+            "/models/props/TowerStump/TowerStump.lod1.gltf",
+            "/models/props/TowerStump/TowerStump.lod2.gltf",
+        ],
     },
-    "/models/sculpts/TurtleStele.gltf": {
-        category: "sculpts",
+    "/models/props/TurtleStele/TurtleStele.gltf": {
+        category: "props",
         name: "TurtleStele",
         unitScale: 2,
-        lods: ["/models/sculpts/TurtleStele.lod1.gltf"],
+        lods: ["/models/props/TurtleStele/TurtleStele.lod1.gltf"],
     },
-    "/models/sculpts/YaguraPost.gltf": {
-        category: "sculpts",
+    "/models/props/YaguraPost/YaguraPost.gltf": {
+        category: "props",
         name: "YaguraPost",
         unitScale: 2,
-        lods: ["/models/sculpts/YaguraPost.lod1.gltf", "/models/sculpts/YaguraPost.lod2.gltf"],
+        lods: [
+            "/models/props/YaguraPost/YaguraPost.lod1.gltf",
+            "/models/props/YaguraPost/YaguraPost.lod2.gltf",
+        ],
     },
     "/models/weapons/Axe.gltf": { category: "weapons", name: "Axe", unitScale: 1 },
     "/models/weapons/Dagger.gltf": { category: "weapons", name: "Dagger", unitScale: 1 },

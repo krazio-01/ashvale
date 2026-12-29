@@ -49,6 +49,12 @@ const CHARACTER_ROLE_LOD = {
     boss: PIPELINE_CONFIG.characterLodRule,
 } satisfies Record<keyof typeof CHARACTER_ROLE_DEFAULTS, ILodRule | undefined>;
 
+const CHARACTER_ROLE_FOLDERS = {
+    player: () => "",
+    enemy: (name) => `enemies/${name}`,
+    boss: (name) => `bosses/${name}`,
+} satisfies Record<keyof typeof CHARACTER_ROLE_DEFAULTS, (name: string) => string>;
+
 export type CharacterJoints = Record<string, Vector3Tuple>;
 
 export type CharacterRole = keyof typeof CHARACTER_ROLE_DEFAULTS;
@@ -582,6 +588,12 @@ class CharacterKind extends AssetKindDefinition<IResolvedCharacterRecipe> {
     ];
     protected readonly validation = new ValidationStage("anim", new CharacterValidator());
 
+    override folderOf(name: string): string {
+        const recipe = this.find(name);
+        if (!recipe) throw new Error(`${name}: no character recipe, so its role folder is unknown`);
+        return CHARACTER_ROLE_FOLDERS[recipe.role](name);
+    }
+
     protected resolveRecipes(): readonly IResolvedCharacterRecipe[] {
         return CHARACTER_RECIPES.map(CharacterKind.resolveCharacter);
     }
@@ -759,7 +771,7 @@ abstract class ImportedKind<
 class SculptKind extends ImportedKind<IResolvedSculptRecipe> {
     readonly kind = "sculpt";
     readonly category = {
-        name: "sculpts",
+        name: "props",
         budgetMegabytes: 20,
         budgetPerTheme: true,
         unitScale: SCALE.unitsPerMetre,
@@ -773,6 +785,10 @@ class SculptKind extends ImportedKind<IResolvedSculptRecipe> {
         new BlenderStage<IResolvedSculptRecipe>("export"),
     ];
     protected readonly validation = new ValidationStage("closeups", new SculptValidator());
+
+    override folderOf(name: string): string {
+        return name;
+    }
 
     protected resolveRecipes(): readonly IResolvedSculptRecipe[] {
         return SCULPT_RECIPES.map(SculptKind.resolveSculpt);
@@ -842,6 +858,10 @@ class WeaponKind extends ImportedKind<IResolvedWeaponRecipe> {
         "closeups",
         new ModelValidator<IResolvedWeaponRecipe>()
     );
+
+    override folderOf(name: string): string {
+        return name;
+    }
 
     protected resolveRecipes(): readonly IResolvedWeaponRecipe[] {
         return WEAPON_RECIPES.map(WeaponKind.resolveWeapon);

@@ -41,6 +41,10 @@ export abstract class AssetKindDefinition<TRecipe extends BuildRecipe> {
         return this.resolvedRecipes;
     }
 
+    folderOf(_name: string): string {
+        return "";
+    }
+
     async prepare(_recipe: TRecipe): Promise<void> {}
 
     find(name: string): TRecipe | undefined {

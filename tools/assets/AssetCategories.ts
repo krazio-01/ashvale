@@ -4,7 +4,7 @@ import type { Document, Texture } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { prune } from "@gltf-transform/functions";
 import { SCALE } from "@/constants/world";
-import { PIPELINE_CONFIG, formatMegabytes, isWithin } from "../pipeline";
+import { type FileTree, PIPELINE_CONFIG, formatMegabytes, isWithin } from "../pipeline";
 import { type ITextureSlot, TEXTURE_SLOTS, createGltfIo } from "./AssetFormats";
 import { ASSET_KINDS, type AssetKind } from "./manifest/AssetManifest";
 
@@ -97,6 +97,11 @@ export class AssetCategory {
             : recipeUsage;
     }
 
+    modelFileOf(name: string): string {
+        const folder = this.kind ? ASSET_KINDS[this.kind].folderOf(name) : "";
+        return path.join(this.name, folder, `${name}.gltf`);
+    }
+
     lodRuleFor(relativePath: string): ILodRule | null {
         return this.recipeOwning(relativePath)?.lodRule ?? this.lodRule;
     }
@@ -163,7 +168,7 @@ export class AssetCategory {
             .sort();
         if (glbFiles.length === 0) throw new Error(`no .glb files in ${staging}`);
 
-        fs.mkdirSync(this.sourceDirectory, { recursive: true });
+        const modelFolders = new Set<string>();
         const io = await createGltfIo(ALL_EXTENSIONS);
         for (const file of glbFiles) {
             const name = path.basename(file, ".glb");
@@ -175,14 +180,18 @@ export class AssetCategory {
 
             const root = document.getRoot();
             const keptTextures = root.listTextures().map((texture) => texture.getURI());
-            await io.write(path.join(this.sourceDirectory, `${name}.gltf`), document);
+            const modelFile = path.join(PIPELINE_CONFIG.sourceRoot, this.modelFileOf(name));
+            const modelFolder = path.dirname(modelFile);
+            fs.mkdirSync(modelFolder, { recursive: true });
+            modelFolders.add(modelFolder);
+            await io.write(modelFile, document);
             console.log(
                 `${name}: ${formatMegabytes(fs.statSync(sourceFile).size)} MB source, ` +
                     `${root.listSkins().length} skin(s), ${keptTextures.length} texture(s) kept -> ` +
                     keptTextures.join(", ")
             );
         }
-        this.reportSourceSizes();
+        for (const folder of modelFolders) this.reportSourceSizes(folder);
     }
 
     private static modelNameOf(relativePath: string): string {
@@ -250,11 +259,11 @@ export class AssetCategory {
             }
     }
 
-    private reportSourceSizes(): void {
-        console.log(`\nwritten to ${this.sourceDirectory}`);
+    private reportSourceSizes(folder: string): void {
+        console.log(`\nwritten to ${folder}`);
         let total = 0;
-        for (const file of fs.readdirSync(this.sourceDirectory).sort()) {
-            const bytes = fs.statSync(path.join(this.sourceDirectory, file)).size;
+        for (const file of fs.readdirSync(folder).sort()) {
+            const bytes = fs.statSync(path.join(folder, file)).size;
             total += bytes;
             console.log(`  ${file}: ${formatMegabytes(bytes)} MB`);
         }
@@ -272,9 +281,30 @@ export const assetCategory = (name: string): AssetCategory => {
     return category;
 };
 
+export const categoryOwning = (relativePath: string): AssetCategory | undefined =>
+    ASSET_CATEGORIES.find(({ name }) => relativePath.startsWith(`${name}/`));
+
+export const assetCategoryOf = (relativePath: string): AssetCategory => {
+    const category = categoryOwning(relativePath);
+    if (!category)
+        throw new Error(
+            `${relativePath}: no asset category owns this file; move it into a category folder ` +
+                `or register its folder in tools/assets/AssetCategories.ts`
+        );
+    return category;
+};
+
+export const bytesByCategory = (tree: FileTree): Map<AssetCategory, number> => {
+    const bytes = new Map<AssetCategory, number>();
+    for (const file of tree.files) {
+        const category = assetCategoryOf(tree.relativePath(file));
+        bytes.set(category, (bytes.get(category) ?? 0) + fs.statSync(file).size);
+    }
+    return bytes;
+};
+
 export const isCookedOnlyFile = (relativePath: string): boolean =>
-    CATEGORIES_BY_NAME.get(relativePath.split(path.sep)[0])?.ownsCookedOnlyFile(relativePath) ??
-    false;
+    categoryOwning(relativePath)?.ownsCookedOnlyFile(relativePath) ?? false;
 
 const kindCategory = (kind: AssetKind): AssetCategory =>
     new AssetCategory({ ...ASSET_KINDS[kind].category, kind });

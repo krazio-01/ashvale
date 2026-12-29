@@ -126,25 +126,12 @@ export class FileTree {
         return path.relative(this.root, file);
     }
 
-    topFolderOf(file: string): string {
-        return this.relativePath(file).split(path.sep)[0];
-    }
-
     mirrorPath(file: string, otherRoot: string): string {
         return path.join(otherRoot, this.relativePath(file));
     }
 
     totalBytes(): number {
         return this.files.reduce((total, file) => total + fs.statSync(file).size, 0);
-    }
-
-    bytesByTopFolder(): Map<string, number> {
-        const bytesByFolder = new Map<string, number>();
-        for (const file of this.files) {
-            const folder = this.topFolderOf(file);
-            bytesByFolder.set(folder, (bytesByFolder.get(folder) ?? 0) + fs.statSync(file).size);
-        }
-        return bytesByFolder;
     }
 }
 

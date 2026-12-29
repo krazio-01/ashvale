@@ -343,7 +343,7 @@ export const TEA_HOUSE_SHRINE = scene(
     "tea-house-shrine",
     [
         single(`${TEA_KIT}#paving`, [0, 0], { sink: 0.05, layer: PropLayer.Structure }),
-        single("/models/sculpts/ShrineCore.gltf", [0, -0.8], {
+        single("/models/props/ShrineCore/ShrineCore.gltf", [0, -0.8], {
             scale: SHRINE_CORE_SCALE,
             collides: true,
             layer: PropLayer.Structure,

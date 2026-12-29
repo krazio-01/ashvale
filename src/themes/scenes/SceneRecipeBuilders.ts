@@ -149,65 +149,65 @@ export const HOUSES_KIT = "/models/kits/SettlementHouses.gltf";
 
 export const RUINS_KIT = "/models/kits/RuinsBuildings.gltf";
 
-export const FALLEN_KNIGHT = "/models/sculpts/FallenKnight.gltf";
+export const FALLEN_KNIGHT = "/models/props/FallenKnight/FallenKnight.gltf";
 
-export const GUARDIAN_HEAD = "/models/sculpts/GuardianHead.gltf";
+export const GUARDIAN_HEAD = "/models/props/GuardianHead/GuardianHead.gltf";
 
-export const TURTLE_STELE = "/models/sculpts/TurtleStele.gltf";
+export const TURTLE_STELE = "/models/props/TurtleStele/TurtleStele.gltf";
 
-const SEALED_ARCH = "/models/sculpts/SealedArch.gltf";
+const SEALED_ARCH = "/models/props/SealedArch/SealedArch.gltf";
 
-const STEPPING_STONE = "/models/sculpts/SteppingStone.gltf";
+const STEPPING_STONE = "/models/props/SteppingStone/SteppingStone.gltf";
 
-const BRIDGE_PLANK = "/models/sculpts/BridgePlank.gltf";
+const BRIDGE_PLANK = "/models/props/BridgePlank/BridgePlank.gltf";
 
-const BRIDGE_POST = "/models/sculpts/BridgePost.gltf";
+const BRIDGE_POST = "/models/props/BridgePost/BridgePost.gltf";
 
-const SEALED_DOOR = "/models/sculpts/SealedDoor.gltf";
+const SEALED_DOOR = "/models/props/SealedDoor/SealedDoor.gltf";
 
-export const SIEGE_WRECK = "/models/sculpts/SiegeWreck.gltf";
+export const SIEGE_WRECK = "/models/props/SiegeWreck/SiegeWreck.gltf";
 
-export const MEMORIAL_CAIRN = "/models/sculpts/MemorialCairn.gltf";
+export const MEMORIAL_CAIRN = "/models/props/MemorialCairn/MemorialCairn.gltf";
 
-export const BROKEN_THRONE = "/models/sculpts/BrokenThrone.gltf";
+export const BROKEN_THRONE = "/models/props/BrokenThrone/BrokenThrone.gltf";
 
-export const GRAIN_SACKS = "/models/sculpts/GrainSacks.gltf";
+export const GRAIN_SACKS = "/models/props/GrainSacks/GrainSacks.gltf";
 
-export const PRODUCE_BASKET = "/models/sculpts/ProduceBasket.gltf";
+export const PRODUCE_BASKET = "/models/props/ProduceBasket/ProduceBasket.gltf";
 
-export const MILLSTONE = "/models/sculpts/Millstone.gltf";
+export const MILLSTONE = "/models/props/Millstone/Millstone.gltf";
 
-export const CERAMIC_JARS = "/models/sculpts/CeramicJars.gltf";
+export const CERAMIC_JARS = "/models/props/CeramicJars/CeramicJars.gltf";
 
-export const CAMP_TENT = "/models/sculpts/CampTent.gltf";
+export const CAMP_TENT = "/models/props/CampTent/CampTent.gltf";
 
-export const GIANT_TREE = "/models/sculpts/GiantTreeTrunk.gltf";
+export const GIANT_TREE = "/models/props/GiantTreeTrunk/GiantTreeTrunk.gltf";
 
-export const CAMP_FIRE_PIT = "/models/sculpts/CampFirePit.gltf";
+export const CAMP_FIRE_PIT = "/models/props/CampFirePit/CampFirePit.gltf";
 
-export const FOX_GUARDIAN = "/models/sculpts/FoxGuardian.gltf";
+export const FOX_GUARDIAN = "/models/props/FoxGuardian/FoxGuardian.gltf";
 
-const TEMPLE_BELL = "/models/sculpts/TempleBell.gltf";
+const TEMPLE_BELL = "/models/props/TempleBell/TempleBell.gltf";
 
-export const ARCHERY_TARGET = "/models/sculpts/ArcheryTarget.gltf";
+export const ARCHERY_TARGET = "/models/props/ArcheryTarget/ArcheryTarget.gltf";
 
-export const LOG_CART = "/models/sculpts/LogCart.gltf";
+export const LOG_CART = "/models/props/LogCart/LogCart.gltf";
 
 export const HIGHLANDS_KIT = "/models/kits/HighlandsBuildings.gltf";
 
-export const SIGNAL_BEACON = "/models/sculpts/SignalBeacon.gltf";
+export const SIGNAL_BEACON = "/models/props/SignalBeacon/SignalBeacon.gltf";
 
-export const SIGNAL_HORN = "/models/sculpts/SignalHorn.gltf";
+export const SIGNAL_HORN = "/models/props/SignalHorn/SignalHorn.gltf";
 
-export const CLIFF_WINCH = "/models/sculpts/CliffWinch.gltf";
+export const CLIFF_WINCH = "/models/props/CliffWinch/CliffWinch.gltf";
 
-export const BRIDGE_ANCHOR = "/models/sculpts/BridgeAnchor.gltf";
+export const BRIDGE_ANCHOR = "/models/props/BridgeAnchor/BridgeAnchor.gltf";
 
 export const PACK_LOAD = `${HIGHLANDS_KIT}#crateStack`;
 
 export const WEAVING_LOOM = `${HIGHLANDS_KIT}#workbench`;
 
-export const SPRING_TROUGH = "/models/sculpts/SpringTrough.gltf";
+export const SPRING_TROUGH = "/models/props/SpringTrough/SpringTrough.gltf";
 
 export const bellInFrame = (at: [number, number], yaw: number) => [
     structureProp(`${TEMPLE_KIT}#bellFrame`, at, yaw),
@@ -451,7 +451,7 @@ export const STONE_SHRINE_PARTS = [
         sink: 0.05,
         layer: PropLayer.Structure,
     }),
-    single("/models/sculpts/ShrineCore.gltf", [0, -0.8], {
+    single("/models/props/ShrineCore/ShrineCore.gltf", [0, -0.8], {
         scale: SHRINE_CORE_SCALE,
         collides: true,
         layer: PropLayer.Structure,

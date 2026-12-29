@@ -52,6 +52,9 @@ import type { IGroundSurfaceRow } from "@/types/world";
 import {
     ASSET_CATEGORIES,
     assetCategory,
+    assetCategoryOf,
+    bytesByCategory,
+    categoryOwning,
     isCookedOnlyFile,
     type AssetCategory,
     type ILodRule,
@@ -173,8 +176,7 @@ export class AssetCooker extends PipelineCommand {
             throw new Error(
                 `stray file ${strayFile}: sources must sit inside a category folder, delete or move it`
             );
-        for (const folder of new Set(source.files.map((file) => source.topFolderOf(file))))
-            assetCategory(folder);
+        for (const file of source.files) assetCategoryOf(source.relativePath(file));
         return source;
     }
 
@@ -198,7 +200,7 @@ export class AssetCooker extends PipelineCommand {
                         sourceFile,
                         role,
                         outputFile,
-                        assetCategory(source.topFolderOf(sourceFile)).maxTextureSizeFor(
+                        assetCategoryOf(source.relativePath(sourceFile)).maxTextureSizeFor(
                             source.relativePath(sourceFile)
                         )
                     )
@@ -252,7 +254,7 @@ export class AssetCooker extends PipelineCommand {
             `lod chain: ${LOD_DISTANCES.map((metres) => `from ${metres} m error ${lodErrorMetres(metres).toFixed(3)} m`).join(", ")}`
         );
         for (const gltfPath of output.withExtensions(".gltf")) {
-            const category = assetCategory(output.topFolderOf(gltfPath));
+            const category = assetCategoryOf(output.relativePath(gltfPath));
             const { compressesGeometry, marksClosedHulls, metresPerUnit } = category;
             const lodRule = category.lodRuleFor(output.relativePath(gltfPath));
             if (!lodRule && !compressesGeometry) continue;
@@ -515,21 +517,17 @@ export class AssetCooker extends PipelineCommand {
     }
 
     private report(source: FileTree, output: FileTree): void {
-        const bytesByCategory = output.bytesByTopFolder();
+        const categoryBytes = bytesByCategory(output);
 
         console.log("");
-        for (const [name, bytes] of [...bytesByCategory].sort()) {
-            const { budgetMegabytes: budget, budgetPerTheme } = assetCategory(name);
+        for (const [{ name, budgetMegabytes: budget, budgetPerTheme }, bytes] of categoryBytes) {
             const over = !budgetPerTheme && toMegabytes(bytes) > budget ? " OVER BUDGET" : "";
             console.log(
                 `  ${name}: ${formatMegabytes(bytes)} MB / ${budget} MB${budgetPerTheme ? " per theme" : ""}${over}`
             );
         }
 
-        const cookedTotal = [...bytesByCategory.values()].reduce(
-            (total, bytes) => total + bytes,
-            0
-        );
+        const cookedTotal = [...categoryBytes.values()].reduce((total, bytes) => total + bytes, 0);
         console.log(
             `\nsource ${formatMegabytes(source.totalBytes())} MB -> cooked ${formatMegabytes(cookedTotal)} MB`
         );
@@ -554,7 +552,7 @@ export class ModelListWriter extends PipelineCommand {
             .filter((file) => !isDerivedCopy(file))
             .sort()
             .map((file) => {
-                const category = assetCategory(output.topFolderOf(file));
+                const category = assetCategoryOf(output.relativePath(file));
                 const url = urlOf(file);
                 const name = path.basename(file, ".gltf");
                 const modules = category.moduleNamesFor(name);
@@ -845,23 +843,20 @@ export class AssetVerifier extends PipelineCommand {
     }
 
     private checkCategoryBudgets(output: FileTree): void {
-        const bytesByCategory = output.bytesByTopFolder();
+        const categoryBytes = bytesByCategory(output);
 
-        for (const [name, bytes] of [...bytesByCategory].sort()) {
-            const category = ASSET_CATEGORIES.find((candidate) => candidate.name === name);
-            if (!category) {
-                console.log(`  category ${name}: UNREGISTERED`);
-                this.failures.push(
-                    `category ${name}: cooked folder has no entry in tools/assets/AssetCategories.ts`
-                );
-                continue;
-            }
+        for (const [category, bytes] of categoryBytes) {
             if (category.budgetPerTheme) this.checkThemeBudgets(output, category);
-            else this.checkBudget(`category ${name}`, toMegabytes(bytes), category.budgetMegabytes);
+            else
+                this.checkBudget(
+                    `category ${category.name}`,
+                    toMegabytes(bytes),
+                    category.budgetMegabytes
+                );
         }
 
         for (const category of ASSET_CATEGORIES) {
-            if (bytesByCategory.has(category.name)) continue;
+            if (categoryBytes.has(category)) continue;
             console.log(`  category ${category.name}: MISSING`);
             this.failures.push(`category ${category.name}: missing from cooked output`);
         }
@@ -871,7 +866,7 @@ export class AssetVerifier extends PipelineCommand {
         const kind = category.kind ? ASSET_KINDS[category.kind] : null;
         const bytesByTheme = new Map<string, number>();
         for (const file of output.files) {
-            if (output.topFolderOf(file) !== category.name) continue;
+            if (categoryOwning(output.relativePath(file)) !== category) continue;
             const stem = path.basename(file).split(/[._]/)[0];
             const themes = kind?.find(stem)?.themes ?? [];
             if (themes.length === 0) {
@@ -984,7 +979,7 @@ export class AssetVerifier extends PipelineCommand {
         for (const cookedPath of output.withExtensions(".gltf")) {
             if (isDerivedCopy(cookedPath)) continue;
             const label = output.relativePath(cookedPath);
-            const category = assetCategory(output.topFolderOf(cookedPath));
+            const category = assetCategoryOf(label);
             const budget = category.triangleBudgetFor(label);
             const triangles = triangleCountOf(await readCooked(cookedPath));
             if (triangles > (largest.get(category.name)?.triangles ?? -1))
@@ -1010,7 +1005,7 @@ export class AssetVerifier extends PipelineCommand {
         for (const lodPath of lodPaths) {
             const level = Number(LOD_FILE_PATTERN.exec(lodPath)![1]);
             const label = output.relativePath(lodPath);
-            const category = assetCategory(output.topFolderOf(lodPath));
+            const category = assetCategoryOf(label);
             const nearPath = lodPath.replace(LOD_FILE_PATTERN, ".gltf");
             const previousPath = level === 1 ? nearPath : lodFileOf(nearPath, level - 1);
             const lodRule = category.lodRuleFor(output.relativePath(nearPath));
@@ -1074,7 +1069,7 @@ export class AssetVerifier extends PipelineCommand {
         for (const shadowPath of shadowPaths) {
             const label = output.relativePath(shadowPath);
             const nearPath = shadowPath.replace(SHADOW_FILE_PATTERN, ".gltf");
-            const errorShare = assetCategory(output.topFolderOf(shadowPath)).lodRuleFor(
+            const errorShare = assetCategoryOf(label).lodRuleFor(
                 output.relativePath(nearPath)
             )?.shadowErrorHeightShare;
             if (!errorShare || !output.files.includes(nearPath)) {
@@ -1131,8 +1126,7 @@ export class AssetVerifier extends PipelineCommand {
                 if (sizes.length === 0) continue;
                 const cookedPath = path.join(
                     PIPELINE_CONFIG.outputRoot,
-                    category.name,
-                    `${recipe.name}.gltf`
+                    category.modelFileOf(recipe.name)
                 );
                 if (!fs.existsSync(cookedPath)) {
                     this.failures.push(
@@ -1177,8 +1171,7 @@ export class AssetVerifier extends PipelineCommand {
                 continue;
             const cookedPath = path.join(
                 PIPELINE_CONFIG.outputRoot,
-                category.name,
-                `${recipe.name}.gltf`
+                category.modelFileOf(recipe.name)
             );
             const nodesByName = fs.existsSync(cookedPath)
                 ? new Map(
