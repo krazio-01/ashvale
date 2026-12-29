@@ -62,13 +62,13 @@ const BARREL = "/models/architecture/Barrel.gltf";
 
 const CART = "/models/architecture/Cart.gltf";
 
-const WOODEN_FENCE = "/models/medieval-village/Prop_WoodenFence_Single.gltf";
+const WOODEN_FENCE = "/models/buildings/village/Prop_WoodenFence_Single.gltf";
 
 export const FENCE_GUARD = scene(
     "fence-guard",
     [
         structureProp(WOODEN_FENCE, [-1, 0]),
-        structureProp("/models/medieval-village/Prop_WoodenFence_Extension1.gltf", [1, 0]),
+        structureProp("/models/buildings/village/Prop_WoodenFence_Extension1.gltf", [1, 0]),
     ],
     EDGE_FOOTING
 );
@@ -304,7 +304,7 @@ export const MARKET_BOUNDARY: readonly ISceneRecipe[] = [
         [
             structureProp(CART, [0, 0], 0.4),
             structureProp(WOODEN_FENCE, [-2, 0.6]),
-            structureProp("/models/medieval-village/Prop_WoodenFence_Extension1.gltf", [2.2, 0.2]),
+            structureProp("/models/buildings/village/Prop_WoodenFence_Extension1.gltf", [2.2, 0.2]),
             structureProp(`${HOUSES_KIT}#hayBale`, [0.4, -1.4], 0.3),
             clutter(STAND_IN_FOLIAGE, 3, [2.5, 5]),
         ],
@@ -331,7 +331,7 @@ export const MILL_BOUNDARY: readonly ISceneRecipe[] = [
         "mill-fence-line",
         [
             structureProp(WOODEN_FENCE, [-1, 0]),
-            structureProp("/models/medieval-village/Prop_WoodenFence_Extension2.gltf", [1, 0]),
+            structureProp("/models/buildings/village/Prop_WoodenFence_Extension2.gltf", [1, 0]),
             structureProp(`${HOUSES_KIT}#hayBale`, [0.2, -1.6], 0.2),
             clutter(STAND_IN_FOLIAGE, 5, [2, 5]),
         ],

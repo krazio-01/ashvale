@@ -135,10 +135,10 @@ export const SURFACE_KINDS: Record<SurfaceKind, ISurfaceKindRule> = {
     rock: {
         material: "rock",
         models: [
-            "/models/scans/BoulderJagged.gltf",
-            "/models/scans/BoulderSlab.gltf",
-            "/models/scans/OutcropLayered.gltf",
-            "/models/scans/OutcropStepped.gltf",
+            "/models/nature/boulders/BoulderJagged.gltf",
+            "/models/nature/boulders/BoulderSlab.gltf",
+            "/models/nature/boulders/OutcropLayered.gltf",
+            "/models/nature/boulders/OutcropStepped.gltf",
         ],
         coverage: 0.95,
         edgeSizeShare: 0.45,

@@ -400,5 +400,5 @@ export const HIGHLANDS_SCENES: IThemeScenes = {
     ...puzzleGateScenes("highlands", `${HIGHLANDS_KIT}#fortGate`),
     perch: [perchScene("stone-stand", `${HIGHLANDS_KIT}#perchStand`)],
     ...SECRET_WALL_SCENES,
-    ...crossingScenes(`${RUINS_EDGE_PIECES}#slab`, "/models/scans/BoulderSlab.gltf"),
+    ...crossingScenes(`${RUINS_EDGE_PIECES}#slab`, "/models/nature/boulders/BoulderSlab.gltf"),
 };

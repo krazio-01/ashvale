@@ -80,8 +80,8 @@ export const BOULDERS = propVariants(
 );
 
 export const SCAN_BOULDERS = [
-    ...propVariants("scans", ["BoulderJagged"], PropLayer.Rock, 0.9, [0.6, 1]),
-    ...propVariants("scans", ["BoulderSlab"], PropLayer.Rock, 1.4, [0.5, 0.8]),
+    ...propVariants("nature/boulders", ["BoulderJagged"], PropLayer.Rock, 0.9, [0.6, 1]),
+    ...propVariants("nature/boulders", ["BoulderSlab"], PropLayer.Rock, 1.4, [0.5, 0.8]),
 ];
 
 export const ROCK_SLABS = propVariants(

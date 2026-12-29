@@ -460,181 +460,190 @@ export const MODELS = {
             "wall",
         ],
     },
-    "/models/medieval-village/Corner_Exterior_Brick.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Corner_Exterior_Brick.gltf": {
+        category: "buildings/village",
         name: "Corner_Exterior_Brick",
         unitScale: 2,
     },
-    "/models/medieval-village/Corner_Exterior_Wood.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Corner_Exterior_Wood.gltf": {
+        category: "buildings/village",
         name: "Corner_Exterior_Wood",
         unitScale: 2,
     },
-    "/models/medieval-village/Floor_UnevenBrick.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Floor_UnevenBrick.gltf": {
+        category: "buildings/village",
         name: "Floor_UnevenBrick",
         unitScale: 2,
     },
-    "/models/medieval-village/Floor_WoodDark.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Floor_WoodDark.gltf": {
+        category: "buildings/village",
         name: "Floor_WoodDark",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_Brick1.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_Brick1.gltf": {
+        category: "buildings/village",
         name: "Prop_Brick1",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_Brick2.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_Brick2.gltf": {
+        category: "buildings/village",
         name: "Prop_Brick2",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_Brick3.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_Brick3.gltf": {
+        category: "buildings/village",
         name: "Prop_Brick3",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_Brick4.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_Brick4.gltf": {
+        category: "buildings/village",
         name: "Prop_Brick4",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_Chimney.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_Chimney.gltf": {
+        category: "buildings/village",
         name: "Prop_Chimney",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_Crate.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_Crate.gltf": {
+        category: "buildings/village",
         name: "Prop_Crate",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_ExteriorBorder_Straight1.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_ExteriorBorder_Straight1.gltf": {
+        category: "buildings/village",
         name: "Prop_ExteriorBorder_Straight1",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_ExteriorBorder_Straight2.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_ExteriorBorder_Straight2.gltf": {
+        category: "buildings/village",
         name: "Prop_ExteriorBorder_Straight2",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_Support.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_Support.gltf": {
+        category: "buildings/village",
         name: "Prop_Support",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_Vine1.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_Vine1.gltf": {
+        category: "buildings/village",
         name: "Prop_Vine1",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_Vine4.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_Vine4.gltf": {
+        category: "buildings/village",
         name: "Prop_Vine4",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_Wagon.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_Wagon.gltf": {
+        category: "buildings/village",
         name: "Prop_Wagon",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_WoodenFence_Extension1.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_WoodenFence_Extension1.gltf": {
+        category: "buildings/village",
         name: "Prop_WoodenFence_Extension1",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_WoodenFence_Extension2.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_WoodenFence_Extension2.gltf": {
+        category: "buildings/village",
         name: "Prop_WoodenFence_Extension2",
         unitScale: 2,
     },
-    "/models/medieval-village/Prop_WoodenFence_Single.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Prop_WoodenFence_Single.gltf": {
+        category: "buildings/village",
         name: "Prop_WoodenFence_Single",
         unitScale: 2,
     },
-    "/models/medieval-village/Roof_RoundTiles_6x10.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Roof_RoundTiles_6x10.gltf": {
+        category: "buildings/village",
         name: "Roof_RoundTiles_6x10",
         unitScale: 2,
     },
-    "/models/medieval-village/Roof_RoundTiles_6x6.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Roof_RoundTiles_6x6.gltf": {
+        category: "buildings/village",
         name: "Roof_RoundTiles_6x6",
         unitScale: 2,
     },
-    "/models/medieval-village/Roof_Tower_RoundTiles.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Roof_Tower_RoundTiles.gltf": {
+        category: "buildings/village",
         name: "Roof_Tower_RoundTiles",
         unitScale: 2,
     },
-    "/models/medieval-village/Wall_Plaster_Door_Round.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Wall_Plaster_Door_Round.gltf": {
+        category: "buildings/village",
         name: "Wall_Plaster_Door_Round",
         unitScale: 2,
     },
-    "/models/medieval-village/Wall_Plaster_Straight.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Wall_Plaster_Straight.gltf": {
+        category: "buildings/village",
         name: "Wall_Plaster_Straight",
         unitScale: 2,
     },
-    "/models/medieval-village/Wall_Plaster_Window_Wide_Round.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Wall_Plaster_Window_Wide_Round.gltf": {
+        category: "buildings/village",
         name: "Wall_Plaster_Window_Wide_Round",
         unitScale: 2,
     },
-    "/models/medieval-village/Wall_UnevenBrick_Door_Round.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Wall_UnevenBrick_Door_Round.gltf": {
+        category: "buildings/village",
         name: "Wall_UnevenBrick_Door_Round",
         unitScale: 2,
     },
-    "/models/medieval-village/Wall_UnevenBrick_Straight.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Wall_UnevenBrick_Straight.gltf": {
+        category: "buildings/village",
         name: "Wall_UnevenBrick_Straight",
         unitScale: 2,
     },
-    "/models/medieval-village/Wall_UnevenBrick_Window_Thin_Round.gltf": {
-        category: "medieval-village",
+    "/models/buildings/village/Wall_UnevenBrick_Window_Thin_Round.gltf": {
+        category: "buildings/village",
         name: "Wall_UnevenBrick_Window_Thin_Round",
         unitScale: 2,
     },
-    "/models/scans/BandWallBroad.gltf": {
-        category: "scans",
+    "/models/nature/boulders/BandWallBroad.gltf": {
+        category: "nature/boulders",
         name: "BandWallBroad",
         unitScale: 2,
-        lods: ["/models/scans/BandWallBroad.lod1.gltf"],
+        lods: ["/models/nature/boulders/BandWallBroad.lod1.gltf"],
     },
-    "/models/scans/BandWallLong.gltf": {
-        category: "scans",
+    "/models/nature/boulders/BandWallLong.gltf": {
+        category: "nature/boulders",
         name: "BandWallLong",
         unitScale: 2,
-        lods: ["/models/scans/BandWallLong.lod1.gltf"],
+        lods: ["/models/nature/boulders/BandWallLong.lod1.gltf"],
     },
-    "/models/scans/BoulderJagged.gltf": {
-        category: "scans",
+    "/models/nature/boulders/BoulderJagged.gltf": {
+        category: "nature/boulders",
         name: "BoulderJagged",
         unitScale: 2,
-        lods: ["/models/scans/BoulderJagged.lod1.gltf", "/models/scans/BoulderJagged.lod2.gltf"],
+        lods: [
+            "/models/nature/boulders/BoulderJagged.lod1.gltf",
+            "/models/nature/boulders/BoulderJagged.lod2.gltf",
+        ],
     },
-    "/models/scans/BoulderSlab.gltf": {
-        category: "scans",
+    "/models/nature/boulders/BoulderSlab.gltf": {
+        category: "nature/boulders",
         name: "BoulderSlab",
         unitScale: 2,
-        lods: ["/models/scans/BoulderSlab.lod1.gltf", "/models/scans/BoulderSlab.lod2.gltf"],
+        lods: [
+            "/models/nature/boulders/BoulderSlab.lod1.gltf",
+            "/models/nature/boulders/BoulderSlab.lod2.gltf",
+        ],
     },
-    "/models/scans/OutcropLayered.gltf": {
-        category: "scans",
+    "/models/nature/boulders/OutcropLayered.gltf": {
+        category: "nature/boulders",
         name: "OutcropLayered",
         unitScale: 2,
-        lods: ["/models/scans/OutcropLayered.lod1.gltf", "/models/scans/OutcropLayered.lod2.gltf"],
+        lods: [
+            "/models/nature/boulders/OutcropLayered.lod1.gltf",
+            "/models/nature/boulders/OutcropLayered.lod2.gltf",
+        ],
     },
-    "/models/scans/OutcropStepped.gltf": {
-        category: "scans",
+    "/models/nature/boulders/OutcropStepped.gltf": {
+        category: "nature/boulders",
         name: "OutcropStepped",
         unitScale: 2,
-        lods: ["/models/scans/OutcropStepped.lod1.gltf"],
+        lods: ["/models/nature/boulders/OutcropStepped.lod1.gltf"],
     },
     "/models/props/ArcheryTarget/ArcheryTarget.gltf": {
         category: "props",

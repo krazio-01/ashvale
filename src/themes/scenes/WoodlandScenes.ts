@@ -231,7 +231,7 @@ export const WOODLAND_LORE_GLADE = scene(
             collides: true,
             layer: PropLayer.Structure,
         }),
-        clutter(["/models/scans/BoulderJagged.gltf"], 2, [0.5, 0.9], {
+        clutter(["/models/nature/boulders/BoulderJagged.gltf"], 2, [0.5, 0.9], {
             around: [0, -metresToUnits(1.5)],
             scaleRange: range(0.45, 0.6),
             sink: 0.2,
@@ -405,7 +405,7 @@ export const GREAT_ROOT_BOUNDARY: readonly ISceneRecipe[] = [
 
 const WOODLAND_OUTCROP_MODELS: readonly SceneModel[] = [
     ...EDGE_OUTCROPS,
-    "/models/scans/BoulderSlab.gltf",
+    "/models/nature/boulders/BoulderSlab.gltf",
 ];
 
 const WOODLAND_OUTCROPS: readonly ISceneRecipe[] = WOODLAND_OUTCROP_MODELS.map((model) =>
@@ -610,5 +610,5 @@ export const WOODLAND_SCENES: IThemeScenes = {
     ...puzzleGateScenes("woodland", `${TEMPLE_KIT}#gate`),
     perch: [perchScene("hunter-stand", `${BUILDINGS_KIT}#perchStand`)],
     ...SECRET_WALL_SCENES,
-    ...crossingScenes(`${RUINS_EDGE_PIECES}#slab`, "/models/scans/BoulderSlab.gltf"),
+    ...crossingScenes(`${RUINS_EDGE_PIECES}#slab`, "/models/nature/boulders/BoulderSlab.gltf"),
 };

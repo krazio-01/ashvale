@@ -319,7 +319,7 @@ export const ASSET_CATEGORIES: readonly AssetCategory[] = [
         lodRule: PIPELINE_CONFIG.everyHeightLodRule,
     }),
     new AssetCategory({
-        name: "medieval-village",
+        name: "buildings/village",
         budgetMegabytes: 8,
         triangleBudget: 5_000,
         unitScale: SCALE.unitsPerMetre,

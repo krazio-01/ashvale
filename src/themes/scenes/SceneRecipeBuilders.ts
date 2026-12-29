@@ -482,9 +482,9 @@ export const EDGE_FOOTING: Partial<ISceneRecipe> = {
 };
 
 export const EDGE_OUTCROPS: readonly SceneModel[] = [
-    "/models/scans/OutcropLayered.gltf",
-    "/models/scans/OutcropStepped.gltf",
-    "/models/scans/BoulderJagged.gltf",
+    "/models/nature/boulders/OutcropLayered.gltf",
+    "/models/nature/boulders/OutcropStepped.gltf",
+    "/models/nature/boulders/BoulderJagged.gltf",
 ];
 
 const coverScene = (
@@ -500,13 +500,13 @@ const coverScene = (
 
 export const OUTCROP_COVER = coverScene(
     "outcrops",
-    ["/models/scans/OutcropStepped.gltf", "/models/scans/BoulderJagged.gltf"],
+    ["/models/nature/boulders/OutcropStepped.gltf", "/models/nature/boulders/BoulderJagged.gltf"],
     PropLayer.Rock
 );
 
 const BAND_BOULDERS: readonly SceneModel[] = [
-    "/models/scans/BandWallLong.gltf",
-    "/models/scans/BandWallBroad.gltf",
+    "/models/nature/boulders/BandWallLong.gltf",
+    "/models/nature/boulders/BandWallBroad.gltf",
 ];
 
 export const blockerBandScene = (
@@ -534,10 +534,10 @@ export const RUINS_EDGE_PIECES = "/models/kits/RuinsEdge.gltf";
 const WOODLAND_EDGE_PIECES = "/models/kits/WoodlandEdge.gltf";
 
 const BRICKS: readonly SceneModel[] = [
-    "/models/medieval-village/Prop_Brick1.gltf",
-    "/models/medieval-village/Prop_Brick2.gltf",
-    "/models/medieval-village/Prop_Brick3.gltf",
-    "/models/medieval-village/Prop_Brick4.gltf",
+    "/models/buildings/village/Prop_Brick1.gltf",
+    "/models/buildings/village/Prop_Brick2.gltf",
+    "/models/buildings/village/Prop_Brick3.gltf",
+    "/models/buildings/village/Prop_Brick4.gltf",
 ];
 
 export const SETTLEMENT_EDGE_KIT: IEdgeKit = {
@@ -553,7 +553,7 @@ export const SETTLEMENT_EDGE_KIT: IEdgeKit = {
     ],
     neighbour: [`${SETTLEMENT_EDGE_PIECES}#kerbBroken`, `${SETTLEMENT_EDGE_PIECES}#kerbRun`],
     rubble: BRICKS,
-    floor: ["/models/architecture/Bricks.gltf", "/models/medieval-village/Prop_Brick3.gltf"],
+    floor: ["/models/architecture/Bricks.gltf", "/models/buildings/village/Prop_Brick3.gltf"],
     dressing: modelsOf(GRASS_TUFTS),
 };
 
@@ -571,9 +571,9 @@ export const RUINS_EDGE_KIT: IEdgeKit = {
     neighbour: [`${RUINS_EDGE_PIECES}#copingRow`, `${RUINS_EDGE_PIECES}#brokenColumn`],
     rubble: [
         "/models/architecture/Brick.gltf",
-        "/models/medieval-village/Prop_Brick1.gltf",
-        "/models/medieval-village/Prop_Vine1.gltf",
-        "/models/medieval-village/Prop_Vine4.gltf",
+        "/models/buildings/village/Prop_Brick1.gltf",
+        "/models/buildings/village/Prop_Vine1.gltf",
+        "/models/buildings/village/Prop_Vine4.gltf",
     ],
     floor: ["/models/architecture/Bricks.gltf", "/models/architecture/Column_Square.gltf"],
     dressing: [...FERNS, ...modelsOf(GRASS_TUFTS)],
@@ -589,23 +589,23 @@ export const HIGHLANDS_EDGE_KIT: IEdgeKit = {
 
 export const WOODLAND_EDGE_KIT: IEdgeKit = {
     anchor: [
-        "/models/scans/BoulderSlab.gltf",
+        "/models/nature/boulders/BoulderSlab.gltf",
         `${WOODLAND_EDGE_PIECES}#fallenLog`,
-        "/models/scans/BoulderJagged.gltf",
+        "/models/nature/boulders/BoulderJagged.gltf",
     ],
     poses: [
         { scale: 1, yaw: 0.15 },
         { scale: 1.5, yaw: -0.3 },
         { scale: 1.3, yaw: 0.8 },
     ],
-    neighbour: [`${WOODLAND_EDGE_PIECES}#rootClump`, "/models/scans/BoulderSlab.gltf"],
+    neighbour: [`${WOODLAND_EDGE_PIECES}#rootClump`, "/models/nature/boulders/BoulderSlab.gltf"],
     rubble: [
         "/models/woodland/Pebble_Round_1.gltf",
         "/models/woodland/Pebble_Round_3.gltf",
         "/models/woodland/Pebble_Square_1.gltf",
         "/models/woodland/Pebble_Square_4.gltf",
     ],
-    floor: ["/models/scans/BoulderJagged.gltf"],
+    floor: ["/models/nature/boulders/BoulderJagged.gltf"],
     dressing: [...FERNS, ...modelsOf(GRASS_TUFTS)],
 };
 
@@ -671,7 +671,7 @@ export const gapRimScenes = (kit: IEdgeKit): ISceneRecipe[] =>
         );
     });
 
-export const TOWN_FLOOR = "/models/medieval-village/Floor_UnevenBrick.gltf";
+export const TOWN_FLOOR = "/models/buildings/village/Floor_UnevenBrick.gltf";
 
 export const TOWN_YARD_SHAPE: IPlaceShape = { width: 12, length: 14 };
 

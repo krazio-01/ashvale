@@ -810,7 +810,7 @@ class SculptKind extends ImportedKind<IResolvedSculptRecipe> {
 class ScanKind extends ImportedKind<IResolvedScanRecipe> {
     readonly kind = "scan";
     readonly category = {
-        name: "scans",
+        name: "nature/boulders",
         budgetMegabytes: 6,
         unitScale: SCALE.unitsPerMetre,
         lodRule: PIPELINE_CONFIG.everyHeightLodRule,
