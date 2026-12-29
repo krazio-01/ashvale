@@ -6,7 +6,7 @@ import type { TerrainBorder } from "@/world/terrain/TerrainBorder";
 import type { IPit, TerrainHeightField, IPreparedStamp } from "@/world/terrain/TerrainGeneration";
 import { GROUND_COVER, ROCK_EMBED } from "@/constants/placement";
 import { yawedPointX, yawedPointZ } from "@/lib/groundBoxes";
-import type { SurfaceKind } from "@/types/world";
+import type { LookTier, SurfaceKind } from "@/types/world";
 
 export type TerrainField = keyof ITerrainFields;
 
@@ -87,6 +87,7 @@ export abstract class TerrainGrid {
     readonly cellsPerSide: number;
     readonly occupancy: Occupancy;
     readonly border: IThemeBorder;
+    readonly lookTier: LookTier;
     readonly terrainBorder: TerrainBorder;
     readonly outerReach: number;
     readonly growthStopBand: readonly [number, number];
@@ -104,12 +105,11 @@ export abstract class TerrainGrid {
         farLeftIndex: 0,
         cellIndex: 0,
     };
-    protected areCliffGradientsStale = false;
     protected refinementData: IRefinement | null = null;
-    protected fixedPointFlags: Uint8Array | null = null;
 
     protected constructor(heightField: TerrainHeightField, outerRadius: number) {
         this.border = heightField.border;
+        this.lookTier = heightField.lookTier;
         this.pits = heightField.pits;
         this.terrainBorder = heightField.terrainBorder;
         this.outerReach = heightField.outerReach;

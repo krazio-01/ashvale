@@ -243,16 +243,29 @@ export class GroundCoverField implements IWorldEntity {
 
     private static compactSector(
         { radius, columns, rows, growth }: ICoverLayer,
-        sector: ICoverSector
+        sector: ICoverSector,
+        facing: number,
+        halfView: number
     ): void {
         const { mesh, cells, drawnCells } = sector;
+        const culled = sector.reach === null && halfView < Math.PI / 2;
+        const leftX = culled ? Math.cos(facing - halfView) : 0;
+        const leftZ = culled ? Math.sin(facing - halfView) : 0;
+        const rightX = culled ? Math.cos(facing + halfView) : 0;
+        const rightZ = culled ? Math.sin(facing + halfView) : 0;
+        const margin = GROUND_COVER.sectorCellMargin;
         const values = growth.values;
         const drawn = drawnCells.array;
         let written = 0;
         for (let cell = 0; cell < cells.length; cell += 2) {
             const offsetX = cells[cell];
             const offsetZ = cells[cell + 1];
-            if (values[rows[offsetZ + radius] + columns[offsetX + radius]] === 0) continue;
+            if (
+                leftX * offsetZ - leftZ * offsetX < -margin ||
+                rightZ * offsetX - rightX * offsetZ < -margin ||
+                values[rows[offsetZ + radius] + columns[offsetX + radius]] === 0
+            )
+                continue;
             drawn[written] = offsetX;
             drawn[written + 1] = offsetZ;
             written += 2;
@@ -376,7 +389,7 @@ export class GroundCoverField implements IWorldEntity {
 
             for (let sectorIndex = 0; sectorIndex < sectors.length; sectorIndex += 1) {
                 const sector = sectors[sectorIndex];
-                if (moved) sector.needsCompaction = true;
+                if (moved || sector.reach === null) sector.needsCompaction = true;
                 if (
                     sector.reach !== null &&
                     Math.abs(shortestAngleBetween(facing, sector.facing)) > halfView + sector.reach
@@ -384,7 +397,8 @@ export class GroundCoverField implements IWorldEntity {
                     sector.mesh.visible = false;
                     continue;
                 }
-                if (sector.needsCompaction) GroundCoverField.compactSector(layer, sector);
+                if (sector.needsCompaction)
+                    GroundCoverField.compactSector(layer, sector, facing, halfView);
                 sector.mesh.visible = sector.mesh.geometry.instanceCount > 0;
             }
         }
@@ -432,29 +446,17 @@ export class GroundCoverField implements IWorldEntity {
         this.materials.push(material);
         this.layers.push(layer);
 
-        const steadyRadius =
-            (GROUND_COVER.sectorCellMargin * cellSpacing) /
-            Math.sin(Math.PI / GROUND_COVER.sectorCount);
-        for (const band of layout.bands) {
-            const ranges: [number, number][] =
-                band.innerRadius > 0 || steadyRadius >= band.outerRadius
-                    ? [[band.innerRadius, band.outerRadius]]
-                    : [
-                          [0, steadyRadius],
-                          [steadyRadius, band.outerRadius],
-                      ];
-            this.addBand(kind, band, ranges, layer, material);
-        }
+        for (const band of layout.bands) this.addBand(kind, band, layer, material);
     }
 
     private addBand(
         kind: GroundCoverKind,
         band: ICoverBand,
-        ranges: readonly [number, number][],
         layer: ICoverLayer,
         material: MeshStandardMaterial
     ): void {
         const { cellSpacing } = layer;
+        const { innerRadius, outerRadius } = band;
         const cluster = kind.buildCluster(band);
         const attributes = cluster.attributes.map(
             ([name, values, itemSize]): [string, BufferAttribute] => [
@@ -464,62 +466,54 @@ export class GroundCoverField implements IWorldEntity {
         );
         const index = new BufferAttribute(cluster.indices, 1);
 
-        const sectorHalfSpan = Math.PI / GROUND_COVER.sectorCount;
+        const reach =
+            innerRadius > 0
+                ? Math.PI / GROUND_COVER.sectorCount +
+                  Math.asin(
+                      Math.min(1, (GROUND_COVER.sectorCellMargin * cellSpacing) / innerRadius)
+                  )
+                : null;
 
-        for (const [innerRadius, outerRadius] of ranges) {
-            const reach =
-                innerRadius > 0
-                    ? sectorHalfSpan +
-                      Math.asin(
-                          Math.min(1, (GROUND_COVER.sectorCellMargin * cellSpacing) / innerRadius)
-                      )
-                    : null;
+        GroundCoverField.collectSectorCells(innerRadius, outerRadius, cellSpacing).forEach(
+            (cellList, sector) => {
+                if (cellList.length === 0) return;
 
-            GroundCoverField.collectSectorCells(innerRadius, outerRadius, cellSpacing).forEach(
-                (cellList, sector) => {
-                    if (cellList.length === 0) return;
+                const cells = new Float32Array(cellList);
+                const capacity = cells.length / 2;
+                const drawnCells = new InstancedBufferAttribute(new Float32Array(cells.length), 2);
+                drawnCells.setUsage(DynamicDrawUsage);
+                const geometry = new InstancedBufferGeometry();
+                for (const [name, attribute] of attributes) geometry.setAttribute(name, attribute);
+                geometry.setAttribute("cellOffset", drawnCells);
+                geometry.setAttribute(
+                    "bandRange",
+                    new InstancedBufferAttribute(
+                        new Float32Array([innerRadius, outerRadius]),
+                        2,
+                        false,
+                        capacity
+                    )
+                );
+                geometry.setIndex(index);
+                geometry.instanceCount = 0;
 
-                    const cells = new Float32Array(cellList);
-                    const capacity = cells.length / 2;
-                    const drawnCells = new InstancedBufferAttribute(
-                        new Float32Array(cells.length),
-                        2
-                    );
-                    drawnCells.setUsage(DynamicDrawUsage);
-                    const geometry = new InstancedBufferGeometry();
-                    for (const [name, attribute] of attributes)
-                        geometry.setAttribute(name, attribute);
-                    geometry.setAttribute("cellOffset", drawnCells);
-                    geometry.setAttribute(
-                        "bandRange",
-                        new InstancedBufferAttribute(
-                            new Float32Array([innerRadius, outerRadius]),
-                            2,
-                            false,
-                            capacity
-                        )
-                    );
-                    geometry.setIndex(index);
-                    geometry.instanceCount = 0;
+                const mesh = new Mesh(geometry, material);
+                mesh.frustumCulled = false;
+                mesh.castShadow = false;
+                mesh.receiveShadow = true;
+                mesh.visible = false;
+                this.sceneObject.add(mesh);
+                freezeTransform(mesh);
 
-                    const mesh = new Mesh(geometry, material);
-                    mesh.frustumCulled = false;
-                    mesh.castShadow = false;
-                    mesh.receiveShadow = true;
-                    mesh.visible = false;
-                    this.sceneObject.add(mesh);
-                    freezeTransform(mesh);
-
-                    layer.sectors.push({
-                        mesh,
-                        cells,
-                        drawnCells,
-                        facing: GroundCoverField.sectorFacing(sector),
-                        reach,
-                        needsCompaction: true,
-                    });
-                }
-            );
-        }
+                layer.sectors.push({
+                    mesh,
+                    cells,
+                    drawnCells,
+                    facing: GroundCoverField.sectorFacing(sector),
+                    reach,
+                    needsCompaction: true,
+                });
+            }
+        );
     }
 }

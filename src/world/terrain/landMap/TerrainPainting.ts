@@ -107,6 +107,8 @@ export abstract class TerrainPainting extends TerrainAnalysis {
         );
     }
 
+    private fixedPointFlags: Uint8Array | null = null;
+
     private isFixedPoint(pointIndex: number): boolean {
         if (!this.fixedPointFlags) {
             const { pitDepth } = this.fields;

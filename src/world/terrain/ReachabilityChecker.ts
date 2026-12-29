@@ -18,8 +18,6 @@ const WALL = 2;
 
 const NO_SOLIDS: ReadonlySet<StaticCollider> = new Set();
 
-const neighbourOffsetsBySize = new Map<string, INeighbourOffsets>();
-
 type SeedPoint = Pick<IOpening, "x" | "z" | "facingX" | "facingZ">;
 
 export interface ITraversalLane {
@@ -35,12 +33,6 @@ export interface ILaneReachability {
     hasBypass: boolean;
     route: Vector2Tuple[];
     crossedSolids: ReadonlySet<StaticCollider>;
-}
-
-interface INeighbourOffsets {
-    walkSteps: NeighbourOffsets;
-    walkRises: Float32Array;
-    leapSteps: NeighbourOffsets;
 }
 
 class NeighbourOffsets {
@@ -129,13 +121,18 @@ class ReachabilityChecker {
         this.heights = landMap.walkableElevations(PLAYER_REACH.wadeDepth, PLAYER_REACH.slope);
         this.solid = new Uint8Array(this.heights.length);
         this.solidOwners = new Array<StaticCollider | null>(this.heights.length).fill(null);
-        const { walkSteps, walkRises, leapSteps } = neighbourOffsetsFor(
-            landMap.cellSize,
+        const { cellSize } = landMap;
+        const walkSteps = new NeighbourOffsets(1, Infinity, cellSize, this.side);
+        this.walkSteps = walkSteps;
+        this.walkRises = Float32Array.from(walkSteps.columns, (column, step) =>
+            walkRiseLimit(Math.hypot(column, walkSteps.rows[step]) * cellSize)
+        );
+        this.leapSteps = new NeighbourOffsets(
+            Math.floor(PLAYER_REACH.leapReach / cellSize),
+            PLAYER_REACH.leapReach,
+            cellSize,
             this.side
         );
-        this.walkSteps = walkSteps;
-        this.walkRises = walkRises;
-        this.leapSteps = leapSteps;
         this.seen = new Uint8Array(this.heights.length);
         this.blocked = new Uint8Array(this.heights.length);
         this.parent = new Int32Array(this.heights.length);
@@ -217,7 +214,7 @@ class ReachabilityChecker {
         return reachabilities;
     }
 
-    private *flood(start: number, target = -1): Generator<void> {
+    private *flood(start: number, target: number): Generator<void> {
         const { heights, seen, parent, queue, side, walkSteps, leapSteps, solid } = this;
         if (this.visitStamp === LAST_VISIT_STAMP) {
             seen.fill(0);
@@ -283,7 +280,7 @@ class ReachabilityChecker {
                     tail += 1;
                 }
             }
-            if (target >= 0 && seen[target] === stamp) return;
+            if (seen[target] === stamp) return;
             if (head % side === 0) yield;
         }
     }
@@ -546,28 +543,6 @@ function forEachCellInside(
         }
         visit(index);
     });
-}
-
-function neighbourOffsetsFor(cellSize: number, side: number): INeighbourOffsets {
-    const key = `${cellSize}:${side}`;
-    const cached = neighbourOffsetsBySize.get(key);
-    if (cached) return cached;
-
-    const walkSteps = new NeighbourOffsets(1, Infinity, cellSize, side);
-    const tables = {
-        walkSteps,
-        walkRises: Float32Array.from(walkSteps.columns, (column, step) =>
-            walkRiseLimit(Math.hypot(column, walkSteps.rows[step]) * cellSize)
-        ),
-        leapSteps: new NeighbourOffsets(
-            Math.floor(PLAYER_REACH.leapReach / cellSize),
-            PLAYER_REACH.leapReach,
-            cellSize,
-            side
-        ),
-    };
-    neighbourOffsetsBySize.set(key, tables);
-    return tables;
 }
 
 function convexOutlineOf(points: Float32Array): number[] {

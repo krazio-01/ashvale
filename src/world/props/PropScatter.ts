@@ -308,7 +308,7 @@ function scatterAgainstNeighbours(
               prop.footprintRadius * prop.scaleRange[1] * scaleBoost[1] +
               spacingGap
             : 0;
-        const maxDistance = host ? Math.max(clusterRadius, minDistance) : grove.radius;
+        const maxDistance = Math.max(clusterRadius, minDistance);
         const centerX = host ? host.localX : grove.centerX;
         const centerZ = host ? host.localZ : grove.centerZ;
 

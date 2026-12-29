@@ -34,9 +34,7 @@ export class WaterChannel {
 
     private constructor(courses: IWaterCourse[]) {
         let segmentCount = 0;
-        for (const course of courses) {
-            segmentCount += Math.max(0, course.points.length - 1);
-        }
+        for (const course of courses) segmentCount += course.points.length - 1;
 
         this.fromX = new Float32Array(segmentCount);
         this.fromZ = new Float32Array(segmentCount);
@@ -61,7 +59,6 @@ export class WaterChannel {
             for (let segment = 0; segment < courseSegments; segment += 1) {
                 const from = course.points[segment];
                 const to = course.points[segment + 1];
-                if (!from || !to) continue;
 
                 const reachX = to.x - from.x;
                 const reachZ = to.z - from.z;

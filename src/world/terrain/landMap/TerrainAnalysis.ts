@@ -194,29 +194,22 @@ export abstract class TerrainAnalysis extends TerrainGrid {
 
     protected refreshSteepness(indices: Int32Array, count: number): void {
         const { elevation, steepness } = this.fields;
-        const last = this.pointsPerSide - 1;
         for (let read = 0; read < count; read += 1) {
             const index = indices[read];
             const column = index % this.pointsPerSide;
             const row = Math.floor(index / this.pointsPerSide);
-            const leftColumn = Math.max(column - 1, 0);
-            const rightColumn = Math.min(column + 1, last);
-            const belowRow = Math.max(row - 1, 0);
-            const aboveRow = Math.min(row + 1, last);
-            const rowStart = row * this.pointsPerSide;
             steepness[index] = Math.max(
                 steepness[index],
                 Math.hypot(
-                    (elevation[rowStart + rightColumn] - elevation[rowStart + leftColumn]) /
-                        ((rightColumn - leftColumn) * this.cellSize),
-                    (elevation[aboveRow * this.pointsPerSide + column] -
-                        elevation[belowRow * this.pointsPerSide + column]) /
-                        ((aboveRow - belowRow) * this.cellSize)
+                    this.slopeAlong(elevation, row * this.pointsPerSide, column, 1),
+                    this.slopeAlong(elevation, column, row, this.pointsPerSide)
                 )
             );
         }
         this.areCliffGradientsStale = true;
     }
+
+    private areCliffGradientsStale = false;
 
     private refreshCliffGradients(): void {
         if (!this.areCliffGradientsStale) return;
@@ -265,28 +258,29 @@ export abstract class TerrainAnalysis extends TerrainGrid {
 
     protected measureCliffGradients(): void {
         const { elevation, cliffGradientX, cliffGradientZ } = this.fields;
-        const { pointsPerSide, cellSize } = this;
-        const last = pointsPerSide - 1;
+        const { pointsPerSide } = this;
 
-        for (let row = 0; row <= last; row += 1) {
-            const below = Math.max(row - 1, 0);
-            const above = Math.min(row + 1, last);
+        for (let row = 0; row < pointsPerSide; row += 1) {
             const rowStart = row * pointsPerSide;
-            const belowStart = below * pointsPerSide;
-            const aboveStart = above * pointsPerSide;
-            const rowSpan = (above - below) * cellSize;
-
-            for (let column = 0; column <= last; column += 1) {
-                const left = Math.max(column - 1, 0);
-                const right = Math.min(column + 1, last);
+            for (let column = 0; column < pointsPerSide; column += 1) {
                 const index = rowStart + column;
-
-                cliffGradientX[index] =
-                    (elevation[rowStart + right] - elevation[rowStart + left]) /
-                    ((right - left) * cellSize);
-                cliffGradientZ[index] =
-                    (elevation[aboveStart + column] - elevation[belowStart + column]) / rowSpan;
+                cliffGradientX[index] = this.slopeAlong(elevation, rowStart, column, 1);
+                cliffGradientZ[index] = this.slopeAlong(elevation, column, row, pointsPerSide);
             }
         }
+    }
+
+    private slopeAlong(
+        elevation: Float32Array,
+        lineStart: number,
+        position: number,
+        stride: number
+    ): number {
+        const before = Math.max(position - 1, 0);
+        const after = Math.min(position + 1, this.pointsPerSide - 1);
+        return (
+            (elevation[lineStart + after * stride] - elevation[lineStart + before * stride]) /
+            ((after - before) * this.cellSize)
+        );
     }
 }

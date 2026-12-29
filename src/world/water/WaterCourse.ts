@@ -23,7 +23,7 @@ import { FULL_TURN, lerp, smoothstep, type IPlanarPoint } from "@/lib/helpers";
 import {
     resampleSmoothPath,
     pathDirectionAt,
-    distanceToSegment,
+    isNearSegment,
     accumulatePathLengths,
     closestPointOnSegment,
     nearestPointIndexOf,
@@ -116,22 +116,9 @@ abstract class WaterCourseKind {
         point: IWaterPoint,
         linkPaths: ILinkPath[]
     ): boolean =>
-        linkPaths.some(
-            (corridor) =>
-                withinCorridorBounds(point.x, point.z, corridor, corridor.halfWidth) &&
-                WaterCourseKind.distanceToCorridorCentre(point, corridor) < corridor.halfWidth
+        linkPaths.some(({ fromX, fromZ, toX, toZ, halfWidth }) =>
+            isNearSegment(point.x, point.z, fromX, fromZ, toX, toZ, halfWidth)
         );
-
-    protected static distanceToCorridorCentre(point: IWaterPoint, corridor: ILinkPath): number {
-        return distanceToSegment(
-            point.x,
-            point.z,
-            corridor.fromX,
-            corridor.fromZ,
-            corridor.toX,
-            corridor.toZ
-        );
-    }
 
     protected static plainEndOf(ground: ISurfaceHeightProbe): ICourseEnd {
         return {
@@ -176,7 +163,6 @@ abstract class WaterCourseKind {
         rimReach: number
     ): boolean {
         const point = points[index];
-        if (!point) return false;
 
         const direction = pathDirectionAt(points, index, WaterCourseKind.scratchDirection);
         const reach = point.halfWidth + WATER_COURSE.shoreProbeMargin;
@@ -275,10 +261,18 @@ abstract class WaterCourseKind {
     ): IWaterPoint[][] {
         const solidPoints = WaterCourseKind.trimToSolidGround(points, ground, end);
         if (solidPoints.length < WATER_COURSE.minimumPointCount) return [];
-        WaterCourseKind.taperCourseEnds(solidPoints, end.taperLength);
-        WaterCourseKind.settleWaterline(solidPoints, ground);
-        WaterCourseKind.deepenTo(solidPoints, ground.border.waterDepth);
+        WaterCourseKind.settleCourse(solidPoints, ground, end.taperLength);
         return [solidPoints];
+    }
+
+    protected static settleCourse(
+        points: IWaterPoint[],
+        ground: ISurfaceHeightProbe,
+        taperLength = WATER_COURSE.endTaperLength
+    ): void {
+        WaterCourseKind.taperCourseEnds(points, taperLength);
+        WaterCourseKind.settleWaterline(points, ground);
+        WaterCourseKind.deepenTo(points, ground.border.waterDepth);
     }
 
     abstract readonly flows: boolean;
@@ -331,54 +325,6 @@ class RouteRiver extends WaterCourseKind {
     }
 
     private static readonly nearestOnBand: Vector2Tuple = [0, 0];
-
-    private static plannedPlot(
-        { regionFloors, ground, seed, occupiedRegions }: ICoursePlotInput,
-        { band, fords, exitOutward }: IPlannedWater
-    ): IWaterPoint[][] {
-        if (band.length === 0) return [];
-        const fordFrames = fords.map((claim) => boxFrameOf(claim, claim.yaw));
-        const isFordAt = ({ x, z }: IWaterPoint): boolean =>
-            fordFrames.some((frame) => isInsideBoxFrame(x, z, frame));
-        const noise = new FractalNoise(seed);
-        const end = exitOutward ? RouteRiver.exitEndOf(ground) : WaterCourseKind.plainEndOf(ground);
-        const anchors = RouteRiver.exitAnchorsOf(bandAnchorsOf(band), exitOutward, end.rimReach);
-        const straight = WaterCourseKind.resampleAlongSpline(anchors);
-        const shapedBySway = new Map<number, IWaterPoint[]>();
-        const shapedWith = (swayShare: number): IWaterPoint[] => {
-            const cached = shapedBySway.get(swayShare);
-            if (cached) return cached;
-            const points = straight.map((point) => ({ ...point }));
-            RouteRiver.meanderCourse(points, noise, swayShare);
-            WaterCourseKind.shapeCourseWidth(points, isFordAt, noise);
-            RouteRiver.keepInsideBand(points, anchors, band[0].halfDepth);
-            shapedBySway.set(swayShare, points);
-            return points;
-        };
-        const solidRunWith = (swayShare: number): number =>
-            WaterCourseKind.trimToSolidGround(shapedWith(swayShare), ground, end).length;
-        const straightRun = solidRunWith(0);
-        let swayShare = 1;
-        if (solidRunWith(1) < straightRun) {
-            let fits = 0;
-            let misses = 1;
-            for (let step = 0; step < WATER_COURSE.meanderFitSteps; step += 1) {
-                const middle = (fits + misses) / 2;
-                if (solidRunWith(middle) >= straightRun) fits = middle;
-                else misses = middle;
-            }
-            swayShare = fits;
-        }
-        const courses = WaterCourseKind.finishFlowingCourse(shapedWith(swayShare), ground, end);
-        if (courses.length === 0) return courses;
-        const bandFrames = band.map((claim) => boxFrameOf(claim, claim.yaw));
-        regionFloors.forEach((floor, index) => {
-            const floorFrame = boxFrameOf(floor, 0);
-            if (bandFrames.some((frame) => boxFrameGap(frame, floorFrame) <= 0))
-                occupiedRegions.add(index);
-        });
-        return courses;
-    }
 
     private static exitEndOf(ground: ISurfaceHeightProbe): ICourseEnd {
         const beyondLip = TERRAIN.edgeStripFade + ground.openingFaceRun;
@@ -444,8 +390,55 @@ class RouteRiver extends WaterCourseKind {
         return planned.riverId;
     }
 
-    plot(input: ICoursePlotInput): IWaterPoint[][] {
-        return RouteRiver.plannedPlot(input, input.planned);
+    plot({
+        regionFloors,
+        ground,
+        seed,
+        occupiedRegions,
+        planned: { band, fords, exitOutward },
+    }: ICoursePlotInput): IWaterPoint[][] {
+        if (band.length === 0) return [];
+        const fordFrames = fords.map((claim) => boxFrameOf(claim, claim.yaw));
+        const isFordAt = ({ x, z }: IWaterPoint): boolean =>
+            fordFrames.some((frame) => isInsideBoxFrame(x, z, frame));
+        const noise = new FractalNoise(seed);
+        const end = exitOutward ? RouteRiver.exitEndOf(ground) : WaterCourseKind.plainEndOf(ground);
+        const anchors = RouteRiver.exitAnchorsOf(bandAnchorsOf(band), exitOutward, end.rimReach);
+        const straight = WaterCourseKind.resampleAlongSpline(anchors);
+        const shapedBySway = new Map<number, IWaterPoint[]>();
+        const shapedWith = (swayShare: number): IWaterPoint[] => {
+            const cached = shapedBySway.get(swayShare);
+            if (cached) return cached;
+            const points = straight.map((point) => ({ ...point }));
+            RouteRiver.meanderCourse(points, noise, swayShare);
+            WaterCourseKind.shapeCourseWidth(points, isFordAt, noise);
+            RouteRiver.keepInsideBand(points, anchors, band[0].halfDepth);
+            shapedBySway.set(swayShare, points);
+            return points;
+        };
+        const solidRunWith = (swayShare: number): number =>
+            WaterCourseKind.trimToSolidGround(shapedWith(swayShare), ground, end).length;
+        const straightRun = solidRunWith(0);
+        let swayShare = 1;
+        if (solidRunWith(1) < straightRun) {
+            let fits = 0;
+            let misses = 1;
+            for (let step = 0; step < WATER_COURSE.meanderFitSteps; step += 1) {
+                const middle = (fits + misses) / 2;
+                if (solidRunWith(middle) >= straightRun) fits = middle;
+                else misses = middle;
+            }
+            swayShare = fits;
+        }
+        const courses = WaterCourseKind.finishFlowingCourse(shapedWith(swayShare), ground, end);
+        if (courses.length === 0) return courses;
+        const bandFrames = band.map((claim) => boxFrameOf(claim, claim.yaw));
+        regionFloors.forEach((floor, index) => {
+            const floorFrame = boxFrameOf(floor, 0);
+            if (bandFrames.some((frame) => boxFrameGap(frame, floorFrame) <= 0))
+                occupiedRegions.add(index);
+        });
+        return courses;
     }
 }
 
@@ -533,9 +526,7 @@ class BorderRiver extends WaterCourseKind {
             (point) => WaterCourseKind.crossesCorridor(point, linkPaths),
             new FractalNoise(seed + WATER_COURSE.borderSeedOffset)
         );
-        WaterCourseKind.taperCourseEnds(points);
-        WaterCourseKind.settleWaterline(points, ground);
-        WaterCourseKind.deepenTo(points, ground.border.waterDepth);
+        WaterCourseKind.settleCourse(points, ground);
 
         return [points];
     }
@@ -557,23 +548,24 @@ class Spring extends WaterCourseKind {
         const offsetDistance =
             Math.min(region.halfWidth, region.halfDepth) * SPRING.centreOffsetRatio;
 
-        const cx = region.centerX + Math.cos(angle) * offsetDistance;
-        const cz = region.centerZ + Math.sin(angle) * offsetDistance;
+        const springX = region.centerX + Math.cos(angle) * offsetDistance;
+        const springZ = region.centerZ + Math.sin(angle) * offsetDistance;
 
         const radius =
             SPRING.radiusBase +
-            noise.sample(cx * SPRING.shapeNoiseScale, cz * SPRING.shapeNoiseScale, 1) *
+            noise.sample(springX * SPRING.shapeNoiseScale, springZ * SPRING.shapeNoiseScale, 1) *
                 SPRING.radiusRange;
-        const dirAngle =
-            noise.sample(cz * SPRING.shapeNoiseScale, cx * SPRING.shapeNoiseScale, 1) * FULL_TURN;
-        const dx = Math.cos(dirAngle);
-        const dz = Math.sin(dirAngle);
+        const flowAngle =
+            noise.sample(springZ * SPRING.shapeNoiseScale, springX * SPRING.shapeNoiseScale, 1) *
+            FULL_TURN;
+        const flowX = Math.cos(flowAngle);
+        const flowZ = Math.sin(flowAngle);
 
-        const restingElevation = ground.elevationAt(cx, cz) - SPRING.restingDrop;
+        const restingElevation = ground.elevationAt(springX, springZ) - SPRING.restingDrop;
 
         const points: IWaterPoint[] = SPRING.anchorReaches.map((reach, index) => ({
-            x: cx + dx * (radius * reach),
-            z: cz + dz * (radius * reach),
+            x: springX + flowX * (radius * reach),
+            z: springZ + flowZ * (radius * reach),
             waterlineElevation: restingElevation,
             halfWidth:
                 SPRING.halfWidthRatios[index] > 0
@@ -677,16 +669,6 @@ function fordIndicesOf(
         if (isInsideOrientedBox(x, z, claim, claim.yaw)) indices.push(index);
     }
     return indices;
-}
-
-function withinCorridorBounds(x: number, z: number, link: ILinkPath, reach: number): boolean {
-    const pad = reach;
-    return (
-        x >= Math.min(link.fromX, link.toX) - pad &&
-        x <= Math.max(link.fromX, link.toX) + pad &&
-        z >= Math.min(link.fromZ, link.toZ) - pad &&
-        z <= Math.max(link.fromZ, link.toZ) + pad
-    );
 }
 
 function bandAnchorsOf(band: readonly IFeatureClaim[]): IPlanarPoint[] {

@@ -1,5 +1,3 @@
-import { store } from "@/store/store";
-import { worldTierOf } from "@/store/settingsSlice";
 import { addStaticColliderSteps, createStaticBody } from "@/systems/physics/RapierWorld";
 import type { RigidBody } from "@dimforge/rapier3d-compat";
 import {
@@ -508,18 +506,12 @@ export class TerrainSurface implements IWorldEntity {
     }
 
     private static paintGroundOverrides(
-        geometry: BufferGeometry,
         landMap: LandMap,
-        island: IIslandGeometry,
-        profile: ITerrainProfile,
-        rock: Color
+        { geometry, positions, pointIndices, coarseVertexCount, finePitDepths }: IIslandGeometry,
+        profile: ITerrainProfile
     ): void {
-        const { pointIndices, coarseVertexCount, finePitDepths } = island;
-        const positions = geometry.getAttribute("position");
         const normals = geometry.getAttribute("normal");
-        const positionArray = positions.array as Float32Array;
-        const normalArray = normals.array as Float32Array;
-        const vertexCount = positions.count;
+        const vertexCount = pointIndices.length;
         const colors = new Float32Array(vertexCount * 3);
         const groundBlends = new Float32Array(vertexCount * 4);
         const forestCovers = new Float32Array(vertexCount);
@@ -528,11 +520,10 @@ export class TerrainSurface implements IWorldEntity {
         const wildTop = TERRAIN.pathLevel + profile.grasslandHeight;
         const mountainSpan = Math.max(profile.mountainHeight, 1);
         const peak = new Color(profile.peakColor);
+        const rock = new Color(profile.rockColor);
         const strataRow = TERRAIN_DETAIL.strata;
         const strata: IStrataBands = {
-            bandHeight: metresToUnits(
-                strataRow.bandMetres[worldTierOf(store.getState().settings.values).lookTier]
-            ),
+            bandHeight: metresToUnits(strataRow.bandMetres[landMap.lookTier]),
             warpHeight: metresToUnits(strataRow.warpMetres),
             warpScaleX: 1 / metresToUnits(strataRow.warpWavelengths[0]),
             warpScaleZ: 1 / metresToUnits(strataRow.warpWavelengths[1]),
@@ -546,13 +537,13 @@ export class TerrainSurface implements IWorldEntity {
             const blendOffset = index * 4;
             const pointIndex = pointIndices[index];
             const isFine = index >= coarseVertexCount;
-            const localX = positionArray[offset];
-            const localZ = positionArray[offset + 2];
+            const localX = positions[offset];
+            const localZ = positions[offset + 2];
 
             TerrainSurface.readVertexFields(landMap, pointIndex, isFine, localX, localZ);
 
-            const heightRatio = clamp((positionArray[offset + 1] - wildTop) / mountainSpan, 0, 1);
-            const slope = 1 - Math.abs(normalArray[offset + 1]);
+            const heightRatio = clamp((positions[offset + 1] - wildTop) / mountainSpan, 0, 1);
+            const slope = 1 - Math.abs(normals.getY(index));
             const pitDepth = isFine
                 ? finePitDepths[index - coarseVertexCount]
                 : landMap.valueAtPoint("pitDepth", pointIndex);
@@ -582,12 +573,7 @@ export class TerrainSurface implements IWorldEntity {
                 override.strength === 0
                     ? 1
                     : 1 +
-                      TerrainSurface.strataShiftAt(
-                          strata,
-                          positionArray[offset + 1],
-                          localX,
-                          localZ
-                      ) *
+                      TerrainSurface.strataShiftAt(strata, positions[offset + 1], localX, localZ) *
                           override.strength;
             colors[offset] = override.red * strataGain;
             colors[offset + 1] = override.green * strataGain;
@@ -710,13 +696,7 @@ export class TerrainSurface implements IWorldEntity {
         const island = TerrainSurface.buildIslandGeometry(landMap);
 
         island.geometry.computeVertexNormals();
-        TerrainSurface.paintGroundOverrides(
-            island.geometry,
-            landMap,
-            island,
-            profile,
-            new Color(profile.rockColor)
-        );
+        TerrainSurface.paintGroundOverrides(landMap, island, profile);
         this.geometry = island.geometry;
 
         this.material = context.materialLibrary.style(
@@ -740,9 +720,7 @@ export class TerrainSurface implements IWorldEntity {
             rockDetailScale: new Vector3(
                 TerrainSurface.tileScale(GROUND_SURFACES.rock),
                 GROUND_SURFACES.rock.detail,
-                TERRAIN_DETAIL.rockProjectionBand[
-                    worldTierOf(store.getState().settings.values).lookTier
-                ]
+                TERRAIN_DETAIL.rockProjectionBand[landMap.lookTier]
             ),
             field: terrainFieldTexture,
             fieldFrame: new Vector4(

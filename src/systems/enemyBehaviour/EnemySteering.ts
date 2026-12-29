@@ -30,7 +30,7 @@ export class EnemySteering {
     private probeAgeSeconds = Number.POSITIVE_INFINITY;
     private probedHeading = 0;
     private probedLookahead = 0;
-    private avoidanceTurn: number | null = 0;
+    private avoidanceTurn = 0;
 
     constructor(body: ISteeringBody, registry: CombatRegistry) {
         this.body = body;
@@ -122,19 +122,13 @@ export class EnemySteering {
             this.probeAgeSeconds = 0;
             this.probedHeading = heading;
             this.probedLookahead = lookahead;
-            if (this.avoidanceTurn) forwardFromYaw(heading + this.avoidanceTurn, direction, length);
-            return;
         }
 
-        const turn = this.avoidanceTurn;
-        if (turn) forwardFromYaw(heading + turn, direction, horizontalLength(direction));
+        if (this.avoidanceTurn !== 0)
+            forwardFromYaw(heading + this.avoidanceTurn, direction, horizontalLength(direction));
     }
 
-    private probeAvoidanceTurn(
-        forwardX: number,
-        forwardZ: number,
-        lookahead: number
-    ): number | null {
+    private probeAvoidanceTurn(forwardX: number, forwardZ: number, lookahead: number): number {
         if (!this.body.isObstacleAhead(forwardX, forwardZ, lookahead)) {
             this.avoidanceSide = 0;
             return 0;
@@ -154,6 +148,6 @@ export class EnemySteering {
                 return angle * side;
             }
         }
-        return null;
+        return 0;
     }
 }
