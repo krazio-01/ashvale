@@ -1,0 +1,154 @@
+{
+  "asset": {
+    "generator": "glTF-Transform v4.5.0",
+    "version": "2.0"
+  },
+  "accessors": [
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 10126,
+      "max": [
+        0.036006245762109756,
+        0.979184091091156,
+        0.09362348169088364
+      ],
+      "min": [
+        -0.03559623658657074,
+        -0.00012001930736005306,
+        -0.1094178557395935
+      ],
+      "bufferView": 0,
+      "byteOffset": 0
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 10126,
+      "bufferView": 0,
+      "byteOffset": 12
+    },
+    {
+      "type": "VEC2",
+      "componentType": 5126,
+      "count": 10126,
+      "bufferView": 0,
+      "byteOffset": 24
+    },
+    {
+      "type": "SCALAR",
+      "componentType": 5123,
+      "count": 23925,
+      "bufferView": 1,
+      "byteOffset": 0
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 324032,
+      "byteStride": 32,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 324032,
+      "byteLength": 47852,
+      "target": 34963
+    }
+  ],
+  "samplers": [
+    {
+      "magFilter": 9729,
+      "minFilter": 9987,
+      "wrapS": 10497,
+      "wrapT": 10497
+    }
+  ],
+  "textures": [
+    {
+      "source": 1,
+      "sampler": 0
+    },
+    {
+      "source": 0,
+      "sampler": 0
+    },
+    {
+      "source": 2,
+      "sampler": 0
+    }
+  ],
+  "images": [
+    {
+      "name": "NormalGL_584980f7-4b2b-4363-951b-b38f98fabbed",
+      "mimeType": "image/png",
+      "uri": "TailorShear_normal.png"
+    },
+    {
+      "name": "Color_584980f7-4b2b-4363-951b-b38f98fabbed",
+      "mimeType": "image/jpeg",
+      "uri": "TailorShear_baseColor.jpg"
+    },
+    {
+      "name": "ORM_584980f7-4b2b-4363-951b-b38f98fabbed",
+      "mimeType": "image/jpeg",
+      "uri": "TailorShear_orm.jpg"
+    }
+  ],
+  "buffers": [
+    {
+      "uri": "TailorShear.bin",
+      "byteLength": 371884
+    }
+  ],
+  "materials": [
+    {
+      "name": "tripo_material_584980f7-4b2b-4363-951b-b38f98fabbed",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "metallicRoughnessTexture": {
+          "index": 2
+        }
+      },
+      "normalTexture": {
+        "index": 1
+      }
+    }
+  ],
+  "meshes": [
+    {
+      "name": "lo",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1,
+            "TEXCOORD_0": 2
+          },
+          "mode": 4,
+          "material": 0,
+          "indices": 3
+        }
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "lo",
+      "mesh": 0
+    }
+  ],
+  "scenes": [
+    {
+      "name": "Scene",
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "scene": 0
+}
