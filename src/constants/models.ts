@@ -273,12 +273,12 @@ export const MODELS = {
         modules: ["copingRow", "brokenColumn", "wallStub", "slab"],
         lods: ["/models/kits/RuinsEdge.lod1.gltf"],
     },
-    "/models/kits/SettlementEdge.gltf": {
-        category: "kits",
+    "/models/buildings/kits/SettlementEdge/SettlementEdge.gltf": {
+        category: "buildings/kits",
         name: "SettlementEdge",
         unitScale: 2,
         modules: ["kerbRail", "kerbRun", "kerbBroken", "slab"],
-        lods: ["/models/kits/SettlementEdge.lod1.gltf"],
+        lods: ["/models/buildings/kits/SettlementEdge/SettlementEdge.lod1.gltf"],
     },
     "/models/kits/SettlementHouses.gltf": {
         category: "kits",
@@ -323,8 +323,8 @@ export const MODELS = {
             "stepSlabC",
         ],
     },
-    "/models/kits/SettlementMarket.gltf": {
-        category: "kits",
+    "/models/buildings/kits/SettlementMarket/SettlementMarket.gltf": {
+        category: "buildings/kits",
         name: "SettlementMarket",
         unitScale: 2,
         modules: [
@@ -339,8 +339,8 @@ export const MODELS = {
             "waterWheel",
         ],
     },
-    "/models/kits/SettlementTeaHouse.gltf": {
-        category: "kits",
+    "/models/buildings/kits/SettlementTeaHouse/SettlementTeaHouse.gltf": {
+        category: "buildings/kits",
         name: "SettlementTeaHouse",
         unitScale: 2,
         modules: [

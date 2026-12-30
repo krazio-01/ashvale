@@ -141,9 +141,9 @@ export const OUTPOST_KIT = "/models/kits/WoodlandOutpost.gltf";
 
 export const BUILDINGS_KIT = "/models/kits/WoodlandBuildings.gltf";
 
-export const MARKET_KIT = "/models/kits/SettlementMarket.gltf";
+export const MARKET_KIT = "/models/buildings/kits/SettlementMarket/SettlementMarket.gltf";
 
-export const TEA_KIT = "/models/kits/SettlementTeaHouse.gltf";
+export const TEA_KIT = "/models/buildings/kits/SettlementTeaHouse/SettlementTeaHouse.gltf";
 
 export const HOUSES_KIT = "/models/kits/SettlementHouses.gltf";
 
@@ -527,7 +527,7 @@ export const blockerBandScene = (
         EDGE_FOOTING
     );
 
-export const SETTLEMENT_EDGE_PIECES = "/models/kits/SettlementEdge.gltf";
+export const SETTLEMENT_EDGE_PIECES = "/models/buildings/kits/SettlementEdge/SettlementEdge.gltf";
 
 export const RUINS_EDGE_PIECES = "/models/kits/RuinsEdge.gltf";
 
