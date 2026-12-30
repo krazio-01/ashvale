@@ -266,12 +266,12 @@ export const MODELS = {
             "perchStand",
         ],
     },
-    "/models/kits/RuinsEdge.gltf": {
-        category: "kits",
+    "/models/buildings/kits/RuinsEdge/RuinsEdge.gltf": {
+        category: "buildings/kits",
         name: "RuinsEdge",
         unitScale: 2,
         modules: ["copingRow", "brokenColumn", "wallStub", "slab"],
-        lods: ["/models/kits/RuinsEdge.lod1.gltf"],
+        lods: ["/models/buildings/kits/RuinsEdge/RuinsEdge.lod1.gltf"],
     },
     "/models/buildings/kits/SettlementEdge/SettlementEdge.gltf": {
         category: "buildings/kits",
@@ -386,12 +386,15 @@ export const MODELS = {
         unitScale: 2,
         modules: ["clusterLarge", "clusterSmall"],
     },
-    "/models/kits/WoodlandEdge.gltf": {
-        category: "kits",
+    "/models/buildings/kits/WoodlandEdge/WoodlandEdge.gltf": {
+        category: "buildings/kits",
         name: "WoodlandEdge",
         unitScale: 2,
         modules: ["rootClump", "fallenLog"],
-        lods: ["/models/kits/WoodlandEdge.lod1.gltf", "/models/kits/WoodlandEdge.lod2.gltf"],
+        lods: [
+            "/models/buildings/kits/WoodlandEdge/WoodlandEdge.lod1.gltf",
+            "/models/buildings/kits/WoodlandEdge/WoodlandEdge.lod2.gltf",
+        ],
     },
     "/models/buildings/kits/WoodlandLore/WoodlandLore.gltf": {
         category: "buildings/kits",

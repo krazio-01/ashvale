@@ -529,9 +529,9 @@ export const blockerBandScene = (
 
 export const SETTLEMENT_EDGE_PIECES = "/models/buildings/kits/SettlementEdge/SettlementEdge.gltf";
 
-export const RUINS_EDGE_PIECES = "/models/kits/RuinsEdge.gltf";
+export const RUINS_EDGE_PIECES = "/models/buildings/kits/RuinsEdge/RuinsEdge.gltf";
 
-const WOODLAND_EDGE_PIECES = "/models/kits/WoodlandEdge.gltf";
+const WOODLAND_EDGE_PIECES = "/models/buildings/kits/WoodlandEdge/WoodlandEdge.gltf";
 
 const BRICKS: readonly SceneModel[] = [
     "/models/buildings/village/Prop_Brick1.gltf",
