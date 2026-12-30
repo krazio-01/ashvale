@@ -11,7 +11,6 @@ import {
 import type {
     IChapterTier,
     IChapterBoss,
-    IChapterRegion,
     IEraCommitSample,
     IEraSignals,
     IGithubCommit,
@@ -31,6 +30,7 @@ import {
     fetchTotalCommitCount,
     fetchTreeAtCommit,
     isCommitDescendedFrom,
+    isRateLimitError,
 } from "@/services/github/GithubService";
 import { planChapterWorld } from "@/services/realm/worldPlanner/WorldPlanner";
 
@@ -333,7 +333,7 @@ function buildChapter(
             repositoryFullName: context.repositoryFullName,
             chapterPosition,
             span,
-            repositoryFileCount: resolveRepositoryFileCount(geometry.regions),
+            repositoryFileCount: tree.files.length,
             bossRegionId: geometry.bossRegionId,
             boss,
         }),
@@ -508,14 +508,6 @@ async function resolveChapterSample(
     }
 }
 
-function isRateLimitError(error: unknown): boolean {
-    return (
-        error instanceof HttpError &&
-        (error.statusCode === HttpStatus.FORBIDDEN ||
-            error.statusCode === HttpStatus.TOO_MANY_REQUESTS)
-    );
-}
-
 function assignBossAppearanceCounts(chapters: IRealmChapter[]): IRealmChapter[] {
     const appearanceCountByLogin = new Map<string, number>();
 
@@ -595,10 +587,6 @@ function describeTimespan(span: IChapterSpan): string {
     return startYear === endYear
         ? CHAPTER_TEXT.story.lasted(startYear)
         : CHAPTER_TEXT.story.stretched(startYear, endYear);
-}
-
-function resolveRepositoryFileCount(regions: IChapterRegion[]): number {
-    return regions.find((region) => region.regionId === ROOT_REGION.id)?.fileCount ?? 0;
 }
 
 function resolveChapterPosition(chapterIndex: number, chapterCount: number): ChapterPosition {

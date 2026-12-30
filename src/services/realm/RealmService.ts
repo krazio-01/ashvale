@@ -4,7 +4,14 @@ import Realm, { CACHE_BUST_COUNTER } from "@/models/Realm";
 import { fetchCommitAtPosition } from "@/services/github/GithubService";
 import { generateRealm } from "@/services/realm/RealmGenerator";
 import type { IFeaturedRealm, IGithubCommit, IResolvedRealm } from "@/types/realm";
-import { FEATURED_REALM_LIMIT, HEAD_CHECK_TTL_MS, NEWEST_COMMIT_POSITION } from "@/constants/realm";
+import {
+    FEATURED_REALM_LIMIT,
+    GITHUB_API,
+    HEAD_CHECK_TTL_MS,
+    NEWEST_COMMIT_POSITION,
+} from "@/constants/realm";
+import { ERRORS, HttpStatus } from "@/constants/strings";
+import { HttpError } from "@/lib/ResponseWrapper";
 
 const pendingResolutions = new Map<string, Promise<IResolvedRealm>>();
 
@@ -12,6 +19,10 @@ export async function resolveRealm(
     requestedOwner: string,
     requestedName: string
 ): Promise<IResolvedRealm> {
+    for (const part of [requestedOwner, requestedName])
+        if (!GITHUB_API.repositoryPartPattern.test(part))
+            throw new HttpError(ERRORS.repositoryNameInvalid, HttpStatus.NOT_FOUND);
+
     const repositoryOwner = requestedOwner.toLowerCase();
     const repositoryName = requestedName.toLowerCase();
 

@@ -316,6 +316,7 @@ export const ERRORS = {
     lookBudget: (kind: string, field: string, value: number, limit: number) =>
         `${kind} look cost ${field} is ${value}, over its budget of ${limit}`,
     repositoryEmpty: "this repository has no commits yet",
+    repositoryNameInvalid: "that is not a github repository name",
     worldPlanFailed: "the world plan failed its checks after every re-plan",
     githubCommitTotalMissing: "github would not report a commit total",
     commitPositionMissing: (position: number) => `no commit at position ${position}`,

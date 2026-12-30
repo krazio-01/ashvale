@@ -194,6 +194,7 @@ export const ROOT_REGION = {
 export const GITHUB_API = {
     baseUrl: "https://api.github.com",
     requestTimeoutMs: 30000,
+    repositoryPartPattern: /^(?!\.{1,2}$)[\w.-]+$/,
 };
 
 export const SMALL_REPOSITORY_FILE_LIMIT = 400;

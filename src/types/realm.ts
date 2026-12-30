@@ -263,7 +263,6 @@ export interface IGithubFile {
 export interface IGithubTree {
     directoryPaths: string[];
     files: IGithubFile[];
-    isTruncated: boolean;
     unavailablePaths: string[];
 }
 

@@ -305,9 +305,11 @@ async function fetchSubtreeOrEmpty(
 
         return buildTreeFromPayload(payload, `${root.path}/`);
     } catch (error) {
+        if (isRateLimitError(error)) throw error;
+
         console.warn(LOG_MESSAGES.subtreeUnavailable(root.path), error);
 
-        return { directoryPaths: [], files: [], isTruncated: true, unavailablePaths: [root.path] };
+        return { directoryPaths: [], files: [], unavailablePaths: [root.path] };
     }
 }
 
@@ -322,14 +324,13 @@ function buildTreeFromPayload(payload: ITreePayload, pathPrefix = ""): IGithubTr
         else if (entry.type === FILE_ENTRY_TYPE) files.push({ path, sha: entry.sha });
     }
 
-    return { directoryPaths, files, isTruncated: payload.truncated, unavailablePaths: [] };
+    return { directoryPaths, files, unavailablePaths: [] };
 }
 
 function mergeTrees(trees: IGithubTree[]): IGithubTree {
     return {
         directoryPaths: trees.flatMap((tree) => tree.directoryPaths),
         files: trees.flatMap((tree) => tree.files),
-        isTruncated: trees.some((tree) => tree.isTruncated),
         unavailablePaths: trees.flatMap((tree) => tree.unavailablePaths),
     };
 }
@@ -395,4 +396,12 @@ function buildGithubError(status: number, headers: ResponseHeaders, path: string
         default:
             return new HttpError(ERRORS.githubResponded(status, path), HttpStatus.BAD_GATEWAY);
     }
+}
+
+export function isRateLimitError(error: unknown): boolean {
+    return (
+        error instanceof HttpError &&
+        (error.statusCode === HttpStatus.FORBIDDEN ||
+            error.statusCode === HttpStatus.TOO_MANY_REQUESTS)
+    );
 }
