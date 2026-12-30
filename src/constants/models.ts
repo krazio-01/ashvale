@@ -374,8 +374,8 @@ export const MODELS = {
             "stepSlabC",
         ],
     },
-    "/models/kits/WoodlandCamp.gltf": {
-        category: "kits",
+    "/models/buildings/kits/WoodlandCamp/WoodlandCamp.gltf": {
+        category: "buildings/kits",
         name: "WoodlandCamp",
         unitScale: 2,
         modules: ["campfire", "bedroll", "firewoodPile", "logSeat", "rack"],
@@ -405,8 +405,8 @@ export const MODELS = {
         unitScale: 2,
         modules: ["wallCourse", "wallBroken", "corner", "floorSlab", "rubble", "stair"],
     },
-    "/models/kits/WoodlandOutpost.gltf": {
-        category: "kits",
+    "/models/buildings/kits/WoodlandOutpost/WoodlandOutpost.gltf": {
+        category: "buildings/kits",
         name: "WoodlandOutpost",
         unitScale: 2,
         modules: ["sawhorse", "watchPlatform"],
