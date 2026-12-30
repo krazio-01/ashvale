@@ -127,7 +127,7 @@ const PAVING_SINK = -0.03;
 
 const PAVING_TILE_METRES = 2;
 
-export const SHRINE_KIT = "/models/kits/WoodlandShrine.gltf";
+export const SHRINE_KIT = "/models/buildings/kits/WoodlandShrine/WoodlandShrine.gltf";
 
 export const CAMP_KIT = "/models/buildings/kits/WoodlandCamp/WoodlandCamp.gltf";
 
@@ -135,7 +135,7 @@ export const MASONRY_KIT = "/models/buildings/kits/WoodlandMasonry/WoodlandMason
 
 export const CANOPY_KIT = "/models/buildings/kits/WoodlandCanopy/WoodlandCanopy.gltf";
 
-export const TEMPLE_KIT = "/models/kits/WoodlandTemple.gltf";
+export const TEMPLE_KIT = "/models/buildings/kits/WoodlandTemple/WoodlandTemple.gltf";
 
 export const OUTPOST_KIT = "/models/buildings/kits/WoodlandOutpost/WoodlandOutpost.gltf";
 

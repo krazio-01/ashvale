@@ -439,14 +439,14 @@ export const MODELS = {
             "/models/buildings/kits/WoodlandRockCuts/WoodlandRockCuts.lod2.gltf",
         ],
     },
-    "/models/kits/WoodlandShrine.gltf": {
-        category: "kits",
+    "/models/buildings/kits/WoodlandShrine/WoodlandShrine.gltf": {
+        category: "buildings/kits",
         name: "WoodlandShrine",
         unitScale: 2,
         modules: ["prayerFlags", "sacredRope", "lantern", "paving"],
     },
-    "/models/kits/WoodlandTemple.gltf": {
-        category: "kits",
+    "/models/buildings/kits/WoodlandTemple/WoodlandTemple.gltf": {
+        category: "buildings/kits",
         name: "WoodlandTemple",
         unitScale: 2,
         modules: [
