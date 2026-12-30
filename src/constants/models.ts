@@ -380,8 +380,8 @@ export const MODELS = {
         unitScale: 2,
         modules: ["campfire", "bedroll", "firewoodPile", "logSeat", "rack"],
     },
-    "/models/kits/WoodlandCanopy.gltf": {
-        category: "kits",
+    "/models/buildings/kits/WoodlandCanopy/WoodlandCanopy.gltf": {
+        category: "buildings/kits",
         name: "WoodlandCanopy",
         unitScale: 2,
         modules: ["clusterLarge", "clusterSmall"],
@@ -411,14 +411,14 @@ export const MODELS = {
         unitScale: 2,
         modules: ["sawhorse", "watchPlatform"],
     },
-    "/models/kits/WoodlandRavine.gltf": {
-        category: "kits",
+    "/models/buildings/kits/WoodlandRavine/WoodlandRavine.gltf": {
+        category: "buildings/kits",
         name: "WoodlandRavine",
         unitScale: 2,
         modules: ["cliffPanel8", "cliffPanel4", "ledge", "cap"],
     },
-    "/models/kits/WoodlandRockCuts.gltf": {
-        category: "kits",
+    "/models/buildings/kits/WoodlandRockCuts/WoodlandRockCuts.gltf": {
+        category: "buildings/kits",
         name: "WoodlandRockCuts",
         unitScale: 2,
         modules: [
@@ -435,8 +435,8 @@ export const MODELS = {
             "strataStack",
         ],
         lods: [
-            "/models/kits/WoodlandRockCuts.lod1.gltf",
-            "/models/kits/WoodlandRockCuts.lod2.gltf",
+            "/models/buildings/kits/WoodlandRockCuts/WoodlandRockCuts.lod1.gltf",
+            "/models/buildings/kits/WoodlandRockCuts/WoodlandRockCuts.lod2.gltf",
         ],
     },
     "/models/kits/WoodlandShrine.gltf": {
