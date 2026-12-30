@@ -3,6 +3,7 @@ import type { TerrainHeightField, IPreparedStamp } from "@/world/terrain/Terrain
 import { distanceOutsideOrientedBox } from "@/lib/groundBoxes";
 import { TERRAIN, TERRAIN_DETAIL, metresToUnits } from "@/constants/world";
 import { lerp } from "@/lib/helpers";
+import type { IRefinement } from "@/world/terrain/landMap/TerrainGrid";
 import { TerrainPainting } from "@/world/terrain/landMap/TerrainPainting";
 
 export class LandMap extends TerrainPainting {
@@ -89,51 +90,43 @@ export class LandMap extends TerrainPainting {
     }
 
     private *refineAroundStamps(heightField: TerrainHeightField): Generator<void> {
-        const { maximumFactor, marginCells, clearanceCells, faceQuads, cellMetres } =
-            TERRAIN.stampRefinement;
-        const { cellsPerSide, pointsPerSide, cellSize, originX, originZ } = this;
-        const drawnFace = cellSize * 2;
-        const stamps = heightField.preparedStamps.filter((relief) => relief.faceWidth < drawnFace);
-        const { edgeOpenings } = heightField;
-        if (stamps.length === 0 && edgeOpenings.length === 0) return;
-        const tierFactor = Math.min(
-            Math.ceil(cellSize / metresToUnits(cellMetres[heightField.lookTier])),
-            maximumFactor
+        const { cellSize } = this;
+        const stamps = heightField.preparedStamps.filter(
+            (relief) => relief.faceWidth < cellSize * 2
         );
-        const narrowestFace = stamps.reduce(
-            (narrowest, relief) => Math.min(narrowest, relief.faceWidth),
-            Infinity
-        );
-        const factor =
-            edgeOpenings.length > 0
-                ? tierFactor
-                : Math.min(Math.ceil((cellSize * faceQuads) / narrowestFace), tierFactor);
+        const factor = this.refinementFactor(stamps, heightField.edgeOpenings.length > 0);
         if (factor === 1) return;
 
-        const hasClearGround = (row: number, column: number): boolean => {
-            if (
-                row < clearanceCells ||
-                column < clearanceCells ||
-                row + clearanceCells >= cellsPerSide ||
-                column + clearanceCells >= cellsPerSide
-            )
-                return false;
-            for (
-                let pointRow = row - clearanceCells;
-                pointRow <= row + clearanceCells + 1;
-                pointRow += 1
-            )
-                for (
-                    let pointColumn = column - clearanceCells;
-                    pointColumn <= column + clearanceCells + 1;
-                    pointColumn += 1
-                )
-                    if (!this.hasGroundAtPoint(pointRow * pointsPerSide + pointColumn))
-                        return false;
+        const slotOfCell = new Int32Array(this.cellsPerSide * this.cellsPerSide).fill(-1);
+        const cells = yield* this.claimRefinedCells(heightField, stamps, slotOfCell);
+        if (cells.length > 0)
+            this.refinementData = yield* this.sampleRefinedCells(
+                heightField,
+                factor,
+                slotOfCell,
+                cells
+            );
+    }
 
-            return true;
-        };
-        const slotOfCell = new Int32Array(cellsPerSide * cellsPerSide).fill(-1);
+    private refinementFactor(stamps: readonly IPreparedStamp[], hasOpenings: boolean): number {
+        if (stamps.length === 0 && !hasOpenings) return 1;
+        const { maximumFactor, faceQuads, cellMetres } = TERRAIN.stampRefinement;
+        const tierFactor = Math.min(
+            Math.ceil(this.cellSize / metresToUnits(cellMetres[this.lookTier])),
+            maximumFactor
+        );
+        if (hasOpenings) return tierFactor;
+        const narrowestFace = Math.min(...stamps.map(({ faceWidth }) => faceWidth));
+        return Math.min(Math.ceil((this.cellSize * faceQuads) / narrowestFace), tierFactor);
+    }
+
+    private *claimRefinedCells(
+        { edgeOpenings }: TerrainHeightField,
+        stamps: readonly IPreparedStamp[],
+        slotOfCell: Int32Array
+    ): Generator<void, number[]> {
+        const { cellsPerSide, cellSize, originX, originZ } = this;
+        const reach = cellSize * TERRAIN.stampRefinement.marginCells;
         const refinedCells: number[] = [];
         const rejectedCells: number[] = [];
         const noGround = -2;
@@ -142,139 +135,114 @@ export class LandMap extends TerrainPainting {
             centerZ: number,
             extentX: number,
             extentZ: number,
-            margin: number,
             isInBand: (x: number, z: number) => boolean
         ): void => {
-            const firstColumn = Math.max(
-                0,
-                Math.floor((centerX - extentX - margin - originX) / cellSize)
-            );
+            const firstColumn = Math.max(0, Math.floor((centerX - extentX - originX) / cellSize));
             const lastColumn = Math.min(
                 cellsPerSide - 1,
-                Math.ceil((centerX + extentX + margin - originX) / cellSize)
+                Math.ceil((centerX + extentX - originX) / cellSize)
             );
-            const firstRow = Math.max(
-                0,
-                Math.floor((centerZ - extentZ - margin - originZ) / cellSize)
-            );
+            const firstRow = Math.max(0, Math.floor((centerZ - extentZ - originZ) / cellSize));
             const lastRow = Math.min(
                 cellsPerSide - 1,
-                Math.ceil((centerZ + extentZ + margin - originZ) / cellSize)
+                Math.ceil((centerZ + extentZ - originZ) / cellSize)
             );
             for (let row = firstRow; row <= lastRow; row += 1)
                 for (let column = firstColumn; column <= lastColumn; column += 1) {
                     const cell = row * cellsPerSide + column;
-                    if (
-                        slotOfCell[cell] !== -1 ||
-                        !isInBand(
-                            originX + (column + 0.5) * cellSize,
-                            originZ + (row + 0.5) * cellSize
-                        )
-                    )
-                        continue;
-                    if (!hasClearGround(row, column)) {
-                        slotOfCell[cell] = noGround;
-                        rejectedCells.push(cell);
-                        continue;
-                    }
-                    slotOfCell[cell] = refinedCells.length;
-                    refinedCells.push(cell);
+                    if (slotOfCell[cell] !== -1) continue;
+                    const x = originX + (column + 0.5) * cellSize;
+                    const z = originZ + (row + 0.5) * cellSize;
+                    if (!isInBand(x, z)) continue;
+                    const hasGround = this.hasClearGround(row, column);
+                    slotOfCell[cell] = hasGround ? refinedCells.length : noGround;
+                    (hasGround ? refinedCells : rejectedCells).push(cell);
                 }
         };
         for (const relief of stamps) {
-            const margin = relief.faceWidth + cellSize * marginCells;
-            claimCells(
-                relief.centerX,
-                relief.centerZ,
-                relief.extentX,
-                relief.extentZ,
-                margin,
-                (x, z) =>
-                    LandMap.isInStampBand(relief, margin, x - relief.centerX, z - relief.centerZ)
+            const { centerX, centerZ, extentX, extentZ, faceWidth } = relief;
+            const margin = faceWidth + reach;
+            claimCells(centerX, centerZ, extentX + margin, extentZ + margin, (x, z) =>
+                LandMap.isInStampBand(relief, margin, x - centerX, z - centerZ)
             );
             yield;
         }
         for (const opening of edgeOpenings) {
-            const outside = cellSize * marginCells;
-            claimCells(
-                opening.frame.centerX,
-                opening.frame.centerZ,
-                opening.extentX,
-                opening.extentZ,
-                0,
-                (x, z) => opening.isNearLip(x, z, outside)
+            const { centerX, centerZ } = opening.frame;
+            claimCells(centerX, centerZ, opening.extentX, opening.extentZ, (x, z) =>
+                opening.isNearLip(x, z, reach)
             );
             yield;
         }
-        if (refinedCells.length === 0) return;
         for (const cell of rejectedCells) slotOfCell[cell] = -1;
+        return refinedCells;
+    }
 
+    private hasClearGround(row: number, column: number): boolean {
+        const { clearanceCells } = TERRAIN.stampRefinement;
+        const { cellsPerSide, pointsPerSide } = this;
+        if (
+            Math.min(row, column) < clearanceCells ||
+            Math.max(row, column) + clearanceCells >= cellsPerSide
+        )
+            return false;
+        const across = clearanceCells * 2 + 2;
+        const firstPoint = (row - clearanceCells) * pointsPerSide + column - clearanceCells;
+        for (let down = 0; down < across; down += 1)
+            for (let along = 0; along < across; along += 1)
+                if (!this.hasGroundAtPoint(firstPoint + down * pointsPerSide + along)) return false;
+        return true;
+    }
+
+    private *sampleRefinedCells(
+        heightField: TerrainHeightField,
+        factor: number,
+        slotOfCell: Int32Array,
+        cells: readonly number[]
+    ): Generator<void, IRefinement> {
+        const { cellsPerSide, pointsPerSide, cellSize, originX, originZ } = this;
+        const { elevation, pitDepth } = this.fields;
         const verticesPerSide = factor + 1;
         const verticesPerCell = verticesPerSide * verticesPerSide;
-        const heights = new Float32Array(refinedCells.length * verticesPerCell);
-        const pitDepths = new Float32Array(heights.length);
         const quadsPerCell = factor * factor;
-        const flips = new Uint8Array(refinedCells.length * quadsPerCell);
-        const { elevation, pitDepth } = this.fields;
+        const heights = new Float32Array(cells.length * verticesPerCell);
+        const pitDepths = new Float32Array(heights.length);
+        const flips = new Uint8Array(cells.length * quadsPerCell);
         const sample = createTerrainSample();
-        for (let slot = 0; slot < refinedCells.length; slot += 1) {
-            const cell = refinedCells[slot];
+        for (let slot = 0; slot < cells.length; slot += 1) {
+            const cell = cells[slot];
             const column = cell % cellsPerSide;
             const row = (cell - column) / cellsPerSide;
             const nearLeft = row * pointsPerSide + column;
-            const isLeftOpen = slotOfCell[cell - 1] < 0;
-            const isRightOpen = slotOfCell[cell + 1] < 0;
-            const isNearOpen = slotOfCell[cell - cellsPerSide] < 0;
-            const isFarOpen = slotOfCell[cell + cellsPerSide] < 0;
-            for (let down = 0; down <= factor; down += 1)
+            for (let down = 0; down <= factor; down += 1) {
+                const downRatio = down / factor;
+                const rowStep = Number(down === factor) - Number(down === 0);
                 for (let across = 0; across <= factor; across += 1) {
                     const target = slot * verticesPerCell + down * verticesPerSide + across;
                     const acrossRatio = across / factor;
-                    const downRatio = down / factor;
-                    const isOpenEdge =
-                        (across === 0 && isLeftOpen) ||
-                        (across === factor && isRightOpen) ||
-                        (down === 0 && isNearOpen) ||
-                        (down === factor && isFarOpen);
-                    const isCorner =
-                        (across === 0 || across === factor) && (down === 0 || down === factor);
-                    if (isCorner || isOpenEdge) {
-                        const isSideEdge = across === 0 || across === factor;
+                    const columnStep = Number(across === factor) - Number(across === 0);
+                    const isEdge = rowStep !== 0 || columnStep !== 0;
+                    const isCorner = rowStep !== 0 && columnStep !== 0;
+                    const neighborSlot = isEdge
+                        ? slotOfCell[cell + rowStep * cellsPerSide + columnStep]
+                        : -1;
+                    if (isCorner || (isEdge && neighborSlot < 0)) {
+                        const isSideEdge = columnStep !== 0;
                         const start =
                             nearLeft +
-                            (across === factor ? 1 : 0) +
-                            (!isSideEdge && down === factor ? pointsPerSide : 0);
+                            (columnStep > 0 ? 1 : 0) +
+                            (!isSideEdge && rowStep > 0 ? pointsPerSide : 0);
                         const end = start + (isSideEdge ? pointsPerSide : 1);
                         const along = isSideEdge ? downRatio : acrossRatio;
                         heights[target] = lerp(elevation[start], elevation[end], along);
                         pitDepths[target] = lerp(pitDepth[start], pitDepth[end], along);
                         continue;
                     }
-                    const sharedNeighbor =
-                        across === 0
-                            ? cell - 1
-                            : across === factor
-                              ? cell + 1
-                              : down === 0
-                                ? cell - cellsPerSide
-                                : down === factor
-                                  ? cell + cellsPerSide
-                                  : -1;
-                    const sharedSlot = sharedNeighbor < 0 ? -1 : slotOfCell[sharedNeighbor];
-                    if (sharedSlot >= 0 && sharedSlot < slot) {
+                    if (neighborSlot >= 0 && neighborSlot < slot) {
                         const source =
-                            sharedSlot * verticesPerCell +
-                            (sharedNeighbor === cell - cellsPerSide
-                                ? factor
-                                : sharedNeighbor === cell + cellsPerSide
-                                  ? 0
-                                  : down) *
-                                verticesPerSide +
-                            (sharedNeighbor === cell - 1
-                                ? factor
-                                : sharedNeighbor === cell + 1
-                                  ? 0
-                                  : across);
+                            neighborSlot * verticesPerCell +
+                            (down - rowStep * factor) * verticesPerSide +
+                            (across - columnStep * factor);
                         heights[target] = heights[source];
                         pitDepths[target] = pitDepths[source];
                         continue;
@@ -287,25 +255,23 @@ export class LandMap extends TerrainPainting {
                     heights[target] = sample.elevation;
                     pitDepths[target] = sample.pitDepth;
                 }
+            }
             for (let down = 0; down < factor; down += 1)
                 for (let across = 0; across < factor; across += 1) {
                     const nearLeftVertex = slot * verticesPerCell + down * verticesPerSide + across;
                     const farLeftVertex = nearLeftVertex + verticesPerSide;
-                    flips[slot * quadsPerCell + down * factor + across] =
-                        Math.abs(heights[nearLeftVertex] - heights[farLeftVertex + 1]) <
-                        Math.abs(heights[nearLeftVertex + 1] - heights[farLeftVertex])
-                            ? 1
-                            : 0;
+                    const mainSpread = Math.abs(
+                        heights[nearLeftVertex] - heights[farLeftVertex + 1]
+                    );
+                    const otherSpread = Math.abs(
+                        heights[nearLeftVertex + 1] - heights[farLeftVertex]
+                    );
+                    flips[slot * quadsPerCell + down * factor + across] = Number(
+                        mainSpread < otherSpread
+                    );
                 }
             yield;
         }
-        this.refinementData = {
-            factor,
-            slotOfCell,
-            cells: Int32Array.from(refinedCells),
-            heights,
-            pitDepths,
-            flips,
-        };
+        return { factor, slotOfCell, cells: Int32Array.from(cells), heights, pitDepths, flips };
     }
 }

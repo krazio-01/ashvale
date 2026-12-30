@@ -185,6 +185,14 @@ export function smoothingFactor(rate: number, deltaSeconds = 1): number {
     return 1 - Math.exp(-rate * deltaSeconds);
 }
 
+export function outwardOffset(index: number, step: number): number {
+    return ((index & 1) === 1 ? 1 : -1) * Math.ceil(index / 2) * step;
+}
+
+export function hangingArc(share: number): number {
+    return 4 * share * (1 - share);
+}
+
 export function moveTowards(value: number, target: number, maxStep: number): number {
     return target > value ? Math.min(target, value + maxStep) : Math.max(target, value - maxStep);
 }
@@ -210,6 +218,10 @@ export function yawTowards(from: Vector3, to: Vector3): number {
     return yawFromDirection(to.x - from.x, to.z - from.z);
 }
 
+export function isFacing(from: Vector3, yaw: number, to: Vector3, halfArc: number): boolean {
+    return Math.abs(shortestAngleBetween(yaw, yawTowards(from, to))) <= halfArc;
+}
+
 export function mirroredYaw(yaw: number, leanAngle: number, lineYaw: number): number {
     return 2 * lineYaw - yaw - 2 * leanAngle;
 }
@@ -232,6 +244,14 @@ export function leapTravel(distance: number, leaperRadius: number, targetRadius:
     return Math.max(distance - leaperRadius - targetRadius, 0);
 }
 
+export function riseSpeed(height: number, gravity: number): number {
+    return Math.sqrt(2 * gravity * height);
+}
+
+export function secondsToFall(drop: number, upSpeed: number, gravity: number): number {
+    return (upSpeed + Math.sqrt(upSpeed ** 2 + 2 * gravity * Math.max(drop, 0))) / gravity;
+}
+
 export function leapLaunch(
     apexRise: number,
     headroom: number,
@@ -240,9 +260,8 @@ export function leapLaunch(
     gravity: number,
     out: ILeapLaunch
 ): ILeapLaunch {
-    out.riseSpeed = Math.sqrt(2 * gravity * clamp(headroom, 0, apexRise));
-    out.airSeconds =
-        (out.riseSpeed + Math.sqrt(out.riseSpeed ** 2 + 2 * gravity * Math.max(drop, 0))) / gravity;
+    out.riseSpeed = riseSpeed(clamp(headroom, 0, apexRise), gravity);
+    out.airSeconds = secondsToFall(drop, out.riseSpeed, gravity);
     out.groundSpeed = out.airSeconds > 0 ? travel / out.airSeconds : 0;
     return out;
 }
@@ -455,6 +474,17 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export function keysOf<Source extends object>(source: Source): Extract<keyof Source, string>[];
 export function keysOf(source: object): string[] {
     return Object.keys(source);
+}
+
+export function recordOf<Key extends string, Value>(
+    keys: readonly Key[],
+    valueFor: (key: Key) => Value
+): Record<Key, Value>;
+export function recordOf(
+    keys: readonly string[],
+    valueFor: (key: string) => unknown
+): Record<string, unknown> {
+    return Object.fromEntries(keys.map((key) => [key, valueFor(key)]));
 }
 
 export function mapFields<Source extends object, Key extends keyof Source>(

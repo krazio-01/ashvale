@@ -366,8 +366,8 @@ function nearestCornerGap(from: IBoxFrame, to: IBoxFrame): number {
         nearest = Math.min(
             nearest,
             distanceOutsideOrientedBox(
-                from.centerX + offsetX * from.cosine + offsetZ * from.sine - to.centerX,
-                from.centerZ - offsetX * from.sine + offsetZ * from.cosine - to.centerZ,
+                yawedPointX(from.centerX, offsetX, offsetZ, from.cosine, from.sine) - to.centerX,
+                yawedPointZ(from.centerZ, offsetX, offsetZ, from.cosine, from.sine) - to.centerZ,
                 to.cosine,
                 to.sine,
                 to.halfWidth,
@@ -378,6 +378,17 @@ function nearestCornerGap(from: IBoxFrame, to: IBoxFrame): number {
     return nearest;
 }
 
+export function boxExtents(
+    halfWidth: number,
+    halfDepth: number,
+    cosine: number,
+    sine: number
+): Vector2Tuple {
+    const across = Math.abs(cosine);
+    const along = Math.abs(sine);
+    return [halfWidth * across + halfDepth * along, halfWidth * along + halfDepth * across];
+}
+
 export function distanceOutsideBox(
     x: number,
     z: number,
@@ -386,12 +397,10 @@ export function distanceOutsideBox(
     halfWidth: number,
     halfDepth: number
 ): number {
-    const outsideX = Math.max(Math.abs(x - centerX) - halfWidth, 0);
-    const outsideZ = Math.max(Math.abs(z - centerZ) - halfDepth, 0);
-
-    if (outsideX === 0) return outsideZ;
-    if (outsideZ === 0) return outsideX;
-    return Math.hypot(outsideX, outsideZ);
+    return roundedOutsideDistance(
+        Math.abs(x - centerX) - halfWidth,
+        Math.abs(z - centerZ) - halfDepth
+    );
 }
 
 export function distanceOutsideOrientedBox(

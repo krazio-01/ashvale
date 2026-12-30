@@ -1,7 +1,7 @@
 import { ERRORS } from "@/constants/strings";
 import { OCCUPANCY_BLOCKERS } from "@/constants/world";
 import { boxFrameGap, boxFrameOf, boxReach, distanceOutsideOrientedBox } from "@/lib/groundBoxes";
-import { clamp, grownArray } from "@/lib/helpers";
+import { clamp, grownArray, outwardOffset } from "@/lib/helpers";
 import { UniformGrid } from "@/lib/spatialGrid";
 import type { ICellBox } from "@/lib/spatialGrid";
 import type { IBoxFrame, IRegionBox, OccupancyKind, OccupantKind } from "@/types/world";
@@ -25,10 +25,6 @@ export class Occupancy {
         runLane: 16,
         water: 32,
     };
-
-    private static outwardOffset(index: number, step: number): number {
-        return ((index & 1) === 1 ? 1 : -1) * Math.ceil(index / 2) * step;
-    }
 
     private static readonly BLOCKING_MASKS = new Map<OccupantKind, number>();
 
@@ -189,11 +185,11 @@ export class Occupancy {
         const spacingAcross = stepsAcross > 0 ? spanAcross / stepsAcross : 0;
         const spacingAlong = stepsAlong > 0 ? spanAlong / stepsAlong : 0;
         for (let acrossIndex = 0; acrossIndex <= 2 * stepsAcross; acrossIndex += 1) {
-            const across = Occupancy.outwardOffset(acrossIndex, spacingAcross);
+            const across = outwardOffset(acrossIndex, spacingAcross);
             const rowX = centerX + across * cosine;
             const rowZ = centerZ - across * sine;
             for (let alongIndex = 0; alongIndex <= 2 * stepsAlong; alongIndex += 1) {
-                const along = Occupancy.outwardOffset(alongIndex, spacingAlong);
+                const along = outwardOffset(alongIndex, spacingAlong);
                 const x = rowX + along * sine;
                 const z = rowZ + along * cosine;
                 if (this.isClear(x, z, radius, occupant)) return [x, z];

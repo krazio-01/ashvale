@@ -17,6 +17,10 @@ import { QUARTER_TURN } from "@/lib/helpers";
 
 export const COLOR_SIZE = 3;
 
+export const MATRIX_SIZE = 16;
+
+const MAX_SMALL_INDEX_VERTEX_COUNT = 65535;
+
 const BLADE_AXES: readonly Axis[] = ["x", "y", "z"];
 
 const UNDERSIDE_VERTICES = { values: new Float64Array(0) };
@@ -140,23 +144,40 @@ export function vec3(x: number, y: number, z: number): Vector3Tuple {
     return [x, y, z];
 }
 
-function modelPositionsOf(geometry: BufferGeometry): Float32Array | Float64Array {
+export function writeModelPositions(
+    geometry: BufferGeometry,
+    target: Float32Array | Float64Array,
+    vertexOffset = 0
+): void {
+    const packed = packedPositionsOf(geometry);
+    if (packed) {
+        target.set(packed, vertexOffset * 3);
+        return;
+    }
     const positions = geometry.getAttribute("position");
-    if (
-        positions instanceof BufferAttribute &&
+    for (let vertex = 0; vertex < positions.count; vertex += 1) {
+        const write = (vertexOffset + vertex) * 3;
+        target[write] = positions.getX(vertex);
+        target[write + 1] = positions.getY(vertex);
+        target[write + 2] = positions.getZ(vertex);
+    }
+}
+
+function packedPositionsOf(geometry: BufferGeometry): Float32Array | null {
+    const positions = geometry.getAttribute("position");
+    return positions instanceof BufferAttribute &&
         !positions.normalized &&
         positions.itemSize === 3 &&
         positions.array instanceof Float32Array
-    )
-        return positions.array;
-    const cached = MODEL_POSITIONS.get(geometry);
-    if (cached) return cached;
-    const values = new Float64Array(positions.count * 3);
-    for (let vertex = 0; vertex < positions.count; vertex += 1) {
-        values[vertex * 3] = positions.getX(vertex);
-        values[vertex * 3 + 1] = positions.getY(vertex);
-        values[vertex * 3 + 2] = positions.getZ(vertex);
-    }
+        ? positions.array
+        : null;
+}
+
+function modelPositionsOf(geometry: BufferGeometry): Float32Array | Float64Array {
+    const known = packedPositionsOf(geometry) ?? MODEL_POSITIONS.get(geometry);
+    if (known) return known;
+    const values = new Float64Array(geometry.getAttribute("position").count * 3);
+    writeModelPositions(geometry, values);
     MODEL_POSITIONS.set(geometry, values);
     return values;
 }
@@ -392,6 +413,15 @@ export function measureUnderside(
     UNDERSIDE.highest = highest;
     UNDERSIDE.isBlocked = false;
     return UNDERSIDE;
+}
+
+export function createIndexArray(
+    vertexCount: number,
+    indexCount: number
+): Uint16Array | Uint32Array {
+    return vertexCount <= MAX_SMALL_INDEX_VERTEX_COUNT
+        ? new Uint16Array(indexCount)
+        : new Uint32Array(indexCount);
 }
 
 export function gridQuadIndices(

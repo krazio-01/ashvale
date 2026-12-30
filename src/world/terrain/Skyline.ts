@@ -1,13 +1,13 @@
 import { BufferAttribute, BufferGeometry, Color, DoubleSide, Mesh, ShaderMaterial } from "three";
 import type { Vector3Tuple } from "three";
 import { CLEAR_VIEW_DISTANCE, PLAYER } from "@/constants/player";
-import { ATMOSPHERE, MAX_SMALL_INDEX_VERTEX_COUNT, SKYLINE } from "@/constants/world";
+import { ATMOSPHERE, SKYLINE } from "@/constants/world";
 import { SKYLINE_FRAGMENT_SHADER, SKYLINE_VERTEX_SHADER } from "@/shaders/skyline";
 import { rangeShadeOf } from "@/themes/Environment";
 import type { ISkylineStyle, ISkyGradient } from "@/types/themes";
 import type { IRegionFloor, IWorldContext, IWorldEntity } from "@/types/world";
 import { FULL_TURN, clamp, lerp, smoothstep } from "@/lib/helpers";
-import { gridQuadIndices, freezeTransform } from "@/lib/meshes";
+import { createIndexArray, gridQuadIndices, freezeTransform } from "@/lib/meshes";
 import { FractalNoise } from "@/lib/noise";
 
 interface IHillLayer {
@@ -129,11 +129,7 @@ export class Skyline implements IWorldEntity {
             heightShare: new Float32Array(vertexCount),
         };
         const noise = new FractalNoise(seed);
-        const indexCount = totalColumns * rows * 6;
-        const indices =
-            vertexCount <= MAX_SMALL_INDEX_VERTEX_COUNT
-                ? new Uint16Array(indexCount)
-                : new Uint32Array(indexCount);
+        const indices = createIndexArray(vertexCount, totalColumns * rows * 6);
         let firstVertex = 0;
         let indexOffset = 0;
         for (const layer of layers) {

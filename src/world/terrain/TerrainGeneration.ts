@@ -31,7 +31,7 @@ import {
     stairsRiseShareAt,
     stairsSpan,
 } from "@/constants/realm";
-import { CutOutline, cutShapeOf, yawedPointX, yawedPointZ } from "@/lib/groundBoxes";
+import { boxExtents, CutOutline, cutShapeOf, yawedPointX, yawedPointZ } from "@/lib/groundBoxes";
 import {
     clamp,
     createSeededRandom,
@@ -43,11 +43,14 @@ import {
     requireAbove,
     smoothstep,
 } from "@/lib/helpers";
+import { isNearSegment } from "@/lib/lineGeometry";
 import { edgeNoiseShare, FractalNoise } from "@/lib/noise";
 import type { EdgeOpening, TerrainBorder } from "@/world/terrain/TerrainBorder";
 import { isCliffCorridor } from "@/world/water/WaterCourse";
 import { createChannelReading, WaterChannel } from "@/world/water/WaterChannel";
 import { CorridorClimbStyle } from "@/types/world";
+
+const EDGE_NOISE_SEED_OFFSET = 11;
 
 const STAMP_CROWN_SCALE = 1 / metresToUnits(TERRAIN.stampNoise.crownWavelengthMetres);
 
@@ -267,6 +270,97 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
         return Math.max(median(gapsToNearestNeighbour), smallestRegionSpan * minimumOpennessRatio);
     }
 
+    private static prepareStamp(
+        reliefRules: IFeatureRules,
+        shapeNoise: FractalNoise,
+        lookTier: LookTier
+    ): { stamp: IPreparedStamp; pit: IPit | null } {
+        const { stamp: relief, shapes } = reliefRules;
+        const style = STAMP_STYLE[relief.role];
+
+        const cosine = Math.cos(relief.yaw);
+        const sine = Math.sin(relief.yaw);
+        const crown = metresToUnits(style.crownMetres);
+        let kill: IRuleShape | null = null;
+        let laneHalfWidth = 0;
+        for (const shape of shapes) {
+            if (shape.kind === "walk") laneHalfWidth = shape.halfWidth;
+            else if (shape.kind === "kill") kill = shape;
+        }
+        const reliefStyle = style.relief;
+        const { growth, outerGrowth, outerNoiseScale, cornerRadius, outerReach } = cutShapeOf(
+            relief.role,
+            relief.halfWidth,
+            relief.halfDepth
+        );
+        const laneKeep = reliefStyle ? metresToUnits(reliefStyle.laneKeepMetres) : 0;
+        const outline = new CutOutline(
+            {
+                centerX: relief.centerX,
+                centerZ: relief.centerZ,
+                cosine,
+                sine,
+                halfWidth: relief.halfWidth,
+                halfDepth: relief.halfDepth,
+                cornerRadius,
+                growth,
+                outerGrowth,
+                outerNoiseScale,
+                faceSide: relief.faceSide,
+                laneEdge: laneHalfWidth,
+                laneBlend: laneHalfWidth > 0 ? growth * TERRAIN.stampNoise.laneBlendPerGrowth : 0,
+            },
+            shapeNoise,
+            style.growthMetres !== 0 ? 1 / metresToUnits(style.growthWavelengthMetres) : 0
+        );
+        const [reachX, reachZ] = boxExtents(
+            relief.halfWidth + outerReach,
+            relief.halfDepth + outerReach,
+            cosine,
+            sine
+        );
+        const tier = reliefStyle?.tiers[lookTier];
+        const shaping: IPreparedShaping | null =
+            reliefStyle && tier && kill
+                ? {
+                      tier,
+                      style: reliefStyle,
+                      kill,
+                      seed: derivedSeed(reliefRules.seed, "relief"),
+                      laneHalfWidth,
+                      laneKeep,
+                      laneBlend: metresToUnits(reliefStyle.laneBlendMetres),
+                      reliefWidth: metresToUnits(tier.reliefWidthMetres),
+                      outlineIn: metresToUnits(tier.outlineInMetres),
+                      outlineScale: 1 / metresToUnits(tier.outlineWavelengthMetres),
+                      lipRun: metresToUnits(tier.lipMetres),
+                      riserWidth: metresToUnits(TERRAIN.stampRefinement.cellMetres[lookTier]),
+                      profile: null,
+                  }
+                : null;
+
+        const stamp: IPreparedStamp = {
+            shaping,
+            centerX: relief.centerX,
+            centerZ: relief.centerZ,
+            halfWidth: relief.halfWidth,
+            halfDepth: relief.halfDepth,
+            faceWidth: relief.faceWidth,
+            elevation: relief.elevation,
+            cosine,
+            sine,
+            isPit: kill !== null,
+            faceSide: relief.faceSide,
+            outline,
+            crown,
+            edgeEase: style.profile === "wall" ? WALL_EDGE_EASE : 0,
+            steepRise: relief.faceWidth * PLAYER_REACH.slope,
+            extentX: reachX + relief.faceWidth,
+            extentZ: reachZ + relief.faceWidth,
+        };
+        return { stamp, pit: kill && { ...kill, outline } };
+    }
+
     private static prepareLink(path: ILinkPath): IPreparedLink {
         const spanX = path.toX - path.fromX;
         const spanZ = path.toZ - path.fromZ;
@@ -350,7 +444,7 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
     private readonly floorReliefHeight: number;
     private readonly regionFloors: IRegionFloor[];
     private readonly preparedLinks: IPreparedLink[];
-    private readonly cliffCorridors: IPreparedLink[];
+    private readonly cliffCorridors: ILinkPath[];
     readonly preparedStamps: readonly IPreparedStamp[];
     readonly pits: readonly IPit[];
     private readonly waterChannel: WaterChannel | null;
@@ -382,104 +476,13 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
         this.edgeOpenings = terrainBorder.openings;
         this.regionFloors = regionFloors;
         this.preparedLinks = linkPaths.map(TerrainHeightField.prepareLink);
-        this.cliffCorridors = this.preparedLinks.filter(isCliffCorridor);
-        const preparedStamps: IPreparedStamp[] = [];
-        this.trailEdgeNoise = new FractalNoise(seed + 11);
-        const pits: IPit[] = [];
-
-        for (let reliefIndex = 0; reliefIndex < rules.length; reliefIndex += 1) {
-            const reliefRules = rules[reliefIndex];
-            const { stamp: relief, shapes } = reliefRules;
-            const style = STAMP_STYLE[relief.role];
-
-            const cosine = Math.cos(relief.yaw);
-            const sine = Math.sin(relief.yaw);
-            const crown = metresToUnits(style.crownMetres);
-            let kill: IRuleShape | null = null;
-            let laneHalfWidth = 0;
-            for (const shape of shapes) {
-                if (shape.kind === "walk") laneHalfWidth = shape.halfWidth;
-                if (shape.kind !== "kill") continue;
-                kill = shape;
-            }
-            const reliefStyle = style.relief;
-            const { growth, outerGrowth, outerNoiseScale, cornerRadius, outerReach } = cutShapeOf(
-                relief.role,
-                relief.halfWidth,
-                relief.halfDepth
-            );
-            const laneKeep = reliefStyle ? metresToUnits(reliefStyle.laneKeepMetres) : 0;
-            const outline = new CutOutline(
-                {
-                    centerX: relief.centerX,
-                    centerZ: relief.centerZ,
-                    cosine,
-                    sine,
-                    halfWidth: relief.halfWidth,
-                    halfDepth: relief.halfDepth,
-                    cornerRadius,
-                    growth,
-                    outerGrowth,
-                    outerNoiseScale,
-                    faceSide: relief.faceSide,
-                    laneEdge: laneHalfWidth,
-                    laneBlend:
-                        laneHalfWidth > 0 ? growth * TERRAIN.stampNoise.laneBlendPerGrowth : 0,
-                },
-                this.trailEdgeNoise,
-                style.growthMetres !== 0 ? 1 / metresToUnits(style.growthWavelengthMetres) : 0
-            );
-            if (kill) pits.push({ ...kill, outline });
-            const maxHalfWidth = relief.halfWidth + outerReach;
-            const maxHalfDepth = relief.halfDepth + outerReach;
-            const tier = reliefStyle?.tiers[lookTier];
-            const shaping: IPreparedShaping | null =
-                reliefStyle && tier && kill
-                    ? {
-                          tier,
-                          style: reliefStyle,
-                          kill,
-                          seed: derivedSeed(reliefRules.seed, "relief"),
-                          laneHalfWidth,
-                          laneKeep,
-                          laneBlend: metresToUnits(reliefStyle.laneBlendMetres),
-                          reliefWidth: metresToUnits(tier.reliefWidthMetres),
-                          outlineIn: metresToUnits(tier.outlineInMetres),
-                          outlineScale: 1 / metresToUnits(tier.outlineWavelengthMetres),
-                          lipRun: metresToUnits(tier.lipMetres),
-                          riserWidth: metresToUnits(TERRAIN.stampRefinement.cellMetres[lookTier]),
-                          profile: null,
-                      }
-                    : null;
-
-            preparedStamps.push({
-                shaping,
-                centerX: relief.centerX,
-                centerZ: relief.centerZ,
-                halfWidth: relief.halfWidth,
-                halfDepth: relief.halfDepth,
-                faceWidth: relief.faceWidth,
-                elevation: relief.elevation,
-                cosine,
-                sine,
-                isPit: kill !== null,
-                faceSide: relief.faceSide,
-                outline,
-                crown,
-                edgeEase: style.profile === "wall" ? WALL_EDGE_EASE : 0,
-                steepRise: relief.faceWidth * PLAYER_REACH.slope,
-                extentX:
-                    Math.abs(cosine) * maxHalfWidth +
-                    Math.abs(sine) * maxHalfDepth +
-                    relief.faceWidth,
-                extentZ:
-                    Math.abs(sine) * maxHalfWidth +
-                    Math.abs(cosine) * maxHalfDepth +
-                    relief.faceWidth,
-            });
-        }
-        this.preparedStamps = preparedStamps;
-        this.pits = pits;
+        this.cliffCorridors = linkPaths.filter(isCliffCorridor);
+        this.trailEdgeNoise = new FractalNoise(seed + EDGE_NOISE_SEED_OFFSET);
+        const stamps = rules.map((stampRules) =>
+            TerrainHeightField.prepareStamp(stampRules, this.trailEdgeNoise, lookTier)
+        );
+        this.preparedStamps = stamps.map(({ stamp }) => stamp);
+        this.pits = stamps.flatMap(({ pit }) => pit ?? []);
         this.waterChannel = waterCourses ? WaterChannel.from(waterCourses) : null;
         this.undulationNoise = new FractalNoise(seed);
         this.elevationRampDistance =
@@ -567,18 +570,8 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
         const corridors = this.preparedLinks;
         for (let linkIndex = 0; linkIndex < corridors.length; linkIndex += 1) {
             const corridor = corridors[linkIndex];
-            const gapX =
-                localX < corridor.minX
-                    ? corridor.minX - localX
-                    : localX > corridor.maxX
-                      ? localX - corridor.maxX
-                      : 0;
-            const gapZ =
-                localZ < corridor.minZ
-                    ? corridor.minZ - localZ
-                    : localZ > corridor.maxZ
-                      ? localZ - corridor.maxZ
-                      : 0;
+            const gapX = Math.max(corridor.minX - localX, localX - corridor.maxX, 0);
+            const gapZ = Math.max(corridor.minZ - localZ, localZ - corridor.maxZ, 0);
             const lowerBound = Math.max(gapX, gapZ);
             const minimumEdgeDistance = Math.max(lowerBound - corridor.reachHalfWidth, 0);
             const canImproveTrail = lowerBound < nearestTrailCentreDistance;
@@ -680,32 +673,17 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
     }
 
     private isCliffCorridorAt(localX: number, localZ: number): boolean {
-        const corridors = this.cliffCorridors;
-        const clearance = TERRAIN.waterCliffClearance;
-
-        for (let linkIndex = 0; linkIndex < corridors.length; linkIndex += 1) {
-            const corridor = corridors[linkIndex];
-            const reach = corridor.halfWidth + clearance;
-            if (
-                localX < corridor.minX - reach ||
-                localX > corridor.maxX + reach ||
-                localZ < corridor.minZ - reach ||
-                localZ > corridor.maxZ + reach
+        return this.cliffCorridors.some(({ fromX, fromZ, toX, toZ, halfWidth }) =>
+            isNearSegment(
+                localX,
+                localZ,
+                fromX,
+                fromZ,
+                toX,
+                toZ,
+                halfWidth + TERRAIN.waterCliffClearance
             )
-                continue;
-
-            const travelRatio = TerrainHeightField.corridorTravelRatioAt(localX, localZ, corridor);
-            if (
-                TerrainHeightField.distanceToCorridorCentreAt(
-                    localX,
-                    localZ,
-                    corridor,
-                    travelRatio
-                ) < reach
-            )
-                return true;
-        }
-        return false;
+        );
     }
 
     private resolveElevationAt(localX: number, localZ: number, ground: IGroundAccumulator): number {
@@ -974,11 +952,10 @@ export class TerrainHeightField implements ISurfaceHeightProbe {
         localZ: number,
         ground: IGroundAccumulator
     ): number {
-        const surroundingElevation = ground.nearestFeatureIsCorridor
-            ? ground.nearestFloorElevation
-            : ground.totalInfluenceWeight > 0
-              ? ground.influenceWeightedElevation / ground.totalInfluenceWeight
-              : ground.nearestFloorElevation;
+        const blendsFloors = !ground.nearestFeatureIsCorridor && ground.totalInfluenceWeight > 0;
+        const surroundingElevation = blendsFloors
+            ? ground.influenceWeightedElevation / ground.totalInfluenceWeight
+            : ground.nearestFloorElevation;
 
         const elevationRampRatio = smoothstep(
             0,

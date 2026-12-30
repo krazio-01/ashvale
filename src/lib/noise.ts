@@ -44,7 +44,17 @@ export class FractalNoise {
     }
 
     sample(x: number, z: number, octaves: number, gain = DEFAULT_GAIN): number {
-        return this.sumOctaves(x, z, octaves, gain, null);
+        let amplitude = 1;
+        let frequency = 1;
+        let total = 0;
+        let range = 0;
+        for (let octave = 0; octave < octaves; octave += 1) {
+            total += sampleOneOctave(this.table, x * frequency, z * frequency) * amplitude;
+            range += amplitude;
+            amplitude *= gain;
+            frequency *= 2;
+        }
+        return total / range;
     }
 
     sampleSigned(x: number, z: number, octaves: number, gain = DEFAULT_GAIN): number {
@@ -53,38 +63,6 @@ export class FractalNoise {
 
     sampleEdge(x: number, z: number, scale: number): number {
         return this.sampleSigned(x * scale, z * scale, EDGE_OCTAVES);
-    }
-
-    sampleTileable(
-        unitX: number,
-        unitZ: number,
-        tileCount: number,
-        octaves: number,
-        gain: number
-    ): number {
-        return this.sumOctaves(unitX, unitZ, octaves, gain, tileCount);
-    }
-
-    private sumOctaves(
-        x: number,
-        z: number,
-        octaves: number,
-        gain: number,
-        tileCount: number | null
-    ): number {
-        let amplitude = 1;
-        let frequency = 1;
-        let total = 0;
-        let range = 0;
-        for (let octave = 0; octave < octaves; octave += 1) {
-            const period = tileCount === null ? RANDOM_TABLE_SIZE : tileCount * frequency;
-            const scale = tileCount === null ? frequency : period;
-            total += sampleOneOctave(this.table, x * scale, z * scale, period) * amplitude;
-            range += amplitude;
-            amplitude *= gain;
-            frequency *= 2;
-        }
-        return total / range;
     }
 }
 
@@ -131,21 +109,16 @@ function interpolateNoise(
     );
 }
 
-function sampleOneOctave(table: INoiseTable, x: number, z: number, period: number): number {
+function sampleOneOctave(table: INoiseTable, x: number, z: number): number {
     const cellX = Math.floor(x);
     const cellZ = Math.floor(z);
-    const mask = period - 1;
-    const nearX = wrapCell(cellX, period, mask);
-    const nearZ = wrapCell(cellZ, period, mask);
-    const farX = nearX === mask ? 0 : nearX + 1;
-    const farZ = nearZ === mask ? 0 : nearZ + 1;
 
     return interpolateNoise(
         table,
-        table.hashes[nearX & RANDOM_TABLE_MASK],
-        table.hashes[farX & RANDOM_TABLE_MASK],
-        nearZ,
-        farZ,
+        table.hashes[cellX & RANDOM_TABLE_MASK],
+        table.hashes[(cellX + 1) & RANDOM_TABLE_MASK],
+        cellZ,
+        cellZ + 1,
         smoothFraction(x - cellX),
         smoothFraction(z - cellZ)
     );

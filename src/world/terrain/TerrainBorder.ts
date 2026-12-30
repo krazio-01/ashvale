@@ -1,7 +1,12 @@
 import { closedRidgeLimit, PLAYER_MOTOR_TUNING, STEEPEST_WALKABLE_ANGLE } from "@/constants/player";
 import { edgeClaimOf, EDGE_LIP_REACH, RING_RULES } from "@/constants/realm";
 import { TERRAIN } from "@/constants/world";
-import { CutOutline, distanceOutsideBoxFrame, roundedBoxBulge } from "@/lib/groundBoxes";
+import {
+    boxExtents,
+    CutOutline,
+    distanceOutsideBoxFrame,
+    roundedBoxBulge,
+} from "@/lib/groundBoxes";
 import {
     clamp,
     FULL_TURN,
@@ -204,8 +209,8 @@ class StretchBlend {
     private readonly uniformKind: number;
 
     constructor(stretches: readonly IRingStretch[], halfBlend: number) {
-        const kind = stretches[0]?.kind;
-        if (kind && stretches.every((stretch) => stretch.kind === kind)) {
+        const kind = stretches[0].kind;
+        if (stretches.every((stretch) => stretch.kind === kind)) {
             this.uniformKind = RING_KINDS.indexOf(kind);
             this.shareRows = new Float32Array(0);
             this.soleKinds = new Int8Array(0);
@@ -317,10 +322,12 @@ export class EdgeOpening {
         this.dropHeight = dropHeight;
         this.faceRun = faceRun;
         this.solidReach = solidReach;
-        this.extentX =
-            frame.halfWidth * Math.abs(frame.cosine) + frame.halfDepth * Math.abs(frame.sine);
-        this.extentZ =
-            frame.halfWidth * Math.abs(frame.sine) + frame.halfDepth * Math.abs(frame.cosine);
+        [this.extentX, this.extentZ] = boxExtents(
+            frame.halfWidth,
+            frame.halfDepth,
+            frame.cosine,
+            frame.sine
+        );
         this.minX = frame.centerX - this.extentX;
         this.maxX = frame.centerX + this.extentX;
         this.minZ = frame.centerZ - this.extentZ;

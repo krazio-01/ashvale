@@ -15,7 +15,7 @@ import { buildTileableNoiseTexture } from "@/lib/noise";
 import type { ISurfaceSample, SurfaceKind } from "@/types/effects";
 import type { IThemeEnvironment, ITerrainProfile } from "@/types/themes";
 import type { GroundSampler } from "@/world/ChapterGeometry";
-import type { IGridSample } from "@/world/terrain/landMap/TerrainGrid";
+import { createGridSample } from "@/world/terrain/landMap/TerrainGrid";
 import type { LandMap } from "@/world/terrain/landMap/LandMap";
 
 const TRAIL_WEAR_BAND: [number, number] = [
@@ -36,13 +36,7 @@ export interface IGroundMaterials {
 }
 
 export class GroundSurfaces {
-    private readonly grid: IGridSample = {
-        elevation: 0,
-        trailDistance: 0,
-        steepness: 0,
-        footprintDistance: 0,
-        waterDepth: 0,
-    };
+    private readonly grid = createGridSample();
     private readonly ground: Record<SurfaceKind, Color>;
     private readonly meadowCover: Color;
     private readonly waterDepth = metresToUnits(EFFECT_SURFACE.waterDepthMetres);
@@ -70,8 +64,7 @@ export class GroundSurfaces {
     }
 
     readonly elevationAt: GroundSampler = (worldX, worldZ) =>
-        this.landMap.sampleAt(worldX - this.center[0], worldZ - this.center[2], this.grid)
-            .elevation;
+        this.landMap.surfaceElevationAt(worldX - this.center[0], worldZ - this.center[2]);
 
     sampleAt(x: number, z: number, out: ISurfaceSample): ISurfaceSample {
         const grid = this.landMap.sampleAt(x - this.center[0], z - this.center[2], this.grid);
