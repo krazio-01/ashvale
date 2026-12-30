@@ -211,7 +211,10 @@ function useOrbitInput(containerRef: RefObject<HTMLDivElement | null>): RefObjec
             if (!input.isDragging) return;
 
             const now = performance.now();
-            const deltaSeconds = Math.max((now - input.lastPointerTime) / 1000, 1 / 240);
+            const deltaSeconds = Math.max(
+                (now - input.lastPointerTime) / 1000,
+                LANDING_CAMERA.minimumPointerSeconds
+            );
             const deltaX = event.clientX - input.lastPointerX;
 
             input.angleOffset += deltaX * LANDING_CAMERA.dragSensitivity;

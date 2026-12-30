@@ -82,7 +82,7 @@ export const LandingEmbers = () => (
         color={LANDING_EMBERS.color}
         size={LANDING_EMBERS.size}
         blending={AdditiveBlending}
-        opacity={0.85}
+        opacity={LANDING_EMBERS.opacity}
     />
 );
 
@@ -93,7 +93,7 @@ export const LandingFireflies = () => (
         color={LANDING_FIREFLIES.color}
         size={LANDING_FIREFLIES.size}
         blending={AdditiveBlending}
-        opacity={0.9}
+        opacity={LANDING_FIREFLIES.opacity}
     />
 );
 
@@ -175,7 +175,9 @@ function buildEmbers(): IEmberParticle[] {
         return {
             orbitX: Math.cos(angle) * orbitRadius,
             orbitZ: Math.sin(angle) * orbitRadius,
-            riseSpeed: LANDING_EMBERS.riseSpeed * (0.6 + nextRandom() * 0.8),
+            riseSpeed:
+                LANDING_EMBERS.riseSpeed *
+                valueInRange(LANDING_EMBERS.speedScaleRange, nextRandom()),
             driftPhase: nextRandom() * FULL_TURN,
             initialRiseOffset: nextRandom() * EMBER_HEIGHT_SPAN,
         };
@@ -208,19 +210,20 @@ function buildFireflies(): IFirefly[] {
             phaseX: nextRandom() * FULL_TURN,
             phaseY: nextRandom() * FULL_TURN,
             phaseZ: nextRandom() * FULL_TURN,
-            speed: 0.6 + nextRandom() * 0.8,
+            speed: valueInRange(LANDING_FIREFLIES.speedScaleRange, nextRandom()),
         };
     });
 }
 
 const updateFireflies: UpdateParticles<IFirefly> = (particles, attribute, elapsedSeconds) => {
+    const { wanderAmplitude, verticalWander, wanderSpeed } = LANDING_FIREFLIES;
+    const verticalAmplitude = wanderAmplitude * verticalWander.share;
     for (let index = 0; index < particles.length; index += 1) {
         const firefly = particles[index];
-        const time = elapsedSeconds * firefly.speed * LANDING_FIREFLIES.wanderSpeed;
-        const wanderX = Math.sin(time + firefly.phaseX) * LANDING_FIREFLIES.wanderAmplitude;
-        const wanderY =
-            Math.sin(time * 1.3 + firefly.phaseY) * LANDING_FIREFLIES.wanderAmplitude * 0.4;
-        const wanderZ = Math.cos(time + firefly.phaseZ) * LANDING_FIREFLIES.wanderAmplitude;
+        const time = elapsedSeconds * firefly.speed * wanderSpeed;
+        const wanderX = Math.sin(time + firefly.phaseX) * wanderAmplitude;
+        const wanderY = Math.sin(time * verticalWander.rate + firefly.phaseY) * verticalAmplitude;
+        const wanderZ = Math.cos(time + firefly.phaseZ) * wanderAmplitude;
 
         attribute.setXYZ(
             index,

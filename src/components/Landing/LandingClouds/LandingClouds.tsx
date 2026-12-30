@@ -87,9 +87,7 @@ function buildPuffs(): ICloudPuff[] {
 
             puffs.push({
                 x: centerX + Math.cos(spreadAngle) * spread,
-                y:
-                    clusterHeight +
-                    randomOffset(nextRandom, LANDING_CLOUDS.clusterSpread / 2) * 0.35,
+                y: clusterHeight + randomOffset(nextRandom, LANDING_CLOUDS.heightJitter),
                 z: centerZ + Math.sin(spreadAngle) * spread,
                 scale: lerp(
                     LANDING_CLOUDS.puffRadiusMin,

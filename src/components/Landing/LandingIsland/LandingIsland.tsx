@@ -241,8 +241,7 @@ const LandingCharacterMesh = ({
 
     useEffect(() => {
         const mixer = new AnimationMixer(model.scene);
-        const idleClipName = CLIP.idle;
-        const idleClip = model.animations.find((clip) => clip.name === idleClipName);
+        const idleClip = model.animations.find((clip) => clip.name === CLIP.idle);
 
         if (idleClip) {
             const action = mixer.clipAction(idleClip);
@@ -365,7 +364,7 @@ function buildIslandGeometry(
     const ringColors = [
         terrain.grassColor,
         terrain.soilColor,
-        blendColors(terrain.soilColor, terrain.rockColor, 0.6),
+        blendColors(terrain.soilColor, terrain.rockColor, LANDING_ISLAND.lowSoilRockShare),
         terrain.rockColor,
     ];
 
@@ -457,8 +456,10 @@ function jitteredRadius(
     ringIndex: number,
     noise: FractalNoise
 ): number {
-    const noiseX = cosAngle * LANDING_ISLAND.edgeNoiseScale + ringIndex * 11.7;
-    const noiseZ = sinAngle * LANDING_ISLAND.edgeNoiseScale + ringIndex * 5.3;
+    const noiseX =
+        cosAngle * LANDING_ISLAND.edgeNoiseScale + ringIndex * LANDING_ISLAND.ringNoiseStep.x;
+    const noiseZ =
+        sinAngle * LANDING_ISLAND.edgeNoiseScale + ringIndex * LANDING_ISLAND.ringNoiseStep.z;
     const noiseValue = noise.sample(noiseX, noiseZ, 2);
     const jitterStrength =
         LANDING_ISLAND.edgeJitterRatio + ringIndex * LANDING_ISLAND.craggingGrowthPerRing;

@@ -66,6 +66,8 @@ export const HUD_VITALS: IHudVitalDescriptor[] = [
 ];
 
 export const LANDING_ISLAND = {
+    lowSoilRockShare: 0.6,
+    ringNoiseStep: { x: 11.7, z: 5.3 },
     topRadius: metresToUnits(6),
     radialSegments: 14,
     ringRadiusRatios: [1, 0.82, 0.5, 0.22],
@@ -114,9 +116,11 @@ export const LANDING_EMBERS = {
     minHeight: 0,
     maxHeight: metresToUnits(7),
     riseSpeed: metresToUnits(0.35),
+    speedScaleRange: range(0.6, 1.4),
     driftAmplitude: metresToUnits(0.5),
     driftSpeed: 0.6,
     size: 0.16,
+    opacity: 0.85,
 };
 
 export const LANDING_FIREFLIES = {
@@ -127,8 +131,11 @@ export const LANDING_FIREFLIES = {
     minHeight: metresToUnits(0.15),
     maxHeight: metresToUnits(1.5),
     wanderSpeed: 0.45,
+    speedScaleRange: range(0.6, 1.4),
     wanderAmplitude: metresToUnits(0.9),
+    verticalWander: { rate: 1.3, share: 0.4 },
     size: 0.1,
+    opacity: 0.9,
 };
 
 export const LANDING_LOOK: IChapterLook = { themeId: "woodland", seasonId: "summer" };
@@ -198,6 +205,7 @@ export const LANDING_CLOUDS = {
     puffsPerClusterMin: 3,
     puffsPerClusterMax: 6,
     clusterSpread: metresToUnits(3.5),
+    heightJitter: metresToUnits(0.6125),
     puffRadiusMin: metresToUnits(1.6),
     puffRadiusMax: metresToUnits(3.2),
     color: "#3a4570",
@@ -217,6 +225,7 @@ export const LANDING_STARS = {
 };
 
 export const LANDING_CAMERA = {
+    minimumPointerSeconds: 1 / 240,
     fov: 42,
     near: 0.1,
     far: ATMOSPHERE.skyRadius + 50,
@@ -234,6 +243,7 @@ export const LANDING_CAMERA = {
     diveDuration: 0.85,
     diveRadius: metresToUnits(2.2),
     diveHeight: metresToUnits(1.4),
+    diveLookHeight: metresToUnits(0.56),
     diveSwoopSpeed: 0.09,
 };
 

@@ -52,7 +52,7 @@ const LandingCameraRig = ({
             const height = lerp(smoothedHeight.current, LANDING_CAMERA.diveHeight, eased);
 
             camera.position.set(Math.sin(angle) * radius, height, Math.cos(angle) * radius);
-            camera.lookAt(0, LANDING_CAMERA.diveHeight * 0.4, 0);
+            camera.lookAt(0, LANDING_CAMERA.diveLookHeight, 0);
 
             if (progress >= 1 && !hasDiveCompleted.current) {
                 hasDiveCompleted.current = true;
