@@ -131,7 +131,7 @@ export const SHRINE_KIT = "/models/kits/WoodlandShrine.gltf";
 
 export const CAMP_KIT = "/models/buildings/kits/WoodlandCamp/WoodlandCamp.gltf";
 
-export const MASONRY_KIT = "/models/kits/WoodlandMasonry.gltf";
+export const MASONRY_KIT = "/models/buildings/kits/WoodlandMasonry/WoodlandMasonry.gltf";
 
 export const CANOPY_KIT = "/models/buildings/kits/WoodlandCanopy/WoodlandCanopy.gltf";
 

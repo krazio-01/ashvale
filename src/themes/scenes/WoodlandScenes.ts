@@ -226,7 +226,7 @@ const WOODLAND_WATCHTOWER = scene(
 export const WOODLAND_LORE_GLADE = scene(
     "lore-glade",
     [
-        single(`/models/kits/WoodlandLore.gltf#loreStone`, [0, 0], {
+        single(`/models/buildings/kits/WoodlandLore/WoodlandLore.gltf#loreStone`, [0, 0], {
             scale: LORE_STONE_SCALE,
             collides: true,
             layer: PropLayer.Structure,

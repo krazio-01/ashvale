@@ -393,14 +393,14 @@ export const MODELS = {
         modules: ["rootClump", "fallenLog"],
         lods: ["/models/kits/WoodlandEdge.lod1.gltf", "/models/kits/WoodlandEdge.lod2.gltf"],
     },
-    "/models/kits/WoodlandLore.gltf": {
-        category: "kits",
+    "/models/buildings/kits/WoodlandLore/WoodlandLore.gltf": {
+        category: "buildings/kits",
         name: "WoodlandLore",
         unitScale: 2,
         modules: ["loreStone"],
     },
-    "/models/kits/WoodlandMasonry.gltf": {
-        category: "kits",
+    "/models/buildings/kits/WoodlandMasonry/WoodlandMasonry.gltf": {
+        category: "buildings/kits",
         name: "WoodlandMasonry",
         unitScale: 2,
         modules: ["wallCourse", "wallBroken", "corner", "floorSlab", "rubble", "stair"],
