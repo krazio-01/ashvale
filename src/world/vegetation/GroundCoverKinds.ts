@@ -10,7 +10,8 @@ import {
 import type { IGroundSurface, IShaderPatch, IWorldContext } from "@/types/world";
 import type { CoverAffinity, IThemeGroundCover } from "@/types/themes";
 import { FLOWER_PATCHES, GRASS, GROUND_COVER } from "@/constants/placement";
-import { MAX_SMALL_INDEX_VERTEX_COUNT, SCALE, STYLE } from "@/constants/world";
+import { SCALE, STYLE } from "@/constants/world";
+import { createIndexArray } from "@/lib/meshes";
 import { shiftedColor } from "@/lib/color";
 import { FULL_TURN, createSeededRandom } from "@/lib/helpers";
 import { MaterialLibrary } from "@/world/assets/MaterialLibrary";
@@ -79,12 +80,10 @@ export abstract class GroundCoverKind {
             (((1 + rankFadeWidth) * bandShareRatio) /
                 GroundCoverKind.drawnShareAt(innerRadius, thinning)) **
                 (1 / falloff);
-        const lastShareEdge =
-            innerRadius >= floorReach
-                ? reach
-                : shareEdge * bandShareRatio ** (1 / falloff) > floorReach
-                  ? floorReach
-                  : shareEdge;
+        let lastShareEdge = shareEdge;
+        if (innerRadius >= floorReach) lastShareEdge = reach;
+        else if (shareEdge * bandShareRatio ** (1 / falloff) > floorReach)
+            lastShareEdge = floorReach;
 
         return Math.min(reach, lastShareEdge, innerRadius < detail.reach ? detail.reach : reach);
     }
@@ -216,10 +215,7 @@ class GrassKind extends GroundCoverKind {
         const bladeData = new Float32Array(totalVertices * 4);
         const bladeTraits = new Float32Array(totalVertices * 4);
         const bladeRanks = new Float32Array(totalVertices);
-        const indices =
-            totalVertices > MAX_SMALL_INDEX_VERTEX_COUNT
-                ? new Uint32Array(bladeCount * indicesPerBlade)
-                : new Uint16Array(bladeCount * indicesPerBlade);
+        const indices = createIndexArray(totalVertices, bladeCount * indicesPerBlade);
         const nextRandom = createSeededRandom(GrassKind.BLADE_SEED);
         const halfWidth = 0.5;
         for (let row = 0; row < segments; row += 1) {
@@ -240,26 +236,13 @@ class GrassKind extends GroundCoverKind {
             const firstVertex = bladeNumber * verticesPerBlade;
             const endVertex = firstVertex + verticesPerBlade;
             const rank = (bladeNumber + 0.5) / fullBladeCount;
-            const dataX = nextRandom();
-            const dataY = nextRandom();
-            const dataZ = nextRandom();
-            const dataW = nextRandom();
-            const traitX = nextRandom();
-            const traitY = nextRandom();
-            const traitZ = nextRandom();
-            const traitW = nextRandom();
-            for (let vertex = firstVertex; vertex < endVertex; vertex += 1) {
-                const offset = vertex * 4;
-                bladeData[offset] = dataX;
-                bladeData[offset + 1] = dataY;
-                bladeData[offset + 2] = dataZ;
-                bladeData[offset + 3] = dataW;
-                bladeTraits[offset] = traitX;
-                bladeTraits[offset + 1] = traitY;
-                bladeTraits[offset + 2] = traitZ;
-                bladeTraits[offset + 3] = traitW;
-                bladeRanks[vertex] = rank;
+            const firstOffset = firstVertex * 4;
+            for (const values of [bladeData, bladeTraits]) {
+                for (let lane = 0; lane < 4; lane += 1) values[firstOffset + lane] = nextRandom();
+                for (let vertex = firstVertex + 1; vertex < endVertex; vertex += 1)
+                    values.copyWithin(vertex * 4, firstOffset, firstOffset + 4);
             }
+            bladeRanks.fill(rank, firstVertex, endVertex);
 
             const firstIndex = bladeNumber * indicesPerBlade;
             for (let row = 0; row < segments - 1; row += 1) {

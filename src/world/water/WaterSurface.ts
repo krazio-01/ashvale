@@ -15,14 +15,9 @@ import type { IWorldContext, IWorldEntity, IWaterCourse, IWaterPoint } from "@/t
 import type { LandMap } from "@/world/terrain/landMap/LandMap";
 import { CellIndex } from "@/lib/spatialGrid";
 import { shoreAllowanceAt } from "@/world/water/WaterChannel";
-import {
-    MAX_SMALL_INDEX_VERTEX_COUNT,
-    WATER_CHANNEL,
-    WATER_SURFACE,
-    WADING_RIPPLES,
-} from "@/constants/world";
+import { WATER_CHANNEL, WATER_SURFACE, WADING_RIPPLES } from "@/constants/world";
 import { clamp, lerp, smoothstep, horizontalDistance, type IPlanarPoint } from "@/lib/helpers";
-import { freezeTransform, gridQuadIndices } from "@/lib/meshes";
+import { createIndexArray, freezeTransform, gridQuadIndices } from "@/lib/meshes";
 import { resampleSmoothPath, pathDirectionAt } from "@/lib/lineGeometry";
 
 const RIBBON_ATTRIBUTES = [
@@ -406,15 +401,11 @@ export class WaterSurface implements IWorldEntity {
             firstVertex += vertexCountOf(ribbon);
         }
 
-        const usesSmallIndices = vertexCount <= MAX_SMALL_INDEX_VERTEX_COUNT;
-        let indices: Uint16Array | Uint32Array = parts[0];
-        if (parts.length > 1 || usesSmallIndices) {
-            indices = usesSmallIndices ? new Uint16Array(indexCount) : new Uint32Array(indexCount);
-            let offset = 0;
-            for (const part of parts) {
-                indices.set(part, offset);
-                offset += part.length;
-            }
+        const indices = createIndexArray(vertexCount, indexCount);
+        let offset = 0;
+        for (const part of parts) {
+            indices.set(part, offset);
+            offset += part.length;
         }
         for (const [name, itemSize] of RIBBON_ATTRIBUTES)
             geometry.setAttribute(name, new BufferAttribute(arrays[name], itemSize));

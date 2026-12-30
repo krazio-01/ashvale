@@ -12,10 +12,8 @@ import { store } from "@/store/store";
 import { worldTierOf } from "@/store/settingsSlice";
 import { PROP_SCATTER, PROP_LAYER_RULES, PROP_TRANSFORM_STRIDE } from "@/constants/placement";
 import { createSeededRandom, hashString, lerp } from "@/lib/helpers";
-import { freezeTransform } from "@/lib/meshes";
+import { MATRIX_SIZE, freezeTransform } from "@/lib/meshes";
 import type { IPoolRange, InstancePool } from "@/world/props/InstancePool";
-
-const MATRIX_SIZE = 16;
 
 type ChunkDetail = "near" | "far" | "hidden";
 

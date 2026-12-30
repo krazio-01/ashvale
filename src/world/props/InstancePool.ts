@@ -17,14 +17,13 @@ import type { IModelPart, IModelTemplate, IWorldEntity, LodChain } from "@/types
 import { FAR_MESH_LEVEL, LOD_DISTANCES, PROP_SCATTER, TRANSITION } from "@/constants/placement";
 import { metresToUnits, SHARED_MATERIAL_RENDER_ORDER } from "@/constants/world";
 import { clamp, emptyArray } from "@/lib/helpers";
-import { COLOR_SIZE, freezeTransform, templateTriangleCount } from "@/lib/meshes";
+import { COLOR_SIZE, MATRIX_SIZE, freezeTransform, templateTriangleCount } from "@/lib/meshes";
 import { FADE_ATTRIBUTE, FADE_DIRECTION } from "@/shaders/materialPatches";
 import { lodScreenShareOf } from "@/store/settingsSlice";
 import { store } from "@/store/store";
 import { MaterialLibrary } from "@/world/assets/MaterialLibrary";
 import { ShadowLight } from "@/world/ShadowLight";
 
-const MATRIX_SIZE = 16;
 const BOUNDS_STRIDE = 4;
 const MIN_CAPACITY = 8;
 const UNSET_SOURCE = 0xffffffff;
@@ -697,13 +696,10 @@ export class InstancePool implements IWorldEntity {
         entry.capacity = capacity;
         const batchShadows = entry.castsShadow ? [true, false] : [false];
         entry.batches = batchShadows.map((castsShadow) => {
-            const matrices = new Float32Array(capacity * MATRIX_SIZE);
-            const instanceMatrix = new InstancedBufferAttribute(matrices, MATRIX_SIZE);
-            instanceMatrix.setUsage(DynamicDrawUsage);
-            const colors = new Float32Array(capacity * COLOR_SIZE);
-            const instanceColor = new InstancedBufferAttribute(colors, COLOR_SIZE);
-            if (entry.isTinted) instanceColor.setUsage(DynamicDrawUsage);
-            else colors.fill(1);
+            const { matrices, instanceMatrix, colors, instanceColor } = createInstanceBuffers(
+                capacity,
+                entry.isTinted
+            );
             const meshes = entry.template.parts.map((part) => {
                 const mesh = new PooledInstancedMesh(
                     part,
@@ -741,13 +737,10 @@ export class InstancePool implements IWorldEntity {
         )
             return null;
 
-        const matrices = new Float32Array(capacity * MATRIX_SIZE);
-        const instanceMatrix = new InstancedBufferAttribute(matrices, MATRIX_SIZE);
-        instanceMatrix.setUsage(DynamicDrawUsage);
-        const colors = new Float32Array(capacity * COLOR_SIZE);
-        const instanceColor = new InstancedBufferAttribute(colors, COLOR_SIZE);
-        if (entry.isTinted) instanceColor.setUsage(DynamicDrawUsage);
-        else colors.fill(1);
+        const { matrices, instanceMatrix, colors, instanceColor } = createInstanceBuffers(
+            capacity,
+            entry.isTinted
+        );
         const fadeState = new Float32Array(capacity * FADE_STATE_SIZE);
         const fadeAttribute = new InstancedBufferAttribute(fadeState, FADE_STATE_SIZE);
         fadeAttribute.setUsage(DynamicDrawUsage);
@@ -1041,4 +1034,15 @@ function casterBatchOf(entry: IPoolEntry): IPoolBatch {
 
 function viewBatchOf(entry: IPoolEntry): IPoolBatch {
     return entry.batches[entry.batches.length - 1];
+}
+
+function createInstanceBuffers(capacity: number, isTinted: boolean) {
+    const matrices = new Float32Array(capacity * MATRIX_SIZE);
+    const instanceMatrix = new InstancedBufferAttribute(matrices, MATRIX_SIZE);
+    instanceMatrix.setUsage(DynamicDrawUsage);
+    const colors = new Float32Array(capacity * COLOR_SIZE);
+    const instanceColor = new InstancedBufferAttribute(colors, COLOR_SIZE);
+    if (isTinted) instanceColor.setUsage(DynamicDrawUsage);
+    else colors.fill(1);
+    return { matrices, instanceMatrix, colors, instanceColor };
 }

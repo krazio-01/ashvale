@@ -199,11 +199,8 @@ export class StandInBaker {
         const scene = new Scene();
         const bakeMaterials: Material[] = [];
         for (const { geometry, material, role } of template.parts) {
-            const output = isAlbedo
-                ? ALBEDO_OUTPUT
-                : isCanopy(role)
-                  ? LEAF_NORMAL_OUTPUT
-                  : BARK_NORMAL_OUTPUT;
+            const normalOutput = isCanopy(role) ? LEAF_NORMAL_OUTPUT : BARK_NORMAL_OUTPUT;
+            const output = isAlbedo ? ALBEDO_OUTPUT : normalOutput;
             const patches = StandInBaker.bakePatches(role, output);
             const baked = asArray(material).map((source) => {
                 const copy = source.clone();
