@@ -68,17 +68,17 @@
 		{
 			"mimeType":"image/png",
 			"name":"Sword_normal",
-			"uri":"Sword/Sword_normal.png"
+			"uri":"Sword_normal.png"
 		},
 		{
 			"mimeType":"image/jpeg",
 			"name":"Sword_baseColor",
-			"uri":"Sword/Sword_baseColor.jpg"
+			"uri":"Sword_baseColor.jpg"
 		},
 		{
 			"mimeType":"image/jpeg",
 			"name":"Sword_orm",
-			"uri":"Sword/Sword_orm.jpg"
+			"uri":"Sword_orm.jpg"
 		}
 	],
 	"accessors":[

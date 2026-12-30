@@ -146,11 +146,11 @@
   "images": [
     {
       "mimeType": "image/ktx2",
-      "uri": "Sword/Sword_normal.ktx2"
+      "uri": "Sword_normal.ktx2"
     },
     {
       "mimeType": "image/ktx2",
-      "uri": "Sword/Sword_baseColor.ktx2"
+      "uri": "Sword_baseColor.ktx2"
     }
   ],
   "buffers": [

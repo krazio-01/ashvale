@@ -197,7 +197,7 @@ export const WEAPONS = {
     sword: {
         kind: "melee",
         id: "sword",
-        modelPath: "/models/weapons/Sword.gltf",
+        modelPath: "/models/weapons/Sword/Sword.gltf",
         gripHand: "right",
         handleCentreFraction: 0.145,
         gripRoll: 0,
@@ -215,7 +215,7 @@ export const WEAPONS = {
     longsword: {
         kind: "melee",
         id: "longsword",
-        modelPath: "/models/weapons/Longsword.gltf",
+        modelPath: "/models/weapons/Longsword/Longsword.gltf",
         gripHand: "right",
         handleCentreFraction: 0.14,
         gripRoll: 0,

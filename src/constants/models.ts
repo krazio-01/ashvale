@@ -849,8 +849,12 @@ export const MODELS = {
     "/models/weapons/Axe.gltf": { category: "weapons", name: "Axe", unitScale: 1 },
     "/models/weapons/Dagger.gltf": { category: "weapons", name: "Dagger", unitScale: 1 },
     "/models/weapons/Greatsword.gltf": { category: "weapons", name: "Greatsword", unitScale: 1 },
-    "/models/weapons/Longsword.gltf": { category: "weapons", name: "Longsword", unitScale: 1 },
-    "/models/weapons/Sword.gltf": { category: "weapons", name: "Sword", unitScale: 1 },
+    "/models/weapons/Longsword/Longsword.gltf": {
+        category: "weapons",
+        name: "Longsword",
+        unitScale: 1,
+    },
+    "/models/weapons/Sword/Sword.gltf": { category: "weapons", name: "Sword", unitScale: 1 },
     "/models/woodland/Bush_Common.gltf": {
         category: "woodland",
         name: "Bush_Common",

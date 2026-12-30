@@ -69,17 +69,17 @@
 		{
 			"mimeType":"image/png",
 			"name":"SWOR01_DefaultMaterial_Normal_Utility - Raw",
-			"uri":"Longsword/SWOR01_DefaultMaterial_Normal_Utility%20-%20Raw.png"
+			"uri":"SWOR01_DefaultMaterial_Normal_Utility%20-%20Raw.png"
 		},
 		{
 			"mimeType":"image/png",
 			"name":"SWOR01_DefaultMaterial_BaseColor_Utility - sRGB - Texture",
-			"uri":"Longsword/SWOR01_DefaultMaterial_BaseColor_Utility%20-%20sRGB%20-%20Texture.png"
+			"uri":"SWOR01_DefaultMaterial_BaseColor_Utility%20-%20sRGB%20-%20Texture.png"
 		},
 		{
 			"mimeType":"image/png",
 			"name":"SWOR01_DefaultMaterial_OcclusionRoughnessMetallic_Utility - Raw",
-			"uri":"Longsword/SWOR01_DefaultMaterial_OcclusionRoughnessMetallic_Utility%20-%20Raw.png"
+			"uri":"SWOR01_DefaultMaterial_OcclusionRoughnessMetallic_Utility%20-%20Raw.png"
 		}
 	],
 	"accessors":[

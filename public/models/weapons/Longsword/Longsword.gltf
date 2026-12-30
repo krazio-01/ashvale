@@ -146,11 +146,11 @@
   "images": [
     {
       "mimeType": "image/ktx2",
-      "uri": "Longsword/SWOR01_DefaultMaterial_Normal_Utility%20-%20Raw.ktx2"
+      "uri": "SWOR01_DefaultMaterial_Normal_Utility%20-%20Raw.ktx2"
     },
     {
       "mimeType": "image/ktx2",
-      "uri": "Longsword/SWOR01_DefaultMaterial_BaseColor_Utility%20-%20sRGB%20-%20Texture.ktx2"
+      "uri": "SWOR01_DefaultMaterial_BaseColor_Utility%20-%20sRGB%20-%20Texture.ktx2"
     }
   ],
   "buffers": [
