@@ -259,7 +259,7 @@ export const HIGHLANDS_GRASS = propVariants(
 );
 
 export const RUINS_COLUMNS = propVariants(
-    "architecture",
+    "buildings/ruins",
     ["Column_Round", "Column_Square"],
     PropLayer.Rock,
     0.3,
@@ -267,7 +267,7 @@ export const RUINS_COLUMNS = propVariants(
 );
 
 export const RUINS_WALLS = propVariants(
-    "architecture",
+    "buildings/ruins",
     ["Wall_Broken", "Arch_Gothic", "Arch_Round", "Support_Center", "Support_Left", "Support_Right"],
     PropLayer.Rock,
     1.0,
@@ -276,7 +276,7 @@ export const RUINS_WALLS = propVariants(
 );
 
 export const RUINS_GATEWAYS = propVariants(
-    "architecture",
+    "buildings/ruins",
     ["Wall_ArchRound_Broken", "Wall_ArchRound_Overgrown", "Wall_ArchRound_Overgrown_Broken"],
     PropLayer.Rock,
     2.1,
@@ -285,7 +285,7 @@ export const RUINS_GATEWAYS = propVariants(
 );
 
 export const RUINS_RUBBLE = propVariants(
-    "architecture",
+    "buildings/ruins",
     ["Brick", "Bricks"],
     PropLayer.Debris,
     0.4,
@@ -293,7 +293,7 @@ export const RUINS_RUBBLE = propVariants(
 );
 
 export const RUINS_MONUMENTS = propVariants(
-    "architecture",
+    "buildings/ruins",
     ["Statue_Fox", "Statue_Stag"],
     PropLayer.Rock,
     1.2,

@@ -58,9 +58,9 @@ import {
     SETTLEMENT_EDGE_PIECES,
 } from "@/themes/scenes/SceneRecipeBuilders";
 
-const BARREL = "/models/architecture/Barrel.gltf";
+const BARREL = "/models/buildings/ruins/Barrel.gltf";
 
-const CART = "/models/architecture/Cart.gltf";
+const CART = "/models/buildings/ruins/Cart.gltf";
 
 const WOODEN_FENCE = "/models/buildings/village/Prop_WoodenFence_Single.gltf";
 
@@ -417,7 +417,7 @@ export const SETTLEMENT_SCENES: IThemeScenes = {
     edgeGuard: [FENCE_GUARD],
     blockerBand: [blockerBandScene(modelsOf(SCAN_BOULDERS), STAND_IN_FOLIAGE)],
     gapRim: gapRimScenes(SETTLEMENT_EDGE_KIT),
-    ...puzzleGateScenes("settlement", "/models/architecture/Arch_Round.gltf"),
+    ...puzzleGateScenes("settlement", "/models/buildings/ruins/Arch_Round.gltf"),
     perch: [perchScene("watch-stand", `${HOUSES_KIT}#perchStand`)],
     ...SECRET_WALL_SCENES,
     ...crossingScenes(`${SETTLEMENT_EDGE_PIECES}#slab`),

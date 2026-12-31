@@ -1,98 +1,138 @@
 import type { IModelEntry } from "@/types/world";
 
 export const MODELS = {
-    "/models/architecture/Arch_Gothic.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Arch_Gothic.gltf": {
+        category: "buildings/ruins",
         name: "Arch_Gothic",
         unitScale: 2,
     },
-    "/models/architecture/Arch_Round.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Arch_Round.gltf": {
+        category: "buildings/ruins",
         name: "Arch_Round",
         unitScale: 2,
     },
-    "/models/architecture/Barrel.gltf": { category: "architecture", name: "Barrel", unitScale: 2 },
-    "/models/architecture/Brick.gltf": { category: "architecture", name: "Brick", unitScale: 2 },
-    "/models/architecture/Bricks.gltf": { category: "architecture", name: "Bricks", unitScale: 2 },
-    "/models/architecture/Bush_Large.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Barrel.gltf": {
+        category: "buildings/ruins",
+        name: "Barrel",
+        unitScale: 2,
+    },
+    "/models/buildings/ruins/Brick.gltf": {
+        category: "buildings/ruins",
+        name: "Brick",
+        unitScale: 2,
+    },
+    "/models/buildings/ruins/Bricks.gltf": {
+        category: "buildings/ruins",
+        name: "Bricks",
+        unitScale: 2,
+    },
+    "/models/buildings/ruins/Bush_Large.gltf": {
+        category: "buildings/ruins",
         name: "Bush_Large",
         unitScale: 2,
     },
-    "/models/architecture/Cart.gltf": { category: "architecture", name: "Cart", unitScale: 2 },
-    "/models/architecture/Chest.gltf": { category: "architecture", name: "Chest", unitScale: 2 },
-    "/models/architecture/Column_Round.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Cart.gltf": {
+        category: "buildings/ruins",
+        name: "Cart",
+        unitScale: 2,
+    },
+    "/models/buildings/ruins/Chest.gltf": {
+        category: "buildings/ruins",
+        name: "Chest",
+        unitScale: 2,
+    },
+    "/models/buildings/ruins/Column_Round.gltf": {
+        category: "buildings/ruins",
         name: "Column_Round",
         unitScale: 2,
     },
-    "/models/architecture/Column_Square.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Column_Square.gltf": {
+        category: "buildings/ruins",
         name: "Column_Square",
         unitScale: 2,
     },
-    "/models/architecture/Crate.gltf": { category: "architecture", name: "Crate", unitScale: 2 },
-    "/models/architecture/DeadTree_1.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Crate.gltf": {
+        category: "buildings/ruins",
+        name: "Crate",
+        unitScale: 2,
+    },
+    "/models/buildings/ruins/DeadTree_1.gltf": {
+        category: "buildings/ruins",
         name: "DeadTree_1",
         unitScale: 2,
     },
-    "/models/architecture/DeadTree_2.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/DeadTree_2.gltf": {
+        category: "buildings/ruins",
         name: "DeadTree_2",
         unitScale: 2,
     },
-    "/models/architecture/DeadTree_3.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/DeadTree_3.gltf": {
+        category: "buildings/ruins",
         name: "DeadTree_3",
         unitScale: 2,
     },
-    "/models/architecture/Pot1.gltf": { category: "architecture", name: "Pot1", unitScale: 2 },
-    "/models/architecture/Pot2.gltf": { category: "architecture", name: "Pot2", unitScale: 2 },
-    "/models/architecture/Pot3.gltf": { category: "architecture", name: "Pot3", unitScale: 2 },
-    "/models/architecture/Statue_Fox.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Pot1.gltf": {
+        category: "buildings/ruins",
+        name: "Pot1",
+        unitScale: 2,
+    },
+    "/models/buildings/ruins/Pot2.gltf": {
+        category: "buildings/ruins",
+        name: "Pot2",
+        unitScale: 2,
+    },
+    "/models/buildings/ruins/Pot3.gltf": {
+        category: "buildings/ruins",
+        name: "Pot3",
+        unitScale: 2,
+    },
+    "/models/buildings/ruins/Statue_Fox.gltf": {
+        category: "buildings/ruins",
         name: "Statue_Fox",
         unitScale: 2,
     },
-    "/models/architecture/Statue_Stag.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Statue_Stag.gltf": {
+        category: "buildings/ruins",
         name: "Statue_Stag",
         unitScale: 2,
     },
-    "/models/architecture/Support_Center.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Support_Center.gltf": {
+        category: "buildings/ruins",
         name: "Support_Center",
         unitScale: 2,
     },
-    "/models/architecture/Support_Left.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Support_Left.gltf": {
+        category: "buildings/ruins",
         name: "Support_Left",
         unitScale: 2,
     },
-    "/models/architecture/Support_Right.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Support_Right.gltf": {
+        category: "buildings/ruins",
         name: "Support_Right",
         unitScale: 2,
     },
-    "/models/architecture/Torch.gltf": { category: "architecture", name: "Torch", unitScale: 2 },
-    "/models/architecture/Wall_ArchRound_Broken.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Torch.gltf": {
+        category: "buildings/ruins",
+        name: "Torch",
+        unitScale: 2,
+    },
+    "/models/buildings/ruins/Wall_ArchRound_Broken.gltf": {
+        category: "buildings/ruins",
         name: "Wall_ArchRound_Broken",
         unitScale: 2,
     },
-    "/models/architecture/Wall_ArchRound_Overgrown.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Wall_ArchRound_Overgrown.gltf": {
+        category: "buildings/ruins",
         name: "Wall_ArchRound_Overgrown",
         unitScale: 2,
     },
-    "/models/architecture/Wall_ArchRound_Overgrown_Broken.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Wall_ArchRound_Overgrown_Broken.gltf": {
+        category: "buildings/ruins",
         name: "Wall_ArchRound_Overgrown_Broken",
         unitScale: 2,
     },
-    "/models/architecture/Wall_Broken.gltf": {
-        category: "architecture",
+    "/models/buildings/ruins/Wall_Broken.gltf": {
+        category: "buildings/ruins",
         name: "Wall_Broken",
         unitScale: 2,
     },

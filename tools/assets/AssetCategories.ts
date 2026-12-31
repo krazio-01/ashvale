@@ -334,7 +334,7 @@ export const ASSET_CATEGORIES: readonly AssetCategory[] = [
     kindCategory("scan"),
     kindCategory("kit"),
     new AssetCategory({
-        name: "architecture",
+        name: "buildings/ruins",
         budgetMegabytes: 4,
         triangleBudget: 5_000,
         unitScale: SCALE.unitsPerMetre,

@@ -553,7 +553,7 @@ export const SETTLEMENT_EDGE_KIT: IEdgeKit = {
     ],
     neighbour: [`${SETTLEMENT_EDGE_PIECES}#kerbBroken`, `${SETTLEMENT_EDGE_PIECES}#kerbRun`],
     rubble: BRICKS,
-    floor: ["/models/architecture/Bricks.gltf", "/models/buildings/village/Prop_Brick3.gltf"],
+    floor: ["/models/buildings/ruins/Bricks.gltf", "/models/buildings/village/Prop_Brick3.gltf"],
     dressing: modelsOf(GRASS_TUFTS),
 };
 
@@ -570,12 +570,12 @@ export const RUINS_EDGE_KIT: IEdgeKit = {
     ],
     neighbour: [`${RUINS_EDGE_PIECES}#copingRow`, `${RUINS_EDGE_PIECES}#brokenColumn`],
     rubble: [
-        "/models/architecture/Brick.gltf",
+        "/models/buildings/ruins/Brick.gltf",
         "/models/buildings/village/Prop_Brick1.gltf",
         "/models/buildings/village/Prop_Vine1.gltf",
         "/models/buildings/village/Prop_Vine4.gltf",
     ],
-    floor: ["/models/architecture/Bricks.gltf", "/models/architecture/Column_Square.gltf"],
+    floor: ["/models/buildings/ruins/Bricks.gltf", "/models/buildings/ruins/Column_Square.gltf"],
     dressing: [...FERNS, ...modelsOf(GRASS_TUFTS)],
 };
 

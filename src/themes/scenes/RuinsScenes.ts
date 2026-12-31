@@ -61,7 +61,7 @@ import {
 
 const TORN_BANNER = `${RUINS_KIT}#tornBanner`;
 
-const BROKEN_ARCH = "/models/architecture/Wall_ArchRound_Broken.gltf";
+const BROKEN_ARCH = "/models/buildings/ruins/Wall_ArchRound_Broken.gltf";
 
 const RUBBLE_PILE = `${RUINS_KIT}#rubblePile`;
 
@@ -73,8 +73,8 @@ const GUARDIAN_HEAD_SINK = metresToUnits(1);
 
 const RUIN_GROUND_GOODS: readonly SceneModel[] = [
     RUBBLE_PILE,
-    "/models/architecture/Bricks.gltf",
-    "/models/architecture/Brick.gltf",
+    "/models/buildings/ruins/Bricks.gltf",
+    "/models/buildings/ruins/Brick.gltf",
 ];
 
 const RUINED_HOUSES: readonly SceneModel[] = [
@@ -109,7 +109,7 @@ const SUNKEN_TEMPLE_PLACE: IPlaceStyle = {
     floor: null,
     frontage: [BROKEN_WALL],
     oppositeFrontage: null,
-    stalls: ["/models/architecture/Column_Round.gltf", `${SHRINE_KIT}#lantern`],
+    stalls: ["/models/buildings/ruins/Column_Round.gltf", `${SHRINE_KIT}#lantern`],
     counterGoods: [],
     groundGoods: RUIN_GROUND_GOODS,
     overhead: [`${SHRINE_KIT}#prayerFlags`],
@@ -123,9 +123,9 @@ const BATTLE_CAMP_PLACE: IPlaceStyle = {
     counterGoods: [],
     groundGoods: [
         BATTLE_DEBRIS,
-        "/models/architecture/Crate.gltf",
-        "/models/architecture/Barrel.gltf",
-        "/models/architecture/Chest.gltf",
+        "/models/buildings/ruins/Crate.gltf",
+        "/models/buildings/ruins/Barrel.gltf",
+        "/models/buildings/ruins/Chest.gltf",
     ],
     overhead: [],
 };
@@ -268,8 +268,8 @@ export const TEMPLE_RUIN_BOUNDARY: readonly ISceneRecipe[] = [
         "temple-ruin-columns",
         [
             structureProp(BROKEN_WALL, [0, 0]),
-            structureProp("/models/architecture/Column_Round.gltf", [-3, 0.8]),
-            structureProp("/models/architecture/Column_Square.gltf", [3, 0.6]),
+            structureProp("/models/buildings/ruins/Column_Round.gltf", [-3, 0.8]),
+            structureProp("/models/buildings/ruins/Column_Square.gltf", [3, 0.6]),
             clutter(FERNS, 6, [1.5, 4]),
         ],
         EDGE_FOOTING

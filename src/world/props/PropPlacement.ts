@@ -338,7 +338,7 @@ function commitProp(
     if (
         collides &&
         embedClutter &&
-        AssetLibrary.entryOf(prop.modelPath)?.category !== "architecture" &&
+        AssetLibrary.entryOf(prop.modelPath)?.category !== "buildings/ruins" &&
         prop.layer !== PropLayer.Debris
     )
         embedClutterAroundHost(localX, localZ, footprintRadius, scatter);
