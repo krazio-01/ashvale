@@ -147,7 +147,7 @@ export const TEA_KIT = "/models/buildings/kits/SettlementTeaHouse/SettlementTeaH
 
 export const HOUSES_KIT = "/models/kits/SettlementHouses.gltf";
 
-export const RUINS_KIT = "/models/kits/RuinsBuildings.gltf";
+export const RUINS_KIT = "/models/buildings/kits/RuinsBuildings/RuinsBuildings.gltf";
 
 export const FALLEN_KNIGHT = "/models/props/FallenKnight/FallenKnight.gltf";
 

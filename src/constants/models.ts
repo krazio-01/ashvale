@@ -243,8 +243,8 @@ export const MODELS = {
             "perchStand",
         ],
     },
-    "/models/kits/RuinsBuildings.gltf": {
-        category: "kits",
+    "/models/buildings/kits/RuinsBuildings/RuinsBuildings.gltf": {
+        category: "buildings/kits",
         name: "RuinsBuildings",
         unitScale: 2,
         modules: [
