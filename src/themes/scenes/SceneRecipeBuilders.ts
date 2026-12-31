@@ -193,7 +193,7 @@ export const ARCHERY_TARGET = "/models/props/ArcheryTarget/ArcheryTarget.gltf";
 
 export const LOG_CART = "/models/props/LogCart/LogCart.gltf";
 
-export const HIGHLANDS_KIT = "/models/kits/HighlandsBuildings.gltf";
+export const HIGHLANDS_KIT = "/models/buildings/kits/HighlandsBuildings/HighlandsBuildings.gltf";
 
 export const SIGNAL_BEACON = "/models/props/SignalBeacon/SignalBeacon.gltf";
 

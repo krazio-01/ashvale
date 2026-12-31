@@ -207,8 +207,8 @@ export const MODELS = {
     "/models/highlands/Rock_3.gltf": { category: "highlands", name: "Rock_3", unitScale: 1 },
     "/models/highlands/Rock_4.gltf": { category: "highlands", name: "Rock_4", unitScale: 1 },
     "/models/highlands/Rock_5.gltf": { category: "highlands", name: "Rock_5", unitScale: 1 },
-    "/models/kits/HighlandsBuildings.gltf": {
-        category: "kits",
+    "/models/buildings/kits/HighlandsBuildings/HighlandsBuildings.gltf": {
+        category: "buildings/kits",
         name: "HighlandsBuildings",
         unitScale: 2,
         modules: [
