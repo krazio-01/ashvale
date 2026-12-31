@@ -53,7 +53,7 @@ const KIT_RECIPES: readonly IKitRecipe[] = [
 export class KitKind extends AssetKindDefinition<IResolvedKitRecipe> {
     readonly kind = "kit";
     readonly category = {
-        name: "kits",
+        name: "buildings/kits",
         budgetMegabytes: 14,
         budgetPerTheme: true,
         unitScale: SCALE.unitsPerMetre,

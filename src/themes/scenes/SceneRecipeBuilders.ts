@@ -139,7 +139,7 @@ export const TEMPLE_KIT = "/models/buildings/kits/WoodlandTemple/WoodlandTemple.
 
 export const OUTPOST_KIT = "/models/buildings/kits/WoodlandOutpost/WoodlandOutpost.gltf";
 
-export const BUILDINGS_KIT = "/models/kits/WoodlandBuildings.gltf";
+export const BUILDINGS_KIT = "/models/buildings/kits/WoodlandBuildings/WoodlandBuildings.gltf";
 
 export const MARKET_KIT = "/models/buildings/kits/SettlementMarket/SettlementMarket.gltf";
 

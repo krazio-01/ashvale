@@ -352,8 +352,8 @@ export const MODELS = {
             "paving",
         ],
     },
-    "/models/kits/WoodlandBuildings.gltf": {
-        category: "kits",
+    "/models/buildings/kits/WoodlandBuildings/WoodlandBuildings.gltf": {
+        category: "buildings/kits",
         name: "WoodlandBuildings",
         unitScale: 2,
         modules: [
