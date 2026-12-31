@@ -145,7 +145,7 @@ export const MARKET_KIT = "/models/buildings/kits/SettlementMarket/SettlementMar
 
 export const TEA_KIT = "/models/buildings/kits/SettlementTeaHouse/SettlementTeaHouse.gltf";
 
-export const HOUSES_KIT = "/models/kits/SettlementHouses.gltf";
+export const HOUSES_KIT = "/models/buildings/kits/SettlementHouses/SettlementHouses.gltf";
 
 export const RUINS_KIT = "/models/buildings/kits/RuinsBuildings/RuinsBuildings.gltf";
 

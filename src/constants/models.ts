@@ -280,8 +280,8 @@ export const MODELS = {
         modules: ["kerbRail", "kerbRun", "kerbBroken", "slab"],
         lods: ["/models/buildings/kits/SettlementEdge/SettlementEdge.lod1.gltf"],
     },
-    "/models/kits/SettlementHouses.gltf": {
-        category: "kits",
+    "/models/buildings/kits/SettlementHouses/SettlementHouses.gltf": {
+        category: "buildings/kits",
         name: "SettlementHouses",
         unitScale: 2,
         modules: [
