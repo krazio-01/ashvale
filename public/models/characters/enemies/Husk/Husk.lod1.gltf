@@ -14,14 +14,14 @@
     {
       "type": "SCALAR",
       "componentType": 5123,
-      "count": 14922,
+      "count": 14910,
       "bufferView": 1,
       "byteOffset": 0
     },
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 6562,
+      "count": 6550,
       "max": [
         0.5069785118103027,
         1.7805554866790771,
@@ -38,28 +38,28 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 6562,
+      "count": 6550,
       "bufferView": 2,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 6562,
+      "count": 6550,
       "bufferView": 2,
       "byteOffset": 24
     },
     {
       "type": "VEC4",
       "componentType": 5123,
-      "count": 6562,
+      "count": 6550,
       "bufferView": 2,
       "byteOffset": 32
     },
     {
       "type": "VEC4",
       "componentType": 5126,
-      "count": 6562,
+      "count": 6550,
       "bufferView": 2,
       "byteOffset": 40
     }
@@ -73,13 +73,13 @@
     {
       "buffer": 0,
       "byteOffset": 5504,
-      "byteLength": 29844,
+      "byteLength": 29820,
       "target": 34963
     },
     {
       "buffer": 0,
-      "byteOffset": 35348,
-      "byteLength": 367472,
+      "byteOffset": 35324,
+      "byteLength": 366800,
       "byteStride": 56,
       "target": 34962
     }
@@ -87,7 +87,7 @@
   "buffers": [
     {
       "uri": "Husk.lod1.bin",
-      "byteLength": 402820
+      "byteLength": 402124
     }
   ],
   "materials": [
@@ -1462,7 +1462,7 @@
     {
       "name": "Scene",
       "extras": {
-        "lodErrorHeightShare": 0.004869142329692295
+        "lodErrorHeightShare": 0.004833623553764977
       },
       "nodes": [
         66

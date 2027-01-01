@@ -21,7 +21,7 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 6007,
+      "count": 6001,
       "max": [
         0.6560091972351074,
         1.780255913734436,
@@ -38,28 +38,28 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 6007,
+      "count": 6001,
       "bufferView": 2,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 6007,
+      "count": 6001,
       "bufferView": 2,
       "byteOffset": 24
     },
     {
       "type": "VEC4",
       "componentType": 5123,
-      "count": 6007,
+      "count": 6001,
       "bufferView": 2,
       "byteOffset": 32
     },
     {
       "type": "VEC4",
       "componentType": 5126,
-      "count": 6007,
+      "count": 6001,
       "bufferView": 2,
       "byteOffset": 40
     }
@@ -79,7 +79,7 @@
     {
       "buffer": 0,
       "byteOffset": 36496,
-      "byteLength": 336392,
+      "byteLength": 336056,
       "byteStride": 56,
       "target": 34962
     }
@@ -87,7 +87,7 @@
   "buffers": [
     {
       "uri": "Brute.lod1.bin",
-      "byteLength": 372888
+      "byteLength": 372552
     }
   ],
   "materials": [
@@ -1632,7 +1632,7 @@
     {
       "name": "Scene",
       "extras": {
-        "lodErrorHeightShare": 0.004696210986023297
+        "lodErrorHeightShare": 0.004779494740560041
       },
       "nodes": [
         66
