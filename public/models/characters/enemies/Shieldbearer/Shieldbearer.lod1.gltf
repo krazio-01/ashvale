@@ -21,7 +21,7 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 6581,
+      "count": 6567,
       "max": [
         0.5456870198249817,
         1.7821661233901978,
@@ -38,28 +38,28 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 6581,
+      "count": 6567,
       "bufferView": 2,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 6581,
+      "count": 6567,
       "bufferView": 2,
       "byteOffset": 24
     },
     {
       "type": "VEC4",
       "componentType": 5123,
-      "count": 6581,
+      "count": 6567,
       "bufferView": 2,
       "byteOffset": 32
     },
     {
       "type": "VEC4",
       "componentType": 5126,
-      "count": 6581,
+      "count": 6567,
       "bufferView": 2,
       "byteOffset": 40
     }
@@ -79,7 +79,7 @@
     {
       "buffer": 0,
       "byteOffset": 36200,
-      "byteLength": 368536,
+      "byteLength": 367752,
       "byteStride": 56,
       "target": 34962
     }
@@ -87,7 +87,7 @@
   "buffers": [
     {
       "uri": "Shieldbearer.lod1.bin",
-      "byteLength": 404736
+      "byteLength": 403952
     }
   ],
   "materials": [
@@ -1612,7 +1612,7 @@
     {
       "name": "Scene",
       "extras": {
-        "lodErrorHeightShare": 0.004764885129261548
+        "lodErrorHeightShare": 0.004804297364002712
       },
       "nodes": [
         66

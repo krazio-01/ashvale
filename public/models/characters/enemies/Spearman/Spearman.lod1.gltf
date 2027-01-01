@@ -21,9 +21,9 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 6871,
+      "count": 6858,
       "max": [
-        0.5676820278167725,
+        0.5666415095329285,
         1.7774611711502075,
         0.09287983924150467
       ],
@@ -38,28 +38,28 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 6871,
+      "count": 6858,
       "bufferView": 2,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 6871,
+      "count": 6858,
       "bufferView": 2,
       "byteOffset": 24
     },
     {
       "type": "VEC4",
       "componentType": 5123,
-      "count": 6871,
+      "count": 6858,
       "bufferView": 2,
       "byteOffset": 32
     },
     {
       "type": "VEC4",
       "componentType": 5126,
-      "count": 6871,
+      "count": 6858,
       "bufferView": 2,
       "byteOffset": 40
     }
@@ -79,7 +79,7 @@
     {
       "buffer": 0,
       "byteOffset": 35816,
-      "byteLength": 384776,
+      "byteLength": 384048,
       "byteStride": 56,
       "target": 34962
     }
@@ -87,7 +87,7 @@
   "buffers": [
     {
       "uri": "Spearman.lod1.bin",
-      "byteLength": 420592
+      "byteLength": 419864
     }
   ],
   "materials": [
@@ -1552,7 +1552,7 @@
     {
       "name": "Scene",
       "extras": {
-        "lodErrorHeightShare": 0.004366913386388413
+        "lodErrorHeightShare": 0.004400533027101141
       },
       "nodes": [
         66

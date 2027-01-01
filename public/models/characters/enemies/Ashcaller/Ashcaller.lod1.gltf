@@ -14,14 +14,14 @@
     {
       "type": "SCALAR",
       "componentType": 5123,
-      "count": 14616,
+      "count": 14562,
       "bufferView": 1,
       "byteOffset": 0
     },
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 6958,
+      "count": 6884,
       "max": [
         0.49411827325820923,
         1.7806419134140015,
@@ -38,28 +38,28 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 6958,
+      "count": 6884,
       "bufferView": 2,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 6958,
+      "count": 6884,
       "bufferView": 2,
       "byteOffset": 24
     },
     {
       "type": "VEC4",
       "componentType": 5123,
-      "count": 6958,
+      "count": 6884,
       "bufferView": 2,
       "byteOffset": 32
     },
     {
       "type": "VEC4",
       "componentType": 5126,
-      "count": 6958,
+      "count": 6884,
       "bufferView": 2,
       "byteOffset": 40
     }
@@ -73,13 +73,13 @@
     {
       "buffer": 0,
       "byteOffset": 6400,
-      "byteLength": 29232,
+      "byteLength": 29124,
       "target": 34963
     },
     {
       "buffer": 0,
-      "byteOffset": 35632,
-      "byteLength": 389648,
+      "byteOffset": 35524,
+      "byteLength": 385504,
       "byteStride": 56,
       "target": 34962
     }
@@ -87,7 +87,7 @@
   "buffers": [
     {
       "uri": "Ashcaller.lod1.bin",
-      "byteLength": 425280
+      "byteLength": 421028
     }
   ],
   "materials": [
@@ -1597,7 +1597,7 @@
     {
       "name": "Scene",
       "extras": {
-        "lodErrorHeightShare": 0.004251942967964921
+        "lodErrorHeightShare": 0.004250690761675885
       },
       "nodes": [
         66

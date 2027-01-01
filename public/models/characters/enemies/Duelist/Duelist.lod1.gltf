@@ -14,16 +14,16 @@
     {
       "type": "SCALAR",
       "componentType": 5123,
-      "count": 14874,
+      "count": 14868,
       "bufferView": 1,
       "byteOffset": 0
     },
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 6657,
+      "count": 6613,
       "max": [
-        0.4917304515838623,
+        0.4957795739173889,
         1.779536247253418,
         0.06656567752361298
       ],
@@ -38,28 +38,28 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 6657,
+      "count": 6613,
       "bufferView": 2,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 6657,
+      "count": 6613,
       "bufferView": 2,
       "byteOffset": 24
     },
     {
       "type": "VEC4",
       "componentType": 5123,
-      "count": 6657,
+      "count": 6613,
       "bufferView": 2,
       "byteOffset": 32
     },
     {
       "type": "VEC4",
       "componentType": 5126,
-      "count": 6657,
+      "count": 6613,
       "bufferView": 2,
       "byteOffset": 40
     }
@@ -73,13 +73,13 @@
     {
       "buffer": 0,
       "byteOffset": 6080,
-      "byteLength": 29748,
+      "byteLength": 29736,
       "target": 34963
     },
     {
       "buffer": 0,
-      "byteOffset": 35828,
-      "byteLength": 372792,
+      "byteOffset": 35816,
+      "byteLength": 370328,
       "byteStride": 56,
       "target": 34962
     }
@@ -87,7 +87,7 @@
   "buffers": [
     {
       "uri": "Duelist.lod1.bin",
-      "byteLength": 408620
+      "byteLength": 406144
     }
   ],
   "materials": [
@@ -1547,7 +1547,7 @@
     {
       "name": "Scene",
       "extras": {
-        "lodErrorHeightShare": 0.004683131630438726
+        "lodErrorHeightShare": 0.00475891259516396
       },
       "nodes": [
         66

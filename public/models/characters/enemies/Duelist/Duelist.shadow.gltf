@@ -14,21 +14,21 @@
     {
       "type": "SCALAR",
       "componentType": 5123,
-      "count": 6144,
+      "count": 6906,
       "bufferView": 1,
       "byteOffset": 0
     },
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 1947,
+      "count": 2207,
       "max": [
-        0.49050411581993103,
+        0.48834916949272156,
         1.779536247253418,
         0.06656567752361298
       ],
       "min": [
-        -0.45307043194770813,
+        -0.4592946767807007,
         0.000005226888333709212,
         -0.326663613319397
       ],
@@ -38,28 +38,28 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 1947,
+      "count": 2207,
       "bufferView": 2,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 1947,
+      "count": 2207,
       "bufferView": 2,
       "byteOffset": 24
     },
     {
       "type": "VEC4",
       "componentType": 5123,
-      "count": 1947,
+      "count": 2207,
       "bufferView": 2,
       "byteOffset": 32
     },
     {
       "type": "VEC4",
       "componentType": 5126,
-      "count": 1947,
+      "count": 2207,
       "bufferView": 2,
       "byteOffset": 40
     }
@@ -73,13 +73,13 @@
     {
       "buffer": 0,
       "byteOffset": 6080,
-      "byteLength": 12288,
+      "byteLength": 13812,
       "target": 34963
     },
     {
       "buffer": 0,
-      "byteOffset": 18368,
-      "byteLength": 109032,
+      "byteOffset": 19892,
+      "byteLength": 123592,
       "byteStride": 56,
       "target": 34962
     }
@@ -87,7 +87,7 @@
   "buffers": [
     {
       "uri": "Duelist.shadow.bin",
-      "byteLength": 127400
+      "byteLength": 143484
     }
   ],
   "materials": [
@@ -1547,7 +1547,7 @@
     {
       "name": "Scene",
       "extras": {
-        "lodErrorHeightShare": 0.009757809671827693
+        "lodErrorHeightShare": 0.008868661494726484
       },
       "nodes": [
         66

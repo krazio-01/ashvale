@@ -14,18 +14,18 @@
     {
       "type": "SCALAR",
       "componentType": 5123,
-      "count": 4446,
+      "count": 5034,
       "bufferView": 1,
       "byteOffset": 0
     },
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 1356,
+      "count": 1526,
       "max": [
-        0.49411827325820923,
+        0.4923543334007263,
         1.7806419134140015,
-        0.0687478706240654
+        0.0696454793214798
       ],
       "min": [
         -0.45570454001426697,
@@ -38,28 +38,28 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 1356,
+      "count": 1526,
       "bufferView": 2,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 1356,
+      "count": 1526,
       "bufferView": 2,
       "byteOffset": 24
     },
     {
       "type": "VEC4",
       "componentType": 5123,
-      "count": 1356,
+      "count": 1526,
       "bufferView": 2,
       "byteOffset": 32
     },
     {
       "type": "VEC4",
       "componentType": 5126,
-      "count": 1356,
+      "count": 1526,
       "bufferView": 2,
       "byteOffset": 40
     }
@@ -73,13 +73,13 @@
     {
       "buffer": 0,
       "byteOffset": 6400,
-      "byteLength": 8892,
+      "byteLength": 10068,
       "target": 34963
     },
     {
       "buffer": 0,
-      "byteOffset": 15292,
-      "byteLength": 75936,
+      "byteOffset": 16468,
+      "byteLength": 85456,
       "byteStride": 56,
       "target": 34962
     }
@@ -87,7 +87,7 @@
   "buffers": [
     {
       "uri": "Ashcaller.shadow.bin",
-      "byteLength": 91228
+      "byteLength": 101924
     }
   ],
   "materials": [
@@ -1597,7 +1597,7 @@
     {
       "name": "Scene",
       "extras": {
-        "lodErrorHeightShare": 0.009759974666106307
+        "lodErrorHeightShare": 0.008748130250560157
       },
       "nodes": [
         66
