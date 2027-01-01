@@ -583,7 +583,7 @@ export const HIGHLANDS_EDGE_KIT: IEdgeKit = {
     anchor: modelsOf(SCAN_BOULDERS),
     neighbour: modelsOf(SCAN_BOULDERS),
     rubble: modelsOf(HIGHLANDS_LOOSE_ROCKS),
-    floor: ["/models/highlands/Rock_1.gltf", "/models/highlands/Rock_2.gltf"],
+    floor: ["/models/nature/highlands/Rock_1.gltf", "/models/nature/highlands/Rock_2.gltf"],
     dressing: [...modelsOf(HIGHLANDS_GRASS), ...modelsOf(GRASS_TUFTS)],
 };
 

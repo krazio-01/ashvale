@@ -325,7 +325,7 @@ export const ASSET_CATEGORIES: readonly AssetCategory[] = [
         unitScale: SCALE.unitsPerMetre,
     }),
     new AssetCategory({
-        name: "highlands",
+        name: "nature/highlands",
         budgetMegabytes: 6,
         triangleBudget: 6_000,
         lodRule: PIPELINE_CONFIG.lodRule,

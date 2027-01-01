@@ -186,7 +186,7 @@ export const FALLEN_PETALS = propVariants(
 );
 
 export const HIGHLANDS_PINE_TREES = propVariants(
-    "highlands",
+    "nature/highlands",
     ["PineTree_1", "PineTree_2", "PineTree_3", "PineTree_4", "PineTree_5"],
     PropLayer.Canopy,
     0.5,
@@ -194,7 +194,7 @@ export const HIGHLANDS_PINE_TREES = propVariants(
 );
 
 export const HIGHLANDS_DEAD_TREES = propVariants(
-    "highlands",
+    "nature/highlands",
     [
         "DeadTree_1",
         "DeadTree_2",
@@ -212,7 +212,7 @@ export const HIGHLANDS_DEAD_TREES = propVariants(
     [0.8, 1.4]
 );
 
-const HIGHLANDS_ROCKS: ModelName<"highlands">[] = [
+const HIGHLANDS_ROCKS: ModelName<"nature/highlands">[] = [
     "Rock_1",
     "Rock_2",
     "Rock_3",
@@ -223,7 +223,7 @@ const HIGHLANDS_ROCKS: ModelName<"highlands">[] = [
 export const HIGHLANDS_BOULDER_SCALE: [number, number] = [2.2, 4.2];
 
 export const HIGHLANDS_BOULDERS = propVariants(
-    "highlands",
+    "nature/highlands",
     HIGHLANDS_ROCKS,
     PropLayer.Rock,
     0.22,
@@ -231,7 +231,7 @@ export const HIGHLANDS_BOULDERS = propVariants(
 );
 
 export const HIGHLANDS_LOOSE_ROCKS = propVariants(
-    "highlands",
+    "nature/highlands",
     HIGHLANDS_ROCKS,
     PropLayer.Debris,
     0.22,
@@ -239,7 +239,7 @@ export const HIGHLANDS_LOOSE_ROCKS = propVariants(
 );
 
 export const HIGHLANDS_SCRUB = propVariants(
-    "highlands",
+    "nature/highlands",
     [
         { name: "Bush", groundOffset: 0.08 },
         { name: "Bush_Small", groundOffset: 0.25 },
@@ -251,7 +251,7 @@ export const HIGHLANDS_SCRUB = propVariants(
 );
 
 export const HIGHLANDS_GRASS = propVariants(
-    "highlands",
+    "nature/highlands",
     ["Grass_Small", "Grass_Large"],
     PropLayer.Groundcover,
     0.25,

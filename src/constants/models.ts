@@ -139,114 +139,138 @@ export const MODELS = {
     "/models/characters/Imp.gltf": { category: "characters", name: "Imp", unitScale: 2 },
     "/models/characters/Player.gltf": { category: "characters", name: "Player", unitScale: 2 },
     "/models/characters/Puglin.gltf": { category: "characters", name: "Puglin", unitScale: 2 },
-    "/models/highlands/Bush.gltf": { category: "highlands", name: "Bush", unitScale: 1 },
-    "/models/highlands/Bush_Large.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/Bush.gltf": {
+        category: "nature/highlands",
+        name: "Bush",
+        unitScale: 1,
+    },
+    "/models/nature/highlands/Bush_Large.gltf": {
+        category: "nature/highlands",
         name: "Bush_Large",
         unitScale: 1,
     },
-    "/models/highlands/Bush_Small.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/Bush_Small.gltf": {
+        category: "nature/highlands",
         name: "Bush_Small",
         unitScale: 1,
     },
-    "/models/highlands/DeadTree_1.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/DeadTree_1.gltf": {
+        category: "nature/highlands",
         name: "DeadTree_1",
         unitScale: 1,
-        lods: ["/models/highlands/DeadTree_1.lod1.gltf"],
+        lods: ["/models/nature/highlands/DeadTree_1.lod1.gltf"],
     },
-    "/models/highlands/DeadTree_10.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/DeadTree_10.gltf": {
+        category: "nature/highlands",
         name: "DeadTree_10",
         unitScale: 1,
-        lods: ["/models/highlands/DeadTree_10.lod1.gltf"],
+        lods: ["/models/nature/highlands/DeadTree_10.lod1.gltf"],
     },
-    "/models/highlands/DeadTree_2.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/DeadTree_2.gltf": {
+        category: "nature/highlands",
         name: "DeadTree_2",
         unitScale: 1,
-        lods: ["/models/highlands/DeadTree_2.lod1.gltf"],
+        lods: ["/models/nature/highlands/DeadTree_2.lod1.gltf"],
     },
-    "/models/highlands/DeadTree_3.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/DeadTree_3.gltf": {
+        category: "nature/highlands",
         name: "DeadTree_3",
         unitScale: 1,
     },
-    "/models/highlands/DeadTree_4.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/DeadTree_4.gltf": {
+        category: "nature/highlands",
         name: "DeadTree_4",
         unitScale: 1,
     },
-    "/models/highlands/DeadTree_5.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/DeadTree_5.gltf": {
+        category: "nature/highlands",
         name: "DeadTree_5",
         unitScale: 1,
     },
-    "/models/highlands/DeadTree_6.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/DeadTree_6.gltf": {
+        category: "nature/highlands",
         name: "DeadTree_6",
         unitScale: 1,
-        lods: ["/models/highlands/DeadTree_6.lod1.gltf"],
+        lods: ["/models/nature/highlands/DeadTree_6.lod1.gltf"],
     },
-    "/models/highlands/DeadTree_7.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/DeadTree_7.gltf": {
+        category: "nature/highlands",
         name: "DeadTree_7",
         unitScale: 1,
-        lods: ["/models/highlands/DeadTree_7.lod1.gltf"],
+        lods: ["/models/nature/highlands/DeadTree_7.lod1.gltf"],
     },
-    "/models/highlands/DeadTree_8.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/DeadTree_8.gltf": {
+        category: "nature/highlands",
         name: "DeadTree_8",
         unitScale: 1,
-        lods: ["/models/highlands/DeadTree_8.lod1.gltf"],
+        lods: ["/models/nature/highlands/DeadTree_8.lod1.gltf"],
     },
-    "/models/highlands/DeadTree_9.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/DeadTree_9.gltf": {
+        category: "nature/highlands",
         name: "DeadTree_9",
         unitScale: 1,
     },
-    "/models/highlands/Grass_Large.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/Grass_Large.gltf": {
+        category: "nature/highlands",
         name: "Grass_Large",
         unitScale: 1,
     },
-    "/models/highlands/Grass_Small.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/Grass_Small.gltf": {
+        category: "nature/highlands",
         name: "Grass_Small",
         unitScale: 1,
     },
-    "/models/highlands/PineTree_1.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/PineTree_1.gltf": {
+        category: "nature/highlands",
         name: "PineTree_1",
         unitScale: 1,
     },
-    "/models/highlands/PineTree_2.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/PineTree_2.gltf": {
+        category: "nature/highlands",
         name: "PineTree_2",
         unitScale: 1,
-        lods: ["/models/highlands/PineTree_2.lod1.gltf"],
+        lods: ["/models/nature/highlands/PineTree_2.lod1.gltf"],
     },
-    "/models/highlands/PineTree_3.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/PineTree_3.gltf": {
+        category: "nature/highlands",
         name: "PineTree_3",
         unitScale: 1,
     },
-    "/models/highlands/PineTree_4.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/PineTree_4.gltf": {
+        category: "nature/highlands",
         name: "PineTree_4",
         unitScale: 1,
     },
-    "/models/highlands/PineTree_5.gltf": {
-        category: "highlands",
+    "/models/nature/highlands/PineTree_5.gltf": {
+        category: "nature/highlands",
         name: "PineTree_5",
         unitScale: 1,
     },
-    "/models/highlands/Rock_1.gltf": { category: "highlands", name: "Rock_1", unitScale: 1 },
-    "/models/highlands/Rock_2.gltf": { category: "highlands", name: "Rock_2", unitScale: 1 },
-    "/models/highlands/Rock_3.gltf": { category: "highlands", name: "Rock_3", unitScale: 1 },
-    "/models/highlands/Rock_4.gltf": { category: "highlands", name: "Rock_4", unitScale: 1 },
-    "/models/highlands/Rock_5.gltf": { category: "highlands", name: "Rock_5", unitScale: 1 },
+    "/models/nature/highlands/Rock_1.gltf": {
+        category: "nature/highlands",
+        name: "Rock_1",
+        unitScale: 1,
+    },
+    "/models/nature/highlands/Rock_2.gltf": {
+        category: "nature/highlands",
+        name: "Rock_2",
+        unitScale: 1,
+    },
+    "/models/nature/highlands/Rock_3.gltf": {
+        category: "nature/highlands",
+        name: "Rock_3",
+        unitScale: 1,
+    },
+    "/models/nature/highlands/Rock_4.gltf": {
+        category: "nature/highlands",
+        name: "Rock_4",
+        unitScale: 1,
+    },
+    "/models/nature/highlands/Rock_5.gltf": {
+        category: "nature/highlands",
+        name: "Rock_5",
+        unitScale: 1,
+    },
     "/models/buildings/kits/HighlandsBuildings/HighlandsBuildings.gltf": {
         category: "buildings/kits",
         name: "HighlandsBuildings",
