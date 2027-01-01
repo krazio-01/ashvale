@@ -21,7 +21,7 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 15292,
+      "count": 15275,
       "max": [
         0.45218631625175476,
         1.7801311016082764,
@@ -38,28 +38,28 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 15292,
+      "count": 15275,
       "bufferView": 2,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 15292,
+      "count": 15275,
       "bufferView": 2,
       "byteOffset": 24
     },
     {
       "type": "VEC4",
       "componentType": 5123,
-      "count": 15292,
+      "count": 15275,
       "bufferView": 2,
       "byteOffset": 32
     },
     {
       "type": "VEC4",
       "componentType": 5126,
-      "count": 15292,
+      "count": 15275,
       "bufferView": 2,
       "byteOffset": 40
     }
@@ -79,7 +79,7 @@
     {
       "buffer": 0,
       "byteOffset": 96068,
-      "byteLength": 856352,
+      "byteLength": 855400,
       "byteStride": 56,
       "target": 34962
     }
@@ -87,7 +87,7 @@
   "buffers": [
     {
       "uri": "Blademaster.lod1.bin",
-      "byteLength": 952420
+      "byteLength": 951468
     }
   ],
   "materials": [
@@ -1552,7 +1552,7 @@
     {
       "name": "Scene",
       "extras": {
-        "lodErrorHeightShare": 0.001286132006972714
+        "lodErrorHeightShare": 0.001293560653491289
       },
       "nodes": [
         66

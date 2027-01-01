@@ -14,21 +14,21 @@
     {
       "type": "SCALAR",
       "componentType": 5123,
-      "count": 5118,
+      "count": 5982,
       "bufferView": 1,
       "byteOffset": 0
     },
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 1670,
+      "count": 1940,
       "max": [
         0.45218631625175476,
         1.7801311016082764,
         0.09047378599643707
       ],
       "min": [
-        -0.4497905969619751,
+        -0.4532434344291687,
         0.00007822890620445833,
         -0.3402588963508606
       ],
@@ -38,28 +38,28 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 1670,
+      "count": 1940,
       "bufferView": 2,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 1670,
+      "count": 1940,
       "bufferView": 2,
       "byteOffset": 24
     },
     {
       "type": "VEC4",
       "componentType": 5123,
-      "count": 1670,
+      "count": 1940,
       "bufferView": 2,
       "byteOffset": 32
     },
     {
       "type": "VEC4",
       "componentType": 5126,
-      "count": 1670,
+      "count": 1940,
       "bufferView": 2,
       "byteOffset": 40
     }
@@ -73,13 +73,13 @@
     {
       "buffer": 0,
       "byteOffset": 6080,
-      "byteLength": 10236,
+      "byteLength": 11964,
       "target": 34963
     },
     {
       "buffer": 0,
-      "byteOffset": 16316,
-      "byteLength": 93520,
+      "byteOffset": 18044,
+      "byteLength": 108640,
       "byteStride": 56,
       "target": 34962
     }
@@ -87,7 +87,7 @@
   "buffers": [
     {
       "uri": "Blademaster.shadow.bin",
-      "byteLength": 109836
+      "byteLength": 126684
     }
   ],
   "materials": [
@@ -1552,7 +1552,7 @@
     {
       "name": "Scene",
       "extras": {
-        "lodErrorHeightShare": 0.009762491448746984
+        "lodErrorHeightShare": 0.008868667030907326
       },
       "nodes": [
         66

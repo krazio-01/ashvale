@@ -14,23 +14,23 @@
     {
       "type": "SCALAR",
       "componentType": 5123,
-      "count": 5448,
+      "count": 6504,
       "bufferView": 1,
       "byteOffset": 0
     },
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 1669,
+      "count": 2013,
       "max": [
-        0.5379868745803833,
-        2.000133991241455,
+        0.5045526623725891,
+        1.9639726877212524,
         0.14186163246631622
       ],
       "min": [
-        -0.5344920754432678,
+        -0.5037581324577332,
         -0.000243558271904476,
-        -0.3393060564994812
+        -0.3510585129261017
       ],
       "bufferView": 2,
       "byteOffset": 0
@@ -38,28 +38,28 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 1669,
+      "count": 2013,
       "bufferView": 2,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 1669,
+      "count": 2013,
       "bufferView": 2,
       "byteOffset": 24
     },
     {
       "type": "VEC4",
       "componentType": 5123,
-      "count": 1669,
+      "count": 2013,
       "bufferView": 2,
       "byteOffset": 32
     },
     {
       "type": "VEC4",
       "componentType": 5126,
-      "count": 1669,
+      "count": 2013,
       "bufferView": 2,
       "byteOffset": 40
     }
@@ -73,13 +73,13 @@
     {
       "buffer": 0,
       "byteOffset": 6848,
-      "byteLength": 10896,
+      "byteLength": 13008,
       "target": 34963
     },
     {
       "buffer": 0,
-      "byteOffset": 17744,
-      "byteLength": 93464,
+      "byteOffset": 19856,
+      "byteLength": 112728,
       "byteStride": 56,
       "target": 34962
     }
@@ -87,7 +87,7 @@
   "buffers": [
     {
       "uri": "ChainedKing.shadow.bin",
-      "byteLength": 111208
+      "byteLength": 132584
     }
   ],
   "materials": [
@@ -1672,7 +1672,7 @@
     {
       "name": "Scene",
       "extras": {
-        "lodErrorHeightShare": 0.009754524382996246
+        "lodErrorHeightShare": 0.00887243691671635
       },
       "nodes": [
         66

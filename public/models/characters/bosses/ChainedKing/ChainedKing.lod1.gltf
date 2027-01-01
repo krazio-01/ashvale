@@ -14,21 +14,21 @@
     {
       "type": "SCALAR",
       "componentType": 5123,
-      "count": 44970,
+      "count": 44964,
       "bufferView": 1,
       "byteOffset": 0
     },
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 17029,
+      "count": 17052,
       "max": [
-        0.5379868745803833,
+        0.5069477558135986,
         2.000133991241455,
-        0.14611272513866425
+        0.14186163246631622
       ],
       "min": [
-        -0.5344920754432678,
+        -0.5037581324577332,
         -0.000243558271904476,
         -0.3510585129261017
       ],
@@ -38,28 +38,28 @@
     {
       "type": "VEC3",
       "componentType": 5126,
-      "count": 17029,
+      "count": 17052,
       "bufferView": 2,
       "byteOffset": 12
     },
     {
       "type": "VEC2",
       "componentType": 5126,
-      "count": 17029,
+      "count": 17052,
       "bufferView": 2,
       "byteOffset": 24
     },
     {
       "type": "VEC4",
       "componentType": 5123,
-      "count": 17029,
+      "count": 17052,
       "bufferView": 2,
       "byteOffset": 32
     },
     {
       "type": "VEC4",
       "componentType": 5126,
-      "count": 17029,
+      "count": 17052,
       "bufferView": 2,
       "byteOffset": 40
     }
@@ -73,13 +73,13 @@
     {
       "buffer": 0,
       "byteOffset": 6848,
-      "byteLength": 89940,
+      "byteLength": 89928,
       "target": 34963
     },
     {
       "buffer": 0,
-      "byteOffset": 96788,
-      "byteLength": 953624,
+      "byteOffset": 96776,
+      "byteLength": 954912,
       "byteStride": 56,
       "target": 34962
     }
@@ -87,7 +87,7 @@
   "buffers": [
     {
       "uri": "ChainedKing.lod1.bin",
-      "byteLength": 1050412
+      "byteLength": 1051688
     }
   ],
   "materials": [
@@ -1672,7 +1672,7 @@
     {
       "name": "Scene",
       "extras": {
-        "lodErrorHeightShare": 0.0017388195724742986
+        "lodErrorHeightShare": 0.0017603132340034224
       },
       "nodes": [
         66
