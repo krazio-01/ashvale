@@ -114,12 +114,12 @@
 		{
 			"mimeType":"image/jpeg",
 			"name":"DungeonGate_normal",
-			"uri":"DungeonGate_normal.jpg"
+			"uri":"../DungeonStone/DungeonStone_normal.jpg"
 		},
 		{
 			"mimeType":"image/jpeg",
 			"name":"DungeonGate_baseColor",
-			"uri":"DungeonGate_baseColor.jpg"
+			"uri":"../DungeonStone/DungeonStone_baseColor.jpg"
 		}
 	],
 	"accessors":[

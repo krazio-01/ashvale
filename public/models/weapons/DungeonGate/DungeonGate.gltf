@@ -334,11 +334,11 @@
   "images": [
     {
       "mimeType": "image/ktx2",
-      "uri": "DungeonGate_normal.ktx2"
+      "uri": "../DungeonStone/DungeonStone_normal.ktx2"
     },
     {
       "mimeType": "image/ktx2",
-      "uri": "DungeonGate_baseColor.ktx2"
+      "uri": "../DungeonStone/DungeonStone_baseColor.ktx2"
     }
   ],
   "buffers": [

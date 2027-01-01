@@ -912,19 +912,9 @@ export const MODELS = {
     },
     "/models/weapons/Axe.gltf": { category: "weapons", name: "Axe", unitScale: 1 },
     "/models/weapons/Dagger.gltf": { category: "weapons", name: "Dagger", unitScale: 1 },
-    "/models/weapons/DungeonFinger/DungeonFinger.gltf": {
-        category: "weapons",
-        name: "DungeonFinger",
-        unitScale: 1,
-    },
     "/models/weapons/DungeonGate/DungeonGate.gltf": {
         category: "weapons",
         name: "DungeonGate",
-        unitScale: 1,
-    },
-    "/models/weapons/DungeonPalm/DungeonPalm.gltf": {
-        category: "weapons",
-        name: "DungeonPalm",
         unitScale: 1,
     },
     "/models/weapons/DungeonStone/DungeonStone.gltf": {
